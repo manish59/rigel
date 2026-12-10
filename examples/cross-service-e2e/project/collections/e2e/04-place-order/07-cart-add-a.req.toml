@@ -1,0 +1,25 @@
+name = "Add product A x1 to the cart"
+seq = 7
+method = "POST"
+url = "{{base_url}}/cart/items"
+
+[auth]
+type = "bearer"
+token = "{{po_token}}"
+
+[body]
+type = "json"
+text = '''
+{"sku": "{{po_sku_a}}", "quantity": 1}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+b = pm.response.json()
+@pm.test("201 with one line at the catalog price")
+def _():
+    assert pm.response.code == 201, pm.response.text()
+    assert len(b["items"]) == 1 and b["items"][0]["quantity"] == 1
+    assert b["items"][0]["unit_price_cents"] == int(pm.variables.get("po_price_a"))
+'''

@@ -1,0 +1,26 @@
+name = "A wrong code is 400 invalid_code"
+seq = 9
+method = "POST"
+url = "{{base_url}}/auth/verify"
+
+[body]
+type = "json"
+text = '''
+{"email": "{{sg_email}}", "code": "{{sg_code_wrong}}"}
+'''
+
+[scripts.pre_request]
+lang = "python"
+code = '''
+code = pm.variables.get("sg_code_redis")
+pm.environment.set("sg_code_wrong", "000000" if code != "000000" else "111111")
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("400 invalid_code")
+def _():
+    assert pm.response.code == 400, pm.response.text()
+    assert pm.response.json()["error"]["code"] == "invalid_code"
+'''

@@ -1,0 +1,40 @@
+name = "OAuth2: client credentials in the form body work too"
+seq = 19
+method = "POST"
+url = "{{base_url}}/oauth/token"
+
+[auth]
+type = "none"
+
+[body]
+type = "form_urlencoded"
+
+[[body.fields]]
+key = "grant_type"
+value = "client_credentials"
+
+[[body.fields]]
+key = "client_id"
+value = "{{reporting_client_id}}"
+
+[[body.fields]]
+key = "client_secret"
+value = "{{reporting_client_secret}}"
+
+[[body.fields]]
+key = "scope"
+value = "orders:read"
+
+[scripts.tests]
+lang = "python"
+code = '''
+b = pm.response.json()
+@pm.test("200 Bearer token with scope orders:read")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert b["token_type"] == "Bearer" and b["scope"] == "orders:read"
+@pm.test("the token is a client token")
+def _():
+    c = pm.jwt.claims(b["access_token"])
+    assert c["sub"] == "reporting" and c["role"] == "service", str(c)
+'''

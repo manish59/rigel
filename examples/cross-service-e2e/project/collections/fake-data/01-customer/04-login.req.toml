@@ -1,0 +1,19 @@
+name = "Log in"
+seq = 4
+method = "POST"
+url = "{{base_url}}/auth/login"
+
+[body]
+type = "json"
+text = '''
+{"email": "{{fk_email}}", "password": "{{fk_password}}"}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("200")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+print("customer " + pm.variables.get("fk_email"))
+'''

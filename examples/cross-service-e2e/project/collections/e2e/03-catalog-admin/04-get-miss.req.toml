@@ -1,0 +1,13 @@
+name = "GET the product: cache MISS"
+seq = 4
+method = "GET"
+url = "{{base_url}}/catalog/products/{{ca_sku}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("200, X-Cache MISS on the first read")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert pm.response.headers.get("X-Cache") == "MISS", str(pm.response.headers.get("X-Cache"))
+'''

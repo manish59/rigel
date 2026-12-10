@@ -1,0 +1,48 @@
+# ShopKit + Rigel: one command, any machine with Docker (macOS, Windows, Linux).
+#
+#   docker compose -f examples/cross-service-e2e/docker-compose.yml run --build --rm --use-aliases e2e
+#
+# starts the app (Postgres, Redis, Kafka, 5 services, gateway), waits until every container is
+# healthy, builds the Rigel CLI from this repository into a runner image and runs the
+# end-to-end suite inside the compose network. Reports land in ./reports. The exit code is the
+# test result. `--use-aliases` gives the runner the network name `rigel-runner`, where the app
+# sends its mail.
+name: shopkit
+
+include:
+  - app/docker-compose.yml
+
+x-runner: &runner
+  image: shopkit-rigel-runner:local
+  build:
+    context: ../..
+    dockerfile: examples/cross-service-e2e/runner/Dockerfile
+  env_file: runner/rigel-secrets.env
+  volumes:
+    - ./project:/project
+    - ./reports:/reports
+  networks:
+    default:
+      aliases: [rigel-runner]
+  depends_on:
+    gateway: { condition: service_healthy }
+    identity: { condition: service_healthy }
+    catalog: { condition: service_healthy }
+    cart: { condition: service_healthy }
+    orders: { condition: service_healthy }
+    notifications: { condition: service_healthy }
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+    kafka: { condition: service_healthy }
+  profiles: [tests]
+
+services:
+  e2e:
+    <<: *runner
+    command: ["e2e"]
+  fake-data:
+    <<: *runner
+    command: ["fake-data", "25", "42"]
+  load:
+    <<: *runner
+    command: ["load", "browse"]

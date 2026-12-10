@@ -1,0 +1,17 @@
+name = "orders-db: the payment row is REFUNDED"
+seq = 25
+kind = "db"
+
+[db]
+connection = "orders-db"
+sql = "SELECT status FROM payments WHERE order_id = $1"
+params = ["{{un_cancel_order}}"]
+
+[scripts.tests]
+lang = "python"
+code = '''
+rows = pm.response.json()["rows"]
+@pm.test("REFUNDED")
+def _():
+    assert len(rows) == 1 and rows[0]["status"] == "REFUNDED", str(rows)
+'''

@@ -1,0 +1,23 @@
+name = "Redis: product:<sku> is cached"
+seq = 5
+kind = "db"
+
+[db]
+connection = "cache"
+sql = '''
+SELECT {"op": "get", "target": "product:{{ca_sku}}"}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+import json
+from lib import shop
+v = shop.val(pm.response.json()["rows"])
+@pm.test("the cache holds the product JSON")
+def _():
+    assert v, "no cache key"
+    d = json.loads(v) if isinstance(v, str) else v
+    assert d["sku"] == pm.variables.get("ca_sku")
+    assert d["price_cents"] == int(pm.variables.get("ca_price"))
+'''

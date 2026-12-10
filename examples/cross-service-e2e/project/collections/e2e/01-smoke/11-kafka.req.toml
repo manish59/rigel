@@ -1,0 +1,13 @@
+name = "Kafka topics are reachable"
+seq = 11
+method = "GET"
+url = "{{base_url}}/health"
+
+[scripts.tests]
+lang = "python"
+code = '''
+for topic in ["user-events", "catalog-events", "order-events", "inventory-events"]:
+    @pm.test("Kafka topic " + topic + " is reachable")
+    def _():
+        pm.messages.listen("kafka:" + topic, profile="events")
+'''

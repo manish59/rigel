@@ -1,0 +1,33 @@
+name = "Browse books between $10 and $50, dearest first"
+seq = 2
+method = "GET"
+url = "{{base_url}}/catalog/products"
+
+[[params]]
+key = "category"
+value = "books"
+
+[[params]]
+key = "min_price"
+value = "1000"
+
+[[params]]
+key = "max_price"
+value = "5000"
+
+[[params]]
+key = "sort"
+value = "price_desc"
+
+[scripts.tests]
+lang = "python"
+code = '''
+b = pm.response.json()
+@pm.test("only books inside the price range, descending")
+def _():
+    assert pm.response.code == 200
+    prices = [p["price_cents"] for p in b["items"]]
+    assert prices == sorted(prices, reverse=True), str(prices)
+    for p in b["items"]:
+        assert 1000 <= p["price_cents"] <= 5000 and p["category"] == "books"
+'''

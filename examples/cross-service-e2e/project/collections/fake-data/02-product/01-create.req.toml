@@ -1,0 +1,35 @@
+name = "Admin creates a product with random category, price and stock"
+seq = 1
+method = "POST"
+url = "{{base_url}}/catalog/products"
+
+[auth]
+type = "basic"
+username = "{{admin_user}}"
+password = "{{admin_password}}"
+
+[body]
+type = "json"
+text = '''
+{"sku": "{{fk_sku}}", "name": "{{fk_product}}", "description": "{{fk_desc}}", "category": "{{fk_category}}", "price_cents": {{fk_price}}, "stock": {{fk_stock}}}
+'''
+
+[scripts.pre_request]
+lang = "python"
+code = '''
+pm.environment.set("fk_sku", "FAKE-" + pm.run.id.upper() + "-" + str(pm.info.iteration))
+pm.environment.set("fk_product", pm.faker.company() + " " + pm.faker.word())
+pm.environment.set("fk_desc", pm.faker.sentence())
+pm.environment.set("fk_category", pm.faker.choice(["electronics", "books", "home", "toys", "sports", "grocery"]))
+pm.environment.set("fk_price", pm.faker.int(199, 149999))
+pm.environment.set("fk_stock", pm.faker.int(0, 500))
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("201")
+def _():
+    assert pm.response.code == 201, pm.response.text()
+print(pm.variables.get("fk_sku") + " " + pm.variables.get("fk_category") + " $" + str(int(pm.variables.get("fk_price")) / 100))
+'''

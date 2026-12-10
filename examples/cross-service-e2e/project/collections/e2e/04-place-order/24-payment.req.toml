@@ -1,0 +1,18 @@
+name = "orders-db: the payment is PAID for the full total"
+seq = 24
+kind = "db"
+
+[db]
+connection = "orders-db"
+sql = "SELECT status, amount_cents, card_token FROM payments WHERE order_id = $1"
+params = ["{{po_order_id}}"]
+
+[scripts.tests]
+lang = "python"
+code = '''
+rows = pm.response.json()["rows"]
+@pm.test("PAID, amount = total")
+def _():
+    assert len(rows) == 1 and rows[0]["status"] == "PAID", str(rows)
+    assert int(rows[0]["amount_cents"]) == int(pm.variables.get("po_total"))
+'''

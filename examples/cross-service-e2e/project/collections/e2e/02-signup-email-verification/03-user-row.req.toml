@@ -1,0 +1,26 @@
+name = "identity-db: the user row exists and is unverified"
+seq = 3
+kind = "db"
+
+[db]
+connection = "identity-db"
+sql = "SELECT id, email, name, verified, role, password_hash FROM users WHERE email = $1"
+params = ["{{sg_email}}"]
+
+[scripts.tests]
+lang = "python"
+code = '''
+rows = pm.response.json()["rows"]
+@pm.test("exactly one unverified customer row")
+def _():
+    assert len(rows) == 1, "rows: " + str(len(rows))
+    r = rows[0]
+    assert r["id"] == pm.variables.get("sg_user_id")
+    assert r["verified"] == False
+    assert r["role"] == "customer"
+    assert r["name"] == pm.variables.get("sg_name")
+@pm.test("the password is stored hashed, not in clear")
+def _():
+    h = rows[0]["password_hash"]
+    assert h and h != pm.variables.get("sg_password")
+'''

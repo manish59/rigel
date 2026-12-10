@@ -1,0 +1,16 @@
+name = "Read the order back"
+seq = 5
+method = "GET"
+url = "{{base_url}}/orders/{{ld_order}}"
+
+[auth]
+type = "bearer"
+token = "{{ld_token}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("200")
+def _():
+    assert pm.response.code == 200
+'''

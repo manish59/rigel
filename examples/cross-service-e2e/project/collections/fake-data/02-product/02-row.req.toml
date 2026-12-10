@@ -1,0 +1,16 @@
+name = "catalog-db has the product"
+seq = 2
+kind = "db"
+
+[db]
+connection = "catalog-db"
+sql = "SELECT stock, price_cents FROM products WHERE sku = $1"
+params = ["{{fk_sku}}"]
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("one row")
+def _():
+    assert len(pm.response.json()["rows"]) == 1
+'''

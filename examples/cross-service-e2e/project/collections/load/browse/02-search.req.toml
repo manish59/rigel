@@ -1,0 +1,30 @@
+name = "Search by text, cheapest first"
+seq = 2
+method = "GET"
+url = "{{base_url}}/catalog/products"
+
+[[params]]
+key = "q"
+value = "{{ld_word}}"
+
+[[params]]
+key = "sort"
+value = "price_asc"
+
+[[params]]
+key = "limit"
+value = "10"
+
+[scripts.pre_request]
+lang = "python"
+code = '''
+pm.environment.set("ld_word", pm.faker.choice(["wireless", "book", "set", "pro", "mini", "classic", "smart"]))
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("200")
+def _():
+    assert pm.response.code == 200
+'''

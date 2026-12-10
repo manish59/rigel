@@ -1,0 +1,16 @@
+name = "Alice reads her own order"
+seq = 11
+method = "GET"
+url = "{{base_url}}/orders/{{sec_order}}"
+
+[auth]
+type = "bearer"
+token = "{{sec_a_token}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("200, hers")
+def _():
+    assert pm.response.code == 200 and pm.response.json()["email"] == pm.variables.get("sec_a_email")
+'''

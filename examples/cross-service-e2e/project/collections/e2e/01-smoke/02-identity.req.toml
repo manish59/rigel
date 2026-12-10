@@ -1,0 +1,15 @@
+name = "Identity health (via /auth/health)"
+seq = 2
+method = "GET"
+url = "{{base_url}}/auth/health"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("200 and status ok")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    body = pm.response.json()
+    assert body["status"] == "ok", pm.response.text()
+    assert body["service"] == "identity", "service is " + str(body.get("service"))
+'''

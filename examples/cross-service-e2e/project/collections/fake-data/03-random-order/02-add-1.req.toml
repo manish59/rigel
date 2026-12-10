@@ -1,0 +1,30 @@
+name = "Add a random seeded product to the cart (1)"
+seq = 2
+method = "POST"
+url = "{{base_url}}/cart/items"
+
+[auth]
+type = "bearer"
+token = "{{fk_buyer_token}}"
+
+[body]
+type = "json"
+text = '''
+{"sku": "{{fk_item_sku}}", "quantity": {{fk_item_qty}}}
+'''
+
+[scripts.pre_request]
+lang = "python"
+code = '''
+cats = ["ELEC", "BOOK", "HOME", "TOYS", "SPRT", "GROC"]
+pm.environment.set("fk_item_sku", pm.faker.choice(cats) + "-00" + str(pm.faker.int(1, 8)))
+pm.environment.set("fk_item_qty", pm.faker.int(1, 3))
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("added (201)")
+def _():
+    assert pm.response.code == 201, pm.response.text()
+'''

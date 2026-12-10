@@ -1,0 +1,16 @@
+name = "A SQL-looking SKU in the path is a plain 404"
+seq = 28
+method = "GET"
+url = "{{base_url}}/catalog/products/%27%20OR%20%271%27%3D%271"
+
+[auth]
+type = "none"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("status 404 not_found")
+def _():
+    assert pm.response.code == 404, pm.response.text()
+    assert pm.response.json()["error"]["code"] == "not_found", pm.response.text()
+'''

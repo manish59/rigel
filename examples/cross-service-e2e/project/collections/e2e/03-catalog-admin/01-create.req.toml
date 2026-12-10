@@ -1,0 +1,40 @@
+name = "Admin creates a run-unique product (POST, Basic)"
+seq = 1
+method = "POST"
+url = "{{base_url}}/catalog/products"
+
+[auth]
+type = "basic"
+username = "{{admin_user}}"
+password = "{{admin_password}}"
+
+[body]
+type = "json"
+text = '''
+{"sku": "{{ca_sku}}", "name": "{{ca_name}}", "description": "{{ca_desc}}", "category": "{{ca_category}}", "price_cents": {{ca_price}}, "stock": {{ca_stock}}}
+'''
+
+[scripts.pre_request]
+lang = "python"
+code = '''
+pm.environment.set("ca_sku", "E2E-" + pm.run.id.upper() + "-CAT")
+pm.environment.set("ca_name", pm.faker.company() + " " + pm.faker.word() + " " + pm.run.id)
+pm.environment.set("ca_desc", pm.faker.sentence())
+pm.environment.set("ca_category", pm.faker.choice(["electronics", "books", "home", "toys", "sports", "grocery"]))
+pm.environment.set("ca_price", pm.faker.int(2000, 9000))
+pm.environment.set("ca_stock", 25)
+pm.messages.listen("kafka:catalog-events", profile="events")
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+b = pm.response.json()
+@pm.test("201 with the product as sent")
+def _():
+    assert pm.response.code == 201, pm.response.text()
+    assert b["sku"] == pm.variables.get("ca_sku")
+    assert b["price_cents"] == int(pm.variables.get("ca_price")) and b["stock"] == 25
+    assert b["currency"] == "USD" and b["active"] == True
+    assert b["category"] == pm.variables.get("ca_category")
+'''

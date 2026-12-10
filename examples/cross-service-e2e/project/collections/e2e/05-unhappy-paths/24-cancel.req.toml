@@ -1,0 +1,18 @@
+name = "Cancel the CONFIRMED order (DELETE)"
+seq = 24
+method = "DELETE"
+url = "{{base_url}}/orders/{{un_cancel_order}}"
+
+[auth]
+type = "bearer"
+token = "{{un_token}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+b = pm.response.json()
+@pm.test("200 CANCELLED and the payment is REFUNDED")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert b["status"] == "CANCELLED" and b["payment_status"] == "REFUNDED", str(b)
+'''

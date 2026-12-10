@@ -1,0 +1,25 @@
+name = "Reporting client (orders:read) lists orders"
+seq = 15
+method = "GET"
+url = "{{base_url}}/admin/orders"
+
+[[params]]
+key = "email"
+value = "{{sec_a_email_q}}"
+
+[auth]
+type = "oauth2"
+grant = "client_credentials"
+token_url = "{{base_url}}/oauth/token"
+client_id = "{{reporting_client_id}}"
+client_secret = "{{reporting_client_secret}}"
+scope = "orders:read"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("200 and Alice's order is there")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert pm.variables.get("sec_order") in [o["id"] for o in pm.response.json()["items"]]
+'''

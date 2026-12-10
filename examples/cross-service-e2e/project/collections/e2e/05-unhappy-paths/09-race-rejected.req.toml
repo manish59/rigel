@@ -1,0 +1,21 @@
+name = "Race: the order ends REJECTED (out_of_stock)"
+seq = 9
+method = "GET"
+url = "{{base_url}}/orders/{{un_race_order}}"
+
+[auth]
+type = "bearer"
+token = "{{un_token}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+from lib import shop
+@pm.test("REJECTED with reason out_of_stock")
+def _():
+    shop.wait_status_db(pm.variables.get("un_race_order"), "REJECTED")
+    o = pm.response.json()
+    r = shop.call("GET", "/orders/" + pm.variables.get("un_race_order"), auth=shop.bearer(pm.variables.get("un_token"))).json()
+    assert r["status"] == "REJECTED" and r["reason"] == "out_of_stock", str(r)
+    assert r["payment_status"] == "PENDING", "no payment was attempted: " + str(r["payment_status"])
+'''

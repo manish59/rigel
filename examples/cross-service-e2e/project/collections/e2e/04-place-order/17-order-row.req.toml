@@ -1,0 +1,26 @@
+name = "orders-db: the order row carries exactly the computed totals"
+seq = 17
+kind = "db"
+
+[db]
+connection = "orders-db"
+sql = "SELECT status, payment_status, subtotal_cents, discount_cents, shipping_cents, total_cents, currency, coupon, card_token, email FROM orders WHERE id = $1"
+params = ["{{po_order_id}}"]
+
+[scripts.tests]
+lang = "python"
+code = '''
+rows = pm.response.json()["rows"]
+@pm.test("one row; totals match the pricing rules")
+def _():
+    assert len(rows) == 1, str(rows)
+    r = rows[0]
+    assert int(r["subtotal_cents"]) == int(pm.variables.get("po_subtotal"))
+    assert int(r["discount_cents"]) == int(pm.variables.get("po_discount"))
+    assert int(r["shipping_cents"]) == int(pm.variables.get("po_shipping"))
+    assert int(r["total_cents"]) == int(pm.variables.get("po_total"))
+    assert r["coupon"] == "WELCOME10" and r["card_token"] == "tok_visa" and r["currency"] == "USD"
+@pm.test("PENDING, or already moved on by the saga (it is asynchronous)")
+def _():
+    assert rows[0]["status"] in ["PENDING", "CONFIRMED"], rows[0]["status"]
+'''

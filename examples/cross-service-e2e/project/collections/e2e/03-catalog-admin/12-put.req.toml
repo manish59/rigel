@@ -1,0 +1,36 @@
+name = "Admin replaces the product (PUT)"
+seq = 12
+method = "PUT"
+url = "{{base_url}}/catalog/products/{{ca_sku}}"
+
+[auth]
+type = "basic"
+username = "{{admin_user}}"
+password = "{{admin_password}}"
+
+[body]
+type = "json"
+text = '''
+{"name": "{{ca_name}} v2", "description": "Replaced by a PUT", "category": "{{ca_category}}", "price_cents": {{ca_put_price}}, "stock": 40}
+'''
+
+[scripts.pre_request]
+lang = "python"
+code = '''
+pm.environment.set("ca_put_price", int(pm.variables.get("ca_new_price")) - 250)
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+b = pm.response.json()
+@pm.test("200 and every field replaced")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert b["name"] == pm.variables.get("ca_name") + " v2" and b["stock"] == 40
+    assert b["price_cents"] == int(pm.variables.get("ca_put_price"))
+@pm.test("catalog-db agrees")
+def _():
+    r = pm.db.one("catalog-db", "SELECT name, stock, price_cents FROM products WHERE sku = $1", [pm.variables.get("ca_sku")])
+    assert int(r["stock"]) == 40 and int(r["price_cents"]) == int(pm.variables.get("ca_put_price"))
+'''

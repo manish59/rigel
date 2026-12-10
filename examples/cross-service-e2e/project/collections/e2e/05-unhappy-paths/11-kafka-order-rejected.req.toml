@@ -1,0 +1,28 @@
+name = "Kafka: order.rejected"
+seq = 11
+kind = "message"
+
+[message]
+source = "kafka:order-events"
+connection = "events"
+
+[message.wait]
+from = "earliest"
+timeout_ms = 15000
+
+[message.wait.filter]
+json_path = "$.order_id"
+json_value = '"{{un_race_order}}"'
+body_contains = "order.rejected"
+
+[scripts.retry]
+retries = 3
+delay_ms = 1000
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("order.rejected with the reason")
+def _():
+    assert pm.response.json()["messages"][0]["json"]["reason"] == "out_of_stock"
+'''

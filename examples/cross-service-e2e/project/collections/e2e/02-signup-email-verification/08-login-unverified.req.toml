@@ -1,0 +1,19 @@
+name = "Login before verifying is 403 email_not_verified"
+seq = 8
+method = "POST"
+url = "{{base_url}}/auth/login"
+
+[body]
+type = "json"
+text = '''
+{"email": "{{sg_email}}", "password": "{{sg_password}}"}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("403 email_not_verified")
+def _():
+    assert pm.response.code == 403, pm.response.text()
+    assert pm.response.json()["error"]["code"] == "email_not_verified"
+'''

@@ -1,0 +1,18 @@
+name = "Redis is reachable"
+seq = 10
+kind = "db"
+
+[db]
+connection = "cache"
+sql = '''
+SELECT {"op": "ping"}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("Redis answers PING")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert "PONG" in pm.response.text(), pm.response.text()
+'''

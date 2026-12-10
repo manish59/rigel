@@ -1,0 +1,31 @@
+name = "Kafka: order.shipped"
+seq = 34
+kind = "message"
+
+[message]
+source = "kafka:order-events"
+connection = "events"
+
+[message.wait]
+from = "earliest"
+timeout_ms = 15000
+
+[message.wait.filter]
+json_path = "$.order_id"
+json_value = '"{{po_order_id}}"'
+body_contains = "order.shipped"
+
+[scripts.retry]
+retries = 3
+delay_ms = 1000
+
+[scripts.tests]
+lang = "python"
+code = '''
+m = pm.response.json()["messages"]
+@pm.test("order.shipped with carrier and tracking number")
+def _():
+    assert len(m) == 1
+    e = m[0]["json"]
+    assert e["carrier"] == "UPS" and e["tracking_number"] == pm.variables.get("po_tracking")
+'''

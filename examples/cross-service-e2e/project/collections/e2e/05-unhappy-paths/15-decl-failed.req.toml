@@ -1,0 +1,19 @@
+name = "Declined card: the order ends PAYMENT_FAILED"
+seq = 15
+method = "GET"
+url = "{{base_url}}/orders/{{un_decl_order}}"
+
+[auth]
+type = "bearer"
+token = "{{un_token}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+from lib import shop
+@pm.test("PAYMENT_FAILED, payment DECLINED, reason card_declined")
+def _():
+    shop.wait_status_db(pm.variables.get("un_decl_order"), "PAYMENT_FAILED")
+    r = shop.call("GET", "/orders/" + pm.variables.get("un_decl_order"), auth=shop.bearer(pm.variables.get("un_token"))).json()
+    assert r["status"] == "PAYMENT_FAILED" and r["payment_status"] == "DECLINED" and r["reason"] == "card_declined", str(r)
+'''

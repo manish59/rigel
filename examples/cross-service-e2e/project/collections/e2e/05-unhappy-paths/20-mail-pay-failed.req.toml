@@ -1,0 +1,14 @@
+name = "Mail: Payment failed for order <id>"
+seq = 20
+method = "GET"
+url = "{{base_url}}/orders/health"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("payment-failed mail names the order")
+def _():
+    oid = pm.variables.get("un_decl_order")
+    m = pm.mail.wait_for({"to": pm.variables.get("un_email"), "subject": "^Payment failed for order " + oid}, timeout=20000)
+    assert oid in m["text"]
+'''

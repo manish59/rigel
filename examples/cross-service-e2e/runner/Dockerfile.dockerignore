@@ -1,0 +1,14 @@
+# Build context is the repository root; send only what `cargo build -p rigel-cli` needs.
+target
+**/target
+.git
+.claude
+**/.rigel
+**/node_modules
+**/*.app
+docs/screenshots
+docs/*.png
+examples/cross-service-e2e/app
+examples/cross-service-e2e/reports
+examples/cross-service-e2e/project
+!examples/cross-service-e2e/runner

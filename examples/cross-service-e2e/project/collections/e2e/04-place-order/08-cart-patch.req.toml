@@ -1,0 +1,25 @@
+name = "Change the quantity of A to 2 (PATCH)"
+seq = 8
+method = "PATCH"
+url = "{{base_url}}/cart/items/{{po_sku_a}}"
+
+[auth]
+type = "bearer"
+token = "{{po_token}}"
+
+[body]
+type = "json"
+text = '''
+{"quantity": 2}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+b = pm.response.json()
+@pm.test("quantity 2, line total doubled")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert b["items"][0]["quantity"] == 2
+    assert b["items"][0]["line_total_cents"] == 2 * int(pm.variables.get("po_price_a"))
+'''

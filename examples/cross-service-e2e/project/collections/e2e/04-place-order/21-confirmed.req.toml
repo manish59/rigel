@@ -1,0 +1,19 @@
+name = "GET the order: eventually CONFIRMED"
+seq = 21
+method = "GET"
+url = "{{base_url}}/orders/{{po_order_id}}"
+
+[auth]
+type = "bearer"
+token = "{{po_token}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+from lib import shop
+@pm.test("the saga confirms the order and the payment is PAID")
+def _():
+    o = shop.wait_status_api(pm.variables.get("po_order_id"), pm.variables.get("po_token"), "CONFIRMED")
+    assert o["payment_status"] == "PAID", str(o["payment_status"])
+    assert o["total_cents"] == int(pm.variables.get("po_total"))
+'''

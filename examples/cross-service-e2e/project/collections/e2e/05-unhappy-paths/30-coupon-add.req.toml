@@ -1,0 +1,22 @@
+name = "Coupons: put 1 unit in the cart"
+seq = 30
+method = "POST"
+url = "{{base_url}}/cart/items"
+
+[auth]
+type = "bearer"
+token = "{{un_token}}"
+
+[body]
+type = "json"
+text = '''
+{"sku": "{{un_sku_r}}", "quantity": 1}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("status 201")
+def _():
+    assert pm.response.code == 201, pm.response.text()
+'''

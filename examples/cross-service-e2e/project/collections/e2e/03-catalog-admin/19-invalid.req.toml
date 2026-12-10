@@ -1,0 +1,24 @@
+name = "A zero price is rejected: 422 validation_error"
+seq = 19
+method = "POST"
+url = "{{base_url}}/catalog/products"
+
+[auth]
+type = "basic"
+username = "{{admin_user}}"
+password = "{{admin_password}}"
+
+[body]
+type = "json"
+text = '''
+{"sku": "{{ca_sku}}-Z", "name": "bad", "description": "bad", "category": "toys", "price_cents": 0, "stock": 1}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("422 validation_error")
+def _():
+    assert pm.response.code == 422, pm.response.text()
+    assert pm.response.json()["error"]["code"] == "validation_error"
+'''

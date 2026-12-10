@@ -1,0 +1,36 @@
+name = "Kafka: order.placed"
+seq = 19
+kind = "message"
+
+[message]
+source = "kafka:order-events"
+connection = "events"
+
+[message.wait]
+from = "earliest"
+timeout_ms = 15000
+
+[message.wait.filter]
+json_path = "$.order_id"
+json_value = '"{{po_order_id}}"'
+body_contains = "order.placed"
+
+[scripts.retry]
+retries = 3
+delay_ms = 1000
+
+[scripts.tests]
+lang = "python"
+code = '''
+m = pm.response.json()["messages"]
+@pm.test("order.placed lists the items and the total")
+def _():
+    assert len(m) == 1, "no order.placed event"
+    e = m[0]["json"]
+    assert e["total_cents"] == int(pm.variables.get("po_total")) and e["email"] == pm.variables.get("po_email")
+    q = {}
+    for i in e["items"]:
+        q[i["sku"]] = i["quantity"]
+    assert q[pm.variables.get("po_sku_a")] == 2 and q[pm.variables.get("po_sku_b")] == 3
+    assert m[0]["key"] == pm.variables.get("po_order_id"), "the Kafka key is the order id"
+'''

@@ -1,0 +1,32 @@
+name = "Sign up alice (faker name, run-unique address)"
+seq = 1
+method = "POST"
+url = "{{base_url}}/auth/signup"
+
+[body]
+type = "json"
+text = '''
+{"email": "{{sg_email}}", "password": "{{sg_password}}", "name": "{{sg_name}}"}
+'''
+
+[scripts.pre_request]
+lang = "python"
+code = '''
+pm.environment.set("sg_email", pm.run.email("alice"))
+pm.environment.set("sg_name", pm.faker.name())
+pm.environment.set("sg_password", "Pw-" + pm.faker.string(12))
+pm.messages.listen("kafka:user-events", profile="events")
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+body = pm.response.json()
+@pm.test("201 with an unverified user")
+def _():
+    assert pm.response.code == 201, pm.response.text()
+    assert body["email"] == pm.variables.get("sg_email")
+    assert body["name"] == pm.variables.get("sg_name")
+    assert body["verified"] == False
+pm.environment.set("sg_user_id", body["id"])
+'''

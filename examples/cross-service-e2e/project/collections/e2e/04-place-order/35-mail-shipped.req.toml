@@ -1,0 +1,14 @@
+name = "Mail: Your order has shipped"
+seq = 35
+method = "GET"
+url = "{{base_url}}/orders/health"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("subject 'Your order has shipped: <id>' names carrier and tracking number")
+def _():
+    oid = pm.variables.get("po_order_id")
+    m = pm.mail.wait_for({"to": pm.variables.get("po_email"), "subject": "^Your order has shipped: " + oid}, timeout=20000)
+    assert "UPS" in m["text"] and pm.variables.get("po_tracking") in m["text"], m["text"]
+'''

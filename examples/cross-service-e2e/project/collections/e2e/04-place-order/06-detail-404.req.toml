@@ -1,0 +1,12 @@
+name = "Unknown SKU is 404"
+seq = 6
+method = "GET"
+url = "{{base_url}}/catalog/products/NOPE-000"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("404 not_found")
+def _():
+    assert pm.response.code == 404 and pm.response.json()["error"]["code"] == "not_found"
+'''

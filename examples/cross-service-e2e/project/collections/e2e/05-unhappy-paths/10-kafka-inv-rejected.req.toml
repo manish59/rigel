@@ -1,0 +1,29 @@
+name = "Kafka: inventory.rejected names the SKU"
+seq = 10
+kind = "message"
+
+[message]
+source = "kafka:inventory-events"
+connection = "events"
+
+[message.wait]
+from = "earliest"
+timeout_ms = 15000
+
+[message.wait.filter]
+json_path = "$.order_id"
+json_value = '"{{un_race_order}}"'
+body_contains = "inventory.rejected"
+
+[scripts.retry]
+retries = 3
+delay_ms = 1000
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("reason out_of_stock, sku = the sold-out product")
+def _():
+    e = pm.response.json()["messages"][0]["json"]
+    assert e["reason"] == "out_of_stock" and e["sku"] == pm.variables.get("un_sku_l"), str(e)
+'''

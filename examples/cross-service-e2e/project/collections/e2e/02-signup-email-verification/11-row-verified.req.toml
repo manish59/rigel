@@ -1,0 +1,17 @@
+name = "identity-db: the row is now verified"
+seq = 11
+kind = "db"
+
+[db]
+connection = "identity-db"
+sql = "SELECT verified FROM users WHERE email = $1"
+params = ["{{sg_email}}"]
+
+[scripts.tests]
+lang = "python"
+code = '''
+rows = pm.response.json()["rows"]
+@pm.test("verified is true")
+def _():
+    assert len(rows) == 1 and rows[0]["verified"] == True, str(rows)
+'''

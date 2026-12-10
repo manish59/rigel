@@ -1,0 +1,26 @@
+name = "Sign up a customer (faker name, run-unique address)"
+seq = 1
+method = "POST"
+url = "{{base_url}}/auth/signup"
+
+[body]
+type = "json"
+text = '''
+{"email": "{{fk_email}}", "password": "{{fk_password}}", "name": "{{fk_name}}"}
+'''
+
+[scripts.pre_request]
+lang = "python"
+code = '''
+pm.environment.set("fk_email", pm.run.email("c" + str(pm.info.iteration) + "-" + pm.faker.string(5).lower()))
+pm.environment.set("fk_name", pm.faker.name())
+pm.environment.set("fk_password", "Pw-" + pm.faker.string(12))
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("201")
+def _():
+    assert pm.response.code == 201, pm.response.text()
+'''

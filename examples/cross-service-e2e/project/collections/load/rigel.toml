@@ -1,0 +1,3 @@
+name = "ShopKit load tests"
+format = 1
+description = "Load profiles (load/*.load.toml): browse = catalog reads through the gateway (list, search, detail, Redis cache); checkout = a customer journey (login from data/customers.csv, add random seeded products, place an order with tok_visa, read it back). Seeded products have stock 100000. Run: rigel load project/collections/load --profile browse --trust"

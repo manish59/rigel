@@ -1,0 +1,19 @@
+name = "Mail: take the verification link from bob's mail"
+seq = 20
+method = "GET"
+url = "{{base_url}}/auth/health"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("the mail has a /auth/verify-link link with email and code")
+def _():
+    m = pm.mail.wait_for({"to": pm.variables.get("sg2_email"), "subject": "^Verify your ShopKit account"}, timeout=20000)
+    link = m.link("/auth/verify-link")
+    assert link, "no verify link: " + str(m["links"])
+    link = link.replace("&amp;", "&")
+    assert "code=" in link and "email=" in link, link
+    # The mail carries the public URL (http://localhost:18080/...); call the gateway this run uses.
+    query = link.split("?", 1)[1]
+    pm.environment.set("sg2_link", pm.variables.get("base_url") + "/auth/verify-link?" + query)
+'''

@@ -1,0 +1,25 @@
+name = "OAuth2: password grant is not supported: 400"
+seq = 21
+method = "POST"
+url = "{{base_url}}/oauth/token"
+
+[auth]
+type = "basic"
+username = "{{reporting_client_id}}"
+password = "{{reporting_client_secret}}"
+
+[body]
+type = "form_urlencoded"
+
+[[body.fields]]
+key = "grant_type"
+value = "password"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("status 400 unsupported_grant_type")
+def _():
+    assert pm.response.code == 400, pm.response.text()
+    assert pm.response.json()["error"]["code"] == "unsupported_grant_type", pm.response.text()
+'''

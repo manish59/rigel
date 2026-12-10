@@ -1,0 +1,4 @@
+*
+!.gitignore
+!policy.toml
+!scan-ignore

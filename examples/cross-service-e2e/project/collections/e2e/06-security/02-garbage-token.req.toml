@@ -1,0 +1,16 @@
+name = "Garbage token: 401"
+seq = 2
+method = "GET"
+url = "{{base_url}}/orders"
+
+[auth]
+type = "bearer"
+token = "{{not_a_jwt}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("status 401")
+def _():
+    assert pm.response.code == 401, pm.response.text()
+'''

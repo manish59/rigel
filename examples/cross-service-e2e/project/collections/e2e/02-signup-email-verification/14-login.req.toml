@@ -1,0 +1,37 @@
+name = "Log in"
+seq = 14
+method = "POST"
+url = "{{base_url}}/auth/login"
+
+[body]
+type = "json"
+text = '''
+{"email": "{{sg_email}}", "password": "{{sg_password}}"}
+'''
+
+[[extract]]
+name = "sg_token"
+from = "json"
+path = "access_token"
+
+[[extract]]
+name = "sg_refresh"
+from = "json"
+path = "refresh_token"
+
+[scripts.tests]
+lang = "python"
+code = '''
+body = pm.response.json()
+@pm.test("200 with a Bearer token valid for 15 minutes")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert body["token_type"] == "Bearer" and body["expires_in"] == 900
+@pm.test("the JWT claims follow the contract")
+def _():
+    c = pm.jwt.claims(body["access_token"])
+    assert c["sub"] == pm.variables.get("sg_user_id")
+    assert c["email"] == pm.variables.get("sg_email")
+    assert c["iss"] == "shopkit-identity" and c["aud"] == "shopkit"
+    assert c["role"] == "customer" and c["scope"] == "customer"
+'''

@@ -1,0 +1,36 @@
+name = "06 Security: tokens, IDOR, scopes, rate limit"
+seq = 6
+
+[scripts.setup]
+lang = "python"
+code = '''
+from lib import shop
+sku = shop.run_sku("SEC")
+shop.create_product(sku, "Rigel Secure " + pm.run.id, "home", 2000, 20, "Security test product")
+a = shop.make_customer("alice-sec")
+b = shop.make_customer("bob-sec")
+pm.environment.set("sec_sku", sku)
+pm.environment.set("sec_a_id", a["id"])
+pm.environment.set("sec_a_email", a["email"])
+pm.environment.set("sec_a_email_q", a["email"].replace("+", "%2B"))
+pm.environment.set("sec_a_token", a["token"])
+pm.environment.set("sec_b_id", b["id"])
+pm.environment.set("sec_b_email", b["email"])
+pm.environment.set("sec_b_password", b["password"])
+pm.environment.set("sec_b_token", b["token"])
+shop.need(shop.add_to_cart(a["token"], sku, 1), 201, "add to cart")
+o = shop.need(shop.place_order(a["token"]), 201, "place order").json()
+pm.environment.set("sec_order", o["id"])
+'''
+
+[scripts.teardown]
+lang = "python"
+code = '''
+from lib import shop
+sku = pm.variables.get("sec_sku")
+if sku:
+    pm.db.exec("catalog-db", "DELETE FROM reservations WHERE sku = $1", [sku])
+    shop.delete_product(sku)
+shop.delete_user(pm.variables.get("sec_a_token"))
+shop.delete_user(pm.variables.get("sec_b_token"))
+'''

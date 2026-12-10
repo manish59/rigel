@@ -1,0 +1,19 @@
+name = "Inventory without the key is 401"
+seq = 21
+method = "GET"
+url = "{{base_url}}/catalog/inventory"
+
+[[params]]
+key = "skus"
+value = "ELEC-001"
+
+[auth]
+type = "none"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("401")
+def _():
+    assert pm.response.code == 401, pm.response.text()
+'''

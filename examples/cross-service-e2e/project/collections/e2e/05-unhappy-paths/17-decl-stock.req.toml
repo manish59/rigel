@@ -1,0 +1,22 @@
+name = "catalog-db: reserved stock is restored (5) and the reservation RELEASED"
+seq = 17
+kind = "db"
+
+[db]
+connection = "catalog-db"
+sql = "SELECT status FROM reservations WHERE order_id = $1"
+params = ["{{un_decl_order}}"]
+
+[scripts.tests]
+lang = "python"
+code = '''
+from lib import shop
+@pm.test("stock back to 5 (the release is asynchronous)")
+def _():
+    shop.wait_stock(pm.variables.get("un_sku_r"), 5)
+rows = pm.response.json()["rows"]
+@pm.test("the reservation is RELEASED")
+def _():
+    now = pm.db.query("catalog-db", "SELECT status FROM reservations WHERE order_id = $1", [pm.variables.get("un_decl_order")])
+    assert len(now) == 1 and now[0]["status"] == "RELEASED", str(now)
+'''

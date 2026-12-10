@@ -1,0 +1,28 @@
+name = "Kafka: inventory.released"
+seq = 19
+kind = "message"
+
+[message]
+source = "kafka:inventory-events"
+connection = "events"
+
+[message.wait]
+from = "earliest"
+timeout_ms = 15000
+
+[message.wait.filter]
+json_path = "$.order_id"
+json_value = '"{{un_decl_order}}"'
+body_contains = "inventory.released"
+
+[scripts.retry]
+retries = 3
+delay_ms = 1000
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("inventory.released for the failed order")
+def _():
+    assert len(pm.response.json()["messages"]) == 1
+'''

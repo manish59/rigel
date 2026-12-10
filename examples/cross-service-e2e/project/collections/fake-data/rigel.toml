@@ -1,0 +1,15 @@
+name = "ShopKit fake data"
+format = 1
+description = "Generates test data with pm.faker and the run seed: one iteration creates a customer (signup, verified through the captured mail), a product with a random category, price and stock, and a random order for a random seeded customer (customer01..50, tok_visa / tok_mastercard / tok_declined, optional coupon). Run it with: rigel run project/collections/fake-data --trust --capture --smtp 127.0.0.1:2525 --timeout-script 30000 -n 25 --seed 42 (the same seed gives the same names, prices and orders; the report prints the seed). The data stays in the databases so you can browse it; add --env-var fake_cleanup=true to remove everything the run created."
+
+[scripts.teardown]
+lang = "python"
+code = '''
+from lib import shop
+if pm.variables.get("fake_cleanup") == "true":
+    @pm.test("cleanup: this run's fake data is removed")
+    def _():
+        shop.sweep_fake()
+else:
+    print("fake data kept (run id " + pm.run.id + "); remove it with --env-var fake_cleanup=true")
+'''

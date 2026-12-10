@@ -1,0 +1,21 @@
+name = "Redis: verify:<email> holds the 6-digit code"
+seq = 4
+kind = "db"
+
+[db]
+connection = "cache"
+sql = '''
+SELECT {"op": "get", "target": "verify:{{sg_email}}"}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+from lib import shop
+v = shop.val(pm.response.json()["rows"])
+@pm.test("a 6-digit code is stored")
+def _():
+    assert v, "no verify key"
+    assert len(str(v)) == 6 and str(v).isdigit(), str(v)
+pm.environment.set("sg_code_redis", str(v))
+'''

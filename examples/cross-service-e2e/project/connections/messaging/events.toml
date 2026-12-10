@@ -1,0 +1,5 @@
+kind = "kafka"
+brokers = "127.0.0.1:29092"
+
+[env.docker]
+brokers = "kafka:9092"

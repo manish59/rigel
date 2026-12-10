@@ -1,0 +1,19 @@
+name = "Search text that looks like SQL injection is just text"
+seq = 27
+method = "GET"
+url = "{{base_url}}/catalog/products"
+
+[[params]]
+key = "q"
+value = "%27%20OR%201%3D1%20--%20"
+
+[auth]
+type = "none"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("200 and no products match")
+def _():
+    assert pm.response.code == 200 and pm.response.json()["total"] == 0, pm.response.text()
+'''

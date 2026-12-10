@@ -1,0 +1,35 @@
+name = "Kafka: user.registered"
+seq = 6
+kind = "message"
+
+[message]
+source = "kafka:user-events"
+connection = "events"
+
+[message.wait]
+from = "earliest"
+timeout_ms = 15000
+
+[message.wait.filter]
+json_path = "$.email"
+json_value = '"{{sg_email}}"'
+body_contains = "user.registered"
+
+[scripts.retry]
+retries = 3
+delay_ms = 1000
+
+[scripts.tests]
+lang = "python"
+code = '''
+m = pm.response.json()["messages"]
+@pm.test("user.registered carries the new user")
+def _():
+    assert len(m) == 1, "no user.registered event"
+    e = m[0]["json"]
+    assert e["type"] == "user.registered"
+    assert e["user_id"] == pm.variables.get("sg_user_id")
+    assert e["name"] == pm.variables.get("sg_name")
+    assert m[0]["key"] == e["user_id"], "the Kafka key is the user id"
+    assert e["event_id"] and e["occurred_at"]
+'''

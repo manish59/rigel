@@ -1,0 +1,32 @@
+name = "Kafka: price.changed with old and new price"
+seq = 9
+kind = "message"
+
+[message]
+source = "kafka:catalog-events"
+connection = "events"
+
+[message.wait]
+from = "earliest"
+timeout_ms = 15000
+
+[message.wait.filter]
+json_path = "$.sku"
+json_value = '"{{ca_sku}}"'
+body_contains = "price.changed"
+
+[scripts.retry]
+retries = 3
+delay_ms = 1000
+
+[scripts.tests]
+lang = "python"
+code = '''
+m = pm.response.json()["messages"]
+@pm.test("price.changed old -> new")
+def _():
+    assert len(m) == 1, "no price.changed event"
+    e = m[0]["json"]
+    assert e["old_price_cents"] == int(pm.variables.get("ca_price"))
+    assert e["new_price_cents"] == int(pm.variables.get("ca_new_price"))
+'''

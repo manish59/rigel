@@ -1,0 +1,19 @@
+name = "Control: the same claims signed with the real secret are accepted"
+seq = 6
+method = "GET"
+url = "{{base_url}}/orders"
+
+[auth]
+type = "jwt"
+algorithm = "HS256"
+secret = "{{jwt_secret}}"
+payload = "{\"sub\": \"{{sec_a_id}}\", \"email\": \"{{sec_a_email}}\", \"name\": \"Forged\", \"role\": \"customer\", \"scope\": \"customer\", \"iss\": \"shopkit-identity\", \"aud\": \"shopkit\", \"exp\": 4102444800}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("200: only the signature (and iss/aud/exp) decide")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert pm.response.json()["total"] == 1
+'''

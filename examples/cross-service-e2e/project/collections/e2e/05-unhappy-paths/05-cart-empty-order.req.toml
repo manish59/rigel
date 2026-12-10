@@ -1,0 +1,24 @@
+name = "Order with an empty cart: 400 cart_empty"
+seq = 5
+method = "POST"
+url = "{{base_url}}/orders"
+
+[auth]
+type = "bearer"
+token = "{{un_token}}"
+
+[body]
+type = "json"
+text = '''
+{"shipping_address": {"name": "{{un_ship_name}}", "line1": "{{un_ship_line1}}", "city": "{{un_ship_city}}", "postal_code": "{{un_ship_zip}}", "country": "US"},
+ "payment": {"card_token": "tok_visa"}}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("status 400 cart_empty")
+def _():
+    assert pm.response.code == 400, pm.response.text()
+    assert pm.response.json()["error"]["code"] == "cart_empty", pm.response.text()
+'''

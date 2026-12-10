@@ -1,0 +1,24 @@
+name = "Race: someone else buys out the stock (admin PATCH stock = 0)"
+seq = 7
+method = "PATCH"
+url = "{{base_url}}/catalog/products/{{un_sku_l}}"
+
+[auth]
+type = "basic"
+username = "{{admin_user}}"
+password = "{{admin_password}}"
+
+[body]
+type = "json"
+text = '''
+{"stock": 0}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("200 and stock is 0")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert pm.response.json()["stock"] == 0
+'''

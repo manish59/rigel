@@ -1,0 +1,22 @@
+name = "orders-db: coupons WELCOME10, BIG20, EXPIRED5"
+seq = 9
+kind = "db"
+
+[db]
+connection = "orders-db"
+sql = "SELECT code, percent_off, min_subtotal_cents, active FROM coupons ORDER BY code"
+
+[scripts.tests]
+lang = "python"
+code = '''
+rows = pm.response.json()["rows"]
+by = {}
+for r in rows:
+    by[r["code"]] = r
+@pm.test("the three seeded coupons exist")
+def _():
+    assert "WELCOME10" in by and "BIG20" in by and "EXPIRED5" in by, str(rows)
+    assert int(by["WELCOME10"]["percent_off"]) == 10
+    assert int(by["BIG20"]["min_subtotal_cents"]) == 10000
+    assert not by["EXPIRED5"]["active"]
+'''

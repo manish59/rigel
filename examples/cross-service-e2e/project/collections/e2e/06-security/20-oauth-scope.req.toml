@@ -1,0 +1,29 @@
+name = "OAuth2: reporting asks for orders:admin: 400 invalid_scope"
+seq = 20
+method = "POST"
+url = "{{base_url}}/oauth/token"
+
+[auth]
+type = "basic"
+username = "{{reporting_client_id}}"
+password = "{{reporting_client_secret}}"
+
+[body]
+type = "form_urlencoded"
+
+[[body.fields]]
+key = "grant_type"
+value = "client_credentials"
+
+[[body.fields]]
+key = "scope"
+value = "orders:admin"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("status 400 invalid_scope")
+def _():
+    assert pm.response.code == 400, pm.response.text()
+    assert pm.response.json()["error"]["code"] == "invalid_scope", pm.response.text()
+'''

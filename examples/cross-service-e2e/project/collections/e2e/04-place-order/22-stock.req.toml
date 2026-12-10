@@ -1,0 +1,21 @@
+name = "catalog-db: stock decremented by the ordered quantities"
+seq = 22
+kind = "db"
+
+[db]
+connection = "catalog-db"
+sql = "SELECT sku, stock FROM products WHERE sku IN ($1, $2) ORDER BY sku"
+params = ["{{po_sku_a}}", "{{po_sku_b}}"]
+
+[scripts.tests]
+lang = "python"
+code = '''
+rows = pm.response.json()["rows"]
+@pm.test("A: 50 - 2, B: 40 - 3")
+def _():
+    by = {}
+    for r in rows:
+        by[r["sku"]] = int(r["stock"])
+    assert by[pm.variables.get("po_sku_a")] == 48, str(by)
+    assert by[pm.variables.get("po_sku_b")] == 37, str(by)
+'''

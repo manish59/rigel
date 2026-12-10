@@ -1,0 +1,17 @@
+name = "IDOR: Bob reads Alice's order: 404, not 403"
+seq = 7
+method = "GET"
+url = "{{base_url}}/orders/{{sec_order}}"
+
+[auth]
+type = "bearer"
+token = "{{sec_b_token}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("status 404 not_found")
+def _():
+    assert pm.response.code == 404, pm.response.text()
+    assert pm.response.json()["error"]["code"] == "not_found", pm.response.text()
+'''

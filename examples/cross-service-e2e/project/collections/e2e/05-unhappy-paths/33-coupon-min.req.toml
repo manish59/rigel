@@ -1,0 +1,24 @@
+name = "BIG20 under its $100 minimum: 422 invalid_coupon"
+seq = 33
+method = "POST"
+url = "{{base_url}}/orders"
+
+[auth]
+type = "bearer"
+token = "{{un_token}}"
+
+[body]
+type = "json"
+text = '''
+{"shipping_address": {"name": "{{un_ship_name}}", "line1": "{{un_ship_line1}}", "city": "{{un_ship_city}}", "postal_code": "{{un_ship_zip}}", "country": "US"},
+ "payment": {"card_token": "tok_visa"}, "coupon": "BIG20"}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("status 422 invalid_coupon")
+def _():
+    assert pm.response.code == 422, pm.response.text()
+    assert pm.response.json()["error"]["code"] == "invalid_coupon", pm.response.text()
+'''

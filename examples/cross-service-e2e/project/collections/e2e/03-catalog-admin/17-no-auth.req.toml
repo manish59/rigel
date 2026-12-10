@@ -1,0 +1,21 @@
+name = "No credentials at all is 401 too"
+seq = 17
+method = "POST"
+url = "{{base_url}}/catalog/products"
+
+[auth]
+type = "none"
+
+[body]
+type = "json"
+text = '''
+{"sku": "{{ca_sku}}-N", "name": "nope", "description": "nope", "category": "toys", "price_cents": 100, "stock": 1}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("401")
+def _():
+    assert pm.response.code == 401, pm.response.text()
+'''

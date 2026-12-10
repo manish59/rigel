@@ -1,0 +1,18 @@
+name = "Catalog lists the 6 categories"
+seq = 12
+method = "GET"
+url = "{{base_url}}/catalog/categories"
+
+[scripts.tests]
+lang = "python"
+code = '''
+cats = pm.response.json()
+@pm.test("6 categories with 8 products each")
+def _():
+    assert pm.response.code == 200
+    assert len(cats) >= 6, str(cats)
+    seeded = [c for c in cats if c["slug"] in ["electronics", "books", "home", "toys", "sports", "grocery"]]
+    assert len(seeded) == 6
+    for c in seeded:
+        assert c["product_count"] >= 8, str(c)
+'''

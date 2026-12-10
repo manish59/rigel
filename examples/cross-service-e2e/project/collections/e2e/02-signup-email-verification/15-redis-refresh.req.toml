@@ -1,0 +1,19 @@
+name = "Redis: the refresh token is stored"
+seq = 15
+kind = "db"
+
+[db]
+connection = "cache"
+sql = '''
+SELECT {"op": "get", "target": "refresh:{{sg_refresh}}"}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+from lib import shop
+v = shop.val(pm.response.json()["rows"])
+@pm.test("refresh:<token> maps to the user id")
+def _():
+    assert v == pm.variables.get("sg_user_id"), str(v)
+'''

@@ -1,0 +1,23 @@
+name = "Changing the address of a cancelled order is 409"
+seq = 29
+method = "PATCH"
+url = "{{base_url}}/orders/{{un_cancel_order}}"
+
+[auth]
+type = "bearer"
+token = "{{un_token}}"
+
+[body]
+type = "json"
+text = '''
+{"shipping_address": {"name": "x", "line1": "x", "city": "x", "postal_code": "00000", "country": "US"}}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("status 409 invalid_state")
+def _():
+    assert pm.response.code == 409, pm.response.text()
+    assert pm.response.json()["error"]["code"] == "invalid_state", pm.response.text()
+'''

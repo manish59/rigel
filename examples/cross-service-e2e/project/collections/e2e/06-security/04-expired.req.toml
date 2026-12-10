@@ -1,0 +1,19 @@
+name = "Expired token (right secret, exp in 2001): 401 token_expired"
+seq = 4
+method = "GET"
+url = "{{base_url}}/orders"
+
+[auth]
+type = "jwt"
+algorithm = "HS256"
+secret = "{{jwt_secret}}"
+payload = "{\"sub\": \"{{sec_a_id}}\", \"email\": \"{{sec_a_email}}\", \"name\": \"Forged\", \"role\": \"customer\", \"scope\": \"customer\", \"iss\": \"shopkit-identity\", \"aud\": \"shopkit\", \"exp\": 1000000000}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("status 401 token_expired")
+def _():
+    assert pm.response.code == 401, pm.response.text()
+    assert pm.response.json()["error"]["code"] == "token_expired", pm.response.text()
+'''

@@ -1,0 +1,23 @@
+name = "Add an unknown SKU: 404 not_found"
+seq = 3
+method = "POST"
+url = "{{base_url}}/cart/items"
+
+[auth]
+type = "bearer"
+token = "{{un_token}}"
+
+[body]
+type = "json"
+text = '''
+{"sku": "NOPE-000", "quantity": 1}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("status 404 not_found")
+def _():
+    assert pm.response.code == 404, pm.response.text()
+    assert pm.response.json()["error"]["code"] == "not_found", pm.response.text()
+'''

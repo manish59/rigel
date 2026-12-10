@@ -1,0 +1,23 @@
+name = "An order without a shipping address: 422 validation_error"
+seq = 34
+method = "POST"
+url = "{{base_url}}/orders"
+
+[auth]
+type = "bearer"
+token = "{{un_token}}"
+
+[body]
+type = "json"
+text = '''
+{"payment": {"card_token": "tok_visa"}}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("status 422 validation_error")
+def _():
+    assert pm.response.code == 422, pm.response.text()
+    assert pm.response.json()["error"]["code"] == "validation_error", pm.response.text()
+'''

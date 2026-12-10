@@ -1,0 +1,26 @@
+name = "GET /orders?status=CONFIRMED lists it"
+seq = 30
+method = "GET"
+url = "{{base_url}}/orders"
+
+[[params]]
+key = "status"
+value = "CONFIRMED"
+
+[[params]]
+key = "limit"
+value = "10"
+
+[auth]
+type = "bearer"
+token = "{{po_token}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+b = pm.response.json()
+@pm.test("the customer's own CONFIRMED order")
+def _():
+    assert pm.response.code == 200
+    assert b["total"] == 1 and b["items"][0]["id"] == pm.variables.get("po_order_id"), str(b["total"])
+'''

@@ -1,0 +1,104 @@
+name = "local"
+
+# Everything here is published on purpose (a throwaway local demo). Secret values are never
+# in files (rule 1): run.sh exports them as RIGEL_SECRET_<NAME> from app/.env, the desktop
+# app keeps them in the OS keychain.
+
+[[variables]]
+key = "base_url"
+value = "http://localhost:18080"
+
+[[variables]]
+key = "notifications_url"
+value = "http://localhost:18085"
+
+[[variables]]
+key = "admin_user"
+value = "admin"
+
+[[variables]]
+key = "viewer_user"
+value = "viewer"
+
+[[variables]]
+key = "backoffice_client_id"
+value = "backoffice"
+
+[[variables]]
+key = "reporting_client_id"
+value = "reporting"
+
+[[variables]]
+key = "seeded_customer_email"
+value = "customer01@shop.test"
+
+[[variables]]
+key = "wrong_secret"
+value = "not-the-real-secret"
+secret = false
+description = "A deliberately wrong signing secret / client secret for the negative security tests"
+
+[[variables]]
+key = "admin_password"
+value = ""
+secret = true
+
+[[variables]]
+key = "viewer_password"
+value = ""
+secret = true
+
+[[variables]]
+key = "partner_api_key"
+value = ""
+secret = true
+
+[[variables]]
+key = "jwt_secret"
+value = ""
+secret = true
+description = "Customer JWT secret (HS256)"
+
+[[variables]]
+key = "internal_jwt_secret"
+value = ""
+secret = true
+description = "Warehouse -> orders JWT secret (HS256)"
+
+[[variables]]
+key = "backoffice_client_secret"
+value = ""
+secret = true
+
+[[variables]]
+key = "reporting_client_secret"
+value = ""
+secret = true
+
+[[variables]]
+key = "customer_password"
+value = ""
+secret = true
+description = "Password of the seeded customers customer01..50@shop.test"
+
+[[variables]]
+key = "SHOP_DB_PASSWORD"
+value = ""
+secret = true
+description = "Postgres password of user shop (used by the connections)"
+
+[[variables]]
+key = "fake_cleanup"
+value = "false"
+description = "fake-data collection: true removes what the run created"
+
+[[variables]]
+key = "not_a_jwt"
+value = "this-is-not-a-jwt"
+secret = false
+description = "Garbage bearer value for the negative security tests"
+
+[[variables]]
+key = "customer_email"
+value = "customer01@shop.test"
+description = "Default customer for the load journey (each virtual user gets its own row of data/customers.csv)"

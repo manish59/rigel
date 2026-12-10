@@ -1,0 +1,36 @@
+name = "04 Place an order: cart, saga, payment, mail, shipping"
+seq = 4
+
+[scripts.setup]
+lang = "python"
+code = '''
+from lib import shop
+price_a = pm.faker.int(1800, 3500)
+price_b = pm.faker.int(900, 1700)
+sku_a = shop.run_sku("PA")
+sku_b = shop.run_sku("PB")
+shop.create_product(sku_a, "Rigel Widget " + pm.run.id, "electronics", price_a, 50, "Order test product A")
+shop.create_product(sku_b, "Rigel Gadget " + pm.run.id, "electronics", price_b, 40, "Order test product B")
+buyer = shop.make_customer("buyer")
+pm.environment.set("po_sku_a", sku_a)
+pm.environment.set("po_sku_b", sku_b)
+pm.environment.set("po_price_a", price_a)
+pm.environment.set("po_price_b", price_b)
+pm.environment.set("po_email", buyer["email"])
+pm.environment.set("po_email_q", buyer["email"].replace("+", "%2B"))
+pm.environment.set("po_user_id", buyer["id"])
+pm.environment.set("po_token", buyer["token"])
+print("buyer " + buyer["email"] + ", products " + sku_a + " @ " + str(price_a) + " and " + sku_b + " @ " + str(price_b))
+'''
+
+[scripts.teardown]
+lang = "python"
+code = '''
+from lib import shop
+for key in ["po_sku_a", "po_sku_b"]:
+    sku = pm.variables.get(key)
+    if sku:
+        pm.db.exec("catalog-db", "DELETE FROM reservations WHERE sku = $1", [sku])
+        shop.delete_product(sku)
+shop.delete_user(pm.variables.get("po_token"))
+'''

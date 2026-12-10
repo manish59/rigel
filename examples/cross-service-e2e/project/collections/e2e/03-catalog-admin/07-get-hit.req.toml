@@ -1,0 +1,12 @@
+name = "GET the product again: cache HIT"
+seq = 7
+method = "GET"
+url = "{{base_url}}/catalog/products/{{ca_sku}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("X-Cache HIT")
+def _():
+    assert pm.response.headers.get("X-Cache") == "HIT", str(pm.response.headers.get("X-Cache"))
+'''

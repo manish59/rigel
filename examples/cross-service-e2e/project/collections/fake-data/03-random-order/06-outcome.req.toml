@@ -1,0 +1,24 @@
+name = "The order settles (CONFIRMED or PAYMENT_FAILED)"
+seq = 6
+method = "GET"
+url = "{{base_url}}/orders/{{fk_order}}"
+
+[auth]
+type = "bearer"
+token = "{{fk_buyer_token}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+from lib import shop
+@pm.test("the saga reaches the expected outcome for the card")
+def _():
+    want = "PAYMENT_FAILED" if pm.variables.get("fk_card") == "tok_declined" else "CONFIRMED"
+    row = None
+    def check():
+        r = shop.order_row(pm.variables.get("fk_order"))
+        assert r["status"] in ["CONFIRMED", "PAYMENT_FAILED", "REJECTED"], r["status"]
+        return r
+    row = pm.eventually(check, timeout=15000, interval=500)
+    assert row["status"] == want, row["status"] + " (card " + pm.variables.get("fk_card") + ")"
+'''

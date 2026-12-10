@@ -1,0 +1,22 @@
+name = "PATCH a line that is not in the cart: 404"
+seq = 4
+method = "PATCH"
+url = "{{base_url}}/cart/items/{{un_sku_r}}"
+
+[auth]
+type = "bearer"
+token = "{{un_token}}"
+
+[body]
+type = "json"
+text = '''
+{"quantity": 1}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("status 404")
+def _():
+    assert pm.response.code == 404, pm.response.text()
+'''

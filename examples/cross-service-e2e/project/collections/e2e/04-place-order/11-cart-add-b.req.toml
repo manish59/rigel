@@ -1,0 +1,25 @@
+name = "Add product B x3"
+seq = 11
+method = "POST"
+url = "{{base_url}}/cart/items"
+
+[auth]
+type = "bearer"
+token = "{{po_token}}"
+
+[body]
+type = "json"
+text = '''
+{"sku": "{{po_sku_b}}", "quantity": 3}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+b = pm.response.json()
+@pm.test("two lines; subtotal = 2 x A + 3 x B")
+def _():
+    assert pm.response.code == 201, pm.response.text()
+    want = 2 * int(pm.variables.get("po_price_a")) + 3 * int(pm.variables.get("po_price_b"))
+    assert b["subtotal_cents"] == want, str(b["subtotal_cents"]) + " != " + str(want)
+'''

@@ -1,0 +1,14 @@
+name = "Read the verification code from the captured mail"
+seq = 2
+method = "GET"
+url = "{{base_url}}/auth/health"
+
+[scripts.tests]
+lang = "python"
+code = '''
+from lib import shop
+@pm.test("mail with a 6-digit code")
+def _():
+    code, link = shop.mail_code(pm.variables.get("fk_email"))
+    pm.environment.set("fk_code", code)
+'''
