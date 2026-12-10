@@ -394,6 +394,10 @@ pub struct AppView {
     pub(crate) nav: crate::rail::NavState,
     /// Workspace view: every collection of a folder in one sidebar (`ws_view.rs`).
     pub(crate) wsh: crate::ws_view::WsHost,
+    /// Open tabs whose files changed on disk (`disk_conflict.rs`).
+    pub(crate) disk: crate::disk_conflict::DiskWatch,
+    /// "What this tests", prove, coverage and the cross-test wizard (`assure_ui.rs`).
+    pub(crate) assure: crate::assure_ui::AssureHost,
     _subs: Vec<Subscription>,
 }
 
@@ -602,6 +606,8 @@ impl AppView {
             colls: Default::default(),
             nav: Default::default(),
             wsh: Default::default(),
+            disk: Default::default(),
+            assure: Default::default(),
             _subs: subs,
         };
         // Last chance: write the session synchronously when the app quits.
@@ -986,8 +992,12 @@ impl AppView {
                 {
                     ws.index = Arc::new(new);
                     ws.tree = tree;
+                    let changed: Vec<String> =
+                        delta.changed.iter().map(|r| r.path.clone()).collect();
                     let removed: Vec<String> = delta.removed;
                     this.rebuild_rows(cx);
+                    // Files changed outside the app: reload clean tabs, ask about edited ones.
+                    this.disk_changed(&changed, cx);
                     // Refresh titles/methods of open tabs from the new index.
                     this.sync_tab_titles();
                     for path in removed {
@@ -1359,6 +1369,11 @@ impl AppView {
         };
         let id = t.id;
         let dirty = t.dirty;
+        if let Some(src) = t.src.clone()
+            && !self.disk.seen_has(&src)
+        {
+            self.note_disk(&src);
+        }
         let hosted = crate::panels::protocols::tab::ProtoView::hosts(req.kind);
         let proto_req = hosted.then(|| req.clone());
         let draft = cx.new(|_| Draft::new(req, dirty));
@@ -1901,6 +1916,9 @@ impl AppView {
             .as_ref()
             .map(|w| w.root.clone())
             .ok_or("Open a collection first")?;
+        if let Some(why) = self.disk_blocks_save(ix) {
+            return Err(why);
+        }
         let tab = self.tabs.get(ix).ok_or("no such tab")?;
         let req = match (&tab.live, &tab.pending) {
             (Some(l), _) => match &l.proto {
@@ -1923,6 +1941,7 @@ impl AppView {
             None => ops::new_request(&root, "", &req.name, 1, "")?,
         };
         rigel_model::fs::save_request(&root.join(&path), &req).map_err(|e| e.to_string())?;
+        self.note_disk(&path);
         self.mark_saved(ix, path, &req.name, cx);
         self.proto_saved(ix, &req, cx);
         Ok(())

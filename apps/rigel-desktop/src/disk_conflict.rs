@@ -1,0 +1,233 @@
+//! Files that change on disk while their tab is open (an agent wrote them over MCP, an
+//! editor or `git pull` changed them). The app re-scans when its window becomes active
+//! again; for each open tab whose file is now different from what the tab was loaded
+//! from or last saved as:
+//!
+//! - a tab without edits reloads from disk (nothing of the user's is lost);
+//! - a tab with unsaved edits keeps them and shows "Changed on disk: Reload / Keep mine".
+//!   Saving is refused until the user picks one, so neither side is overwritten silently.
+//!
+//! What the tab was loaded from is remembered as a hash of the file's bytes, so the app's
+//! own saves are never mistaken for outside changes.
+
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::Path;
+
+use gpui::prelude::*;
+use gpui::{AnyElement, Context, FontWeight, Window, div};
+
+use crate::app::AppView;
+use crate::theme::{font, pal, radius, s};
+
+/// What the window knows about the files of its open tabs.
+#[derive(Default)]
+pub struct DiskWatch {
+    /// Hash of each tab file as the app last read or wrote it (collection-relative path).
+    seen: HashMap<String, u64>,
+    /// Tabs (by id) with unsaved edits whose file changed on disk.
+    conflicts: HashSet<u64>,
+    /// Clean tabs to reload from disk when next drawn (they need a window).
+    reload: HashSet<u64>,
+}
+
+impl DiskWatch {
+    /// The tab with this id has unsaved edits and its file changed on disk.
+    pub fn conflict(&self, tab: u64) -> bool {
+        self.conflicts.contains(&tab)
+    }
+
+    /// The file at `rel` has a remembered version.
+    pub fn seen_has(&self, rel: &str) -> bool {
+        self.seen.contains_key(rel)
+    }
+}
+
+/// Hash of a file's bytes (`None` when it cannot be read).
+fn file_hash(path: &Path) -> Option<u64> {
+    let bytes = std::fs::read(path).ok()?;
+    let mut h = DefaultHasher::new();
+    bytes.hash(&mut h);
+    Some(h.finish())
+}
+
+impl AppView {
+    /// Remember the file of a tab as it is on disk now (after loading or saving it).
+    pub(crate) fn note_disk(&mut self, rel: &str) {
+        let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
+            return;
+        };
+        match file_hash(&root.join(rel)) {
+            Some(h) => {
+                self.disk.seen.insert(rel.to_owned(), h);
+            }
+            None => {
+                self.disk.seen.remove(rel);
+            }
+        }
+    }
+
+    /// A re-scan found `changed` request files: reload clean tabs, flag edited ones.
+    pub(crate) fn disk_changed(&mut self, changed: &[String], cx: &mut Context<Self>) {
+        let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
+            return;
+        };
+        let mut any = false;
+        for ix in 0..self.tabs.len() {
+            let Some(src) = self.tabs[ix].src.clone() else {
+                continue;
+            };
+            if !changed.contains(&src) {
+                continue;
+            }
+            let now = file_hash(&root.join(&src));
+            let seen = self.disk.seen.get(&src).copied();
+            if now.is_some() && now == seen {
+                continue; // our own save, or unchanged bytes
+            }
+            let t = &mut self.tabs[ix];
+            let id = t.id;
+            let materialized = t.live.is_some() || t.pending.is_some();
+            if !materialized {
+                // Loads from disk when it is first shown.
+                continue;
+            }
+            if t.dirty {
+                self.disk.conflicts.insert(id);
+            } else if ix == self.active {
+                self.disk.reload.insert(id);
+            } else {
+                // Re-read from disk when the tab is next activated.
+                t.live = None;
+                t.pending = None;
+                if let Some(h) = now {
+                    self.disk.seen.insert(src, h);
+                }
+            }
+            any = true;
+        }
+        if any {
+            cx.notify();
+        }
+    }
+
+    /// Saving tab `ix` would overwrite a change made on disk the user has not seen.
+    pub(crate) fn disk_blocks_save(&self, ix: usize) -> Option<String> {
+        let t = self.tabs.get(ix)?;
+        self.disk.conflict(t.id).then(|| {
+            format!(
+                "{} changed on disk since you opened it: choose Reload or Keep mine first",
+                t.src.as_deref().unwrap_or("This file")
+            )
+        })
+    }
+
+    /// Replace the tab's edits with the file on disk.
+    pub(crate) fn disk_reload(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        self.disk.conflicts.remove(&id);
+        self.disk.reload.remove(&id);
+        let t = &mut self.tabs[ix];
+        t.live = None;
+        t.pending = None;
+        t.dirty = false;
+        if let Some(src) = t.src.clone() {
+            self.note_disk(&src);
+        }
+        if ix == self.active {
+            self.activate(ix, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Keep the tab's edits; the next save overwrites the file on disk deliberately.
+    pub(crate) fn disk_keep_mine(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.disk.conflicts.remove(&id);
+        if let Some(src) = self
+            .tabs
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.src.clone())
+        {
+            // Acknowledged: this version on disk is the one the user chose to replace.
+            self.note_disk(&src);
+        }
+        cx.notify();
+    }
+
+    /// The banner over the active tab ("Changed on disk: Reload / Keep mine"); also reloads
+    /// a clean active tab whose file changed.
+    pub(crate) fn render_disk_banner(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let t = self.tabs.get(self.active)?;
+        let id = t.id;
+        if self.disk.reload.contains(&id) {
+            if t.dirty {
+                // Edited meanwhile: ask instead.
+                self.disk.reload.remove(&id);
+                self.disk.conflicts.insert(id);
+            } else {
+                self.disk_reload(id, window, cx);
+                return None;
+            }
+        }
+        if !self.disk.conflicts.contains(&id) {
+            return None;
+        }
+        let p = pal(cx);
+        let btn = |id_: &'static str, label: &'static str, primary: bool| {
+            crate::qa::idiv(id_)
+                .flex_none()
+                .px(s(10.))
+                .py(s(3.))
+                .rounded(s(radius::S))
+                .cursor_pointer()
+                .font_weight(FontWeight::MEDIUM)
+                .map(|d| {
+                    if primary {
+                        d.bg(p.c(p.accent))
+                            .text_color(p.c(p.on_accent))
+                            .hover(move |st| st.bg(p.c(p.accent_hi)))
+                    } else {
+                        d.border_1()
+                            .border_color(p.c(p.border))
+                            .text_color(p.c(p.text))
+                            .hover(move |st| st.bg(p.c(p.raised)))
+                    }
+                })
+                .child(label)
+        };
+        Some(
+            crate::qa::idiv("disk-banner")
+                .flex()
+                .items_center()
+                .flex_none()
+                .gap(s(10.))
+                .px(s(12.))
+                .py(s(6.))
+                .bg(p.c(p.warn).opacity(0.14))
+                .border_b_1()
+                .border_color(p.c(p.warn).opacity(0.5))
+                .text_size(s(font::S))
+                .child(crate::ui::icon("triangle-alert", 14.0, p.c(p.warn)))
+                .child(div().flex_1().min_w_0().text_color(p.c(p.text)).child(
+                    "Changed on disk: this file was changed outside this tab while \
+                             you have unsaved edits.",
+                ))
+                .child(
+                    btn("disk-reload", "Reload", false)
+                        .on_click(cx.listener(move |this, _, w, cx| this.disk_reload(id, w, cx))),
+                )
+                .child(
+                    btn("disk-keep", "Keep mine", true)
+                        .on_click(cx.listener(move |this, _, _, cx| this.disk_keep_mine(id, cx))),
+                )
+                .into_any_element(),
+        )
+    }
+}

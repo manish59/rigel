@@ -8876,6 +8876,7 @@ dependencies = [
  "regex",
  "reqwest 0.13.5",
  "rigel-app-core",
+ "rigel-assure",
  "rigel-capture",
  "rigel-codegen",
  "rigel-db",

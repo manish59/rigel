@@ -247,6 +247,16 @@ pub(crate) fn coll_menu_items(i: usize, view: &AppView) -> Vec<(String, Act, boo
         ("New request".into(), Act::Ws(WsAct::NewRequest(i)), false),
         ("New folder".into(), Act::Ws(WsAct::NewFolder(i)), false),
         ("Run collection…".into(), Act::Ws(WsAct::Run(i)), false),
+    ]);
+    // Checks on the tests themselves need the collection open.
+    if active {
+        v.extend(
+            crate::assure_ui::menu_entries("")
+                .into_iter()
+                .map(|(l, a)| (l, Act::Assure(a), false)),
+        );
+    }
+    v.extend([
         ("Settings…".into(), Act::Ws(WsAct::Settings(i)), false),
         (
             "Export collection…".into(),

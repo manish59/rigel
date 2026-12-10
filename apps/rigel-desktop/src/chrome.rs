@@ -37,6 +37,8 @@ pub(crate) enum Act {
     Run(Option<String>),
     /// A workspace-view collection action (`ws_view.rs`).
     Ws(crate::ws_view::WsAct),
+    /// What tests check, whether they can fail, coverage, new cross test (`assure_ui.rs`).
+    Assure(crate::assure_ui::AssureAct),
 }
 
 /// Icon for a context-menu action.
@@ -58,6 +60,7 @@ fn act_icon(act: &Act) -> &'static str {
         Act::Run(_) => "play",
         Act::ShowChanges(_) => "git-branch",
         Act::Ws(a) => a.icon(),
+        Act::Assure(a) => a.icon(),
     }
 }
 
@@ -73,6 +76,13 @@ pub(crate) fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Ac
                 ("New request".into(), Act::NewRequest(String::new()), false),
                 ("New folder".into(), Act::NewFolder(String::new()), false),
                 ("Run collection…".into(), Act::Run(None), false),
+            ];
+            v.extend(
+                crate::assure_ui::menu_entries("")
+                    .into_iter()
+                    .map(|(l, a)| (l, Act::Assure(a), false)),
+            );
+            v.extend([
                 ("Settings…".into(), Act::Settings(None), false),
                 (
                     crate::ui::plat("Import…  (Shift+Cmd+I)"),
@@ -84,7 +94,7 @@ pub(crate) fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Ac
                     Act::Tool(crate::panels::host::Tool::Export),
                     false,
                 ),
-            ];
+            ]);
             // Every collection of the workspace at once (ADR 0029).
             if view.in_workspace() {
                 v.push((
@@ -98,11 +108,19 @@ pub(crate) fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Ac
         MenuTarget::Row {
             path,
             is_folder: true,
-        } => vec![
+        } => [
             ("New request".into(), Act::NewRequest(path.clone()), false),
             ("New folder".into(), Act::NewFolder(path.clone()), false),
             ("Rename".into(), Act::Rename(path.clone()), false),
             ("Run folder…".into(), Act::Run(Some(path.clone())), false),
+        ]
+        .into_iter()
+        .chain(
+            crate::assure_ui::menu_entries(path)
+                .into_iter()
+                .map(|(l, a)| (l, Act::Assure(a), false)),
+        )
+        .chain([
             ("Settings…".into(), Act::Settings(Some(path.clone())), false),
             (
                 "Export folder…".into(),
@@ -116,7 +134,8 @@ pub(crate) fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Ac
                 false,
             ),
             ("Delete…".into(), Act::Delete(path.clone(), true), true),
-        ],
+        ])
+        .collect(),
         MenuTarget::Row {
             path,
             is_folder: false,
@@ -824,6 +843,7 @@ impl AppView {
                 self.open_coll_settings(t, window, cx)
             }
             Act::Ws(a) => self.run_ws_act(a, window, cx),
+            Act::Assure(a) => self.run_assure_act(a, window, cx),
             Act::TogglePin(id) => {
                 if let Some(ix) = self.tabs.iter().position(|t| t.id == id) {
                     self.toggle_pin(ix, cx);

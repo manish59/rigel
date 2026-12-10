@@ -9,6 +9,7 @@
 mod autocomplete;
 mod connections;
 mod database;
+mod disk_conflict;
 mod http;
 mod import_curl;
 mod import_export;

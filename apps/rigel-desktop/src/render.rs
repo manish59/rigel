@@ -19,6 +19,8 @@ impl AppView {
         if self.dismiss_opening(window, cx)
             || self.close_bulk_import(cx)
             || self.close_export_dialog(cx)
+            || self.close_cross_wizard(cx)
+            || self.close_assure(cx)
         {
             return;
         }
@@ -80,6 +82,7 @@ impl AppView {
     fn render_center(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let p = pal(cx);
         let banner = self.render_trust_banner(cx);
+        let disk = self.render_disk_banner(window, cx);
         let tabs = self.render_tabs(cx).into_any_element();
         let body = if self.tabs.is_empty() {
             div()
@@ -202,6 +205,7 @@ impl AppView {
             .h_full()
             .children(banner)
             .child(tabs)
+            .children(disk)
             .child(body)
             .into_any_element()
     }
@@ -349,6 +353,8 @@ impl Render for AppView {
         let opening = self.render_opening(cx);
         let bulk_import = self.render_bulk_import(cx);
         let ws_export = self.render_export_dialog(cx);
+        let assure = self.render_assure_dialog(cx);
+        let cross_wizard = self.render_cross_wizard(cx);
         let var_complete = self.var_complete.clone();
         let env_overlays = self.render_env_overlays(cx);
 
@@ -572,6 +578,8 @@ impl Render for AppView {
             .children(opening)
             .children(bulk_import)
             .children(ws_export)
+            .children(assure)
+            .children(cross_wizard)
             .children(self.render_git_drawer(cx))
             .children(self.render_cookie_drawer(cx))
             .children(self.render_compare_drawer(cx))
