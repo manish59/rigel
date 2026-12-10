@@ -1824,7 +1824,7 @@ fn rename_collection(root: &Path, name: &str) -> Result<(), String> {
 /// two actions as small inline links (the header has New folder).
 fn empty_project_hint(rows: usize, lead: &'static str, cx: &mut Context<AppView>) -> AnyElement {
     let p = pal(cx);
-    let link = |id: &'static str, text: &'static str| {
+    let link = |id: &'static str, text: String| {
         crate::qa::idiv(id)
             .cursor_pointer()
             .text_color(p.c(p.accent))
@@ -1846,14 +1846,19 @@ fn empty_project_hint(rows: usize, lead: &'static str, cx: &mut Context<AppView>
         .text_color(p.c(p.muted))
         .child(lead)
         .child(
-            link("ws-empty-request", "New request (\u{2318}N)")
-                .on_click(cx.listener(|this, _, window, cx| this.new_request_in("", window, cx))),
+            link(
+                "ws-empty-request",
+                crate::ui::plat("New request (\u{2318}N)"),
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.new_request_in("", window, cx))),
         )
         .child("\u{b7}")
         .child(
-            link("ws-empty-import", "Import").on_click(cx.listener(|this, _, window, cx| {
-                this.toggle_tool(crate::panels::host::Tool::Import, window, cx)
-            })),
+            link("ws-empty-import", "Import".into()).on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.toggle_tool(crate::panels::host::Tool::Import, window, cx)
+                },
+            )),
         )
         .into_any_element()
 }
