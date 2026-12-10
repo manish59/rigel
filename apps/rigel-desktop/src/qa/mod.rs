@@ -25,7 +25,6 @@ mod i;
 mod m;
 mod mouse;
 mod n;
-mod o;
 pub mod probe;
 mod ws;
 
@@ -88,7 +87,6 @@ pub fn cases() -> Vec<Case> {
         i::cases(),
         m::cases(),
         n::cases(),
-        o::cases(),
     ] {
         v.extend(list);
     }
@@ -439,11 +437,17 @@ impl Qa {
         // Is it the element the mouse reaches (not under an overlay)?
         probe::clear();
         let mut hovered = false;
-        for _ in 0..25 {
+        // The first frame after the move can still be the one drawn before the move was
+        // handled (not hovered yet): keep looking, and send the move again now and then
+        // (a busy window or a user's own mouse can swallow one), until a frame says hovered.
+        for n in 0..50 {
+            if n == 15 || n == 30 {
+                self.mouse(mouse::Kind::Move, pos, 0);
+            }
             let _ = cx.update(|w, _| w.refresh());
             sleep(cx, 40).await;
-            if let Some(m) = probe::get(key) {
-                hovered = m.hovered;
+            if probe::get(key).is_some_and(|m| m.hovered) {
+                hovered = true;
                 break;
             }
         }

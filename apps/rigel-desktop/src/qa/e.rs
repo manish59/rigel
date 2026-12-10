@@ -2,12 +2,16 @@
 
 use gpui::AsyncWindowContext;
 
-use super::{Case, Outcome, Qa};
+use super::{Case, Qa};
 
 /// The cases of this suite.
 pub fn cases() -> Vec<Case> {
     crate::qa_cases![
-        ("E1.1", "Switch environment: none fails, local works", e1_1),
+        (
+            "E1.1",
+            "Switch environment: always one picked, local resolves",
+            e1_1
+        ),
         ("E1.2", "Environment editor opens from the title bar", e1_2),
         (
             "E2.1",
@@ -27,15 +31,23 @@ async fn e1_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
     q.open_collection(cx).await;
     q.open(cx, "01-public/01-health.req.toml").await;
     q.click(cx, "env-switch").await;
-    q.click(cx, "env-0").await;
-    q.shot(cx, "no-environment").await;
-    let o = q.send(cx).await;
-    q.check(
-        format!("without an environment {{{{base_url}}}} does not resolve ({o:?})"),
-        !matches!(o, Outcome::Response { status: 200, .. }),
-    );
-    q.shot(cx, "unresolved").await;
-    q.pick_env(cx, "local").await;
+    // A project always has an environment picked (ADR 0030): the picker has no
+    // "No environment" row, and `local` is the one picked.
+    let none = q.shown(cx, "env-0").await;
+    q.check("the picker has no No environment row", !none);
+    let active = q
+        .read(cx, |v, _| {
+            v.ws.as_ref().and_then(|w| {
+                w.active_env
+                    .and_then(|i| w.envs.get(i))
+                    .map(|e| e.name.clone())
+            })
+        })
+        .flatten();
+    q.eq("the picked environment", active.as_deref(), Some("local"));
+    q.shot(cx, "picker").await;
+    // `local` is the only environment of the test project: the first row.
+    q.click(cx, "env-1").await;
     let o = q.send(cx).await;
     q.expect_status(&o, 200);
     q.shot(cx, "local").await;
@@ -46,8 +58,8 @@ async fn e1_2(q: &mut Qa, cx: &mut AsyncWindowContext) {
     q.click(cx, "env-switch").await;
     q.shot(cx, "picker").await;
     if q.click(cx, "env-edit").await {
-        let shown = q.shown(cx, "env-list").await;
-        q.check("the environment editor shows its list", shown);
+        let shown = q.shown(cx, "env-col-0").await;
+        q.check("the environment editor shows its environment column", shown);
         let rows = q.shown(cx, "var-on-0").await;
         q.check("the variables of local are listed", rows);
         q.shot(cx, "editor").await;

@@ -848,7 +848,8 @@ impl VcsView {
     }
 }
 
-/// Read access for tests and the `--qa` driver.
+/// Read access for tests and the `--qa` driver (suite O, removed).
+#[allow(dead_code)]
 impl VcsView {
     /// Test accessor: the diff list as `(path, field paths)`.
     pub fn diff_summary(&self) -> Vec<(String, Vec<String>)> {

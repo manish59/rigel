@@ -32,12 +32,12 @@ Screenshots: `docs/qa/screens/<ID>/`.
 - **Automated:** `--qa=A1.3` (`apps/rigel-desktop/src/qa/a.rs`)
 - **Screenshots:** `01-dialog.png`, `02-created.png`
 
-## A1.4 New collection: empty name is refused
+## A1.4 New project: empty name is refused
 
-- **Preconditions:** First run (no collection)
+- **Preconditions:** First run (no project)
 - **Test data:** empty name
-- **Steps:** Click **New collection…**; clear the name; click **Create**; click **Cancel**.
-- **Expected:** Error under the name: "Give the collection a name."; nothing created; Cancel closes the dialog.
+- **Steps:** Click **New project…**; clear the name; click **Create project**; click **Cancel**.
+- **Expected:** Error under the name: "Give the project a name."; nothing created; Cancel closes the dialog.
 - **Automated:** `--qa=A1.4` (`apps/rigel-desktop/src/qa/a.rs`)
 - **Screenshots:** `01-empty-name.png`
 
@@ -77,12 +77,12 @@ Screenshots: `docs/qa/screens/<ID>/`.
 - **Automated:** `--qa=A2.2` (`apps/rigel-desktop/src/qa/a.rs`)
 - **Screenshots:** `01-chooser.png`, `02-picked.png`
 
-## A2.5 Workspace view: open all as workspace, switch from a request
+## A2.5 Open a folder of folders: make it a project, one tree
 
-- **Preconditions:** First run (no collection)
-- **Test data:** a folder holding 3 copies of the test collection
-- **Steps:** Open the parent folder; click **Open all 3 as workspace**; collapse the first collection, expand the second, click one of its requests (opening its folder first).
-- **Expected:** One sidebar with the 3 collections as nodes and the Workspace | Collection toggle; the request opens in the second collection without a prompt, the view stays Workspace, both collections have a title-bar tab, the environment picker lists the second collection's environments.
+- **Preconditions:** First run (no project)
+- **Test data:** a folder holding 3 plain collections (no `rigel-project.toml`)
+- **Steps:** Open the parent folder; click **Make this a project**; collapse the first folder, expand the second, click one of its requests.
+- **Expected:** One project tree with the 3 folders as top-level nodes and no Project | Folder switch (ADR 0035); the request opens in the second folder without a prompt; the environment picker lists the project's environments. (A folder of folders that are already projects shows the chooser: A2.2.)
 - **Automated:** `--qa=A2.5` (`apps/rigel-desktop/src/qa/ws.rs`)
 - **Screenshots:** `01-workspace.png`, `02-collapsed.png`, `03-expanded.png`, `04-switched.png`
 
@@ -95,14 +95,14 @@ Screenshots: `docs/qa/screens/<ID>/`.
 - **Automated:** `--qa=A2.6` (`apps/rigel-desktop/src/qa/ws.rs`)
 - **Screenshots:** `01-banner.png`, `02-collection-view.png`, `03-toggle.png`
 
-## A2.3 Open folder: empty folder says so
+## A2.3 Open folder: a folder that is not a project asks "Make this a project?"
 
-- **Preconditions:** First run (no collection)
+- **Preconditions:** First run (no project)
 - **Test data:** an empty folder
-- **Steps:** Open it; click **Create a collection here**.
-- **Expected:** "No collection in this folder" with a create button; it creates one.
+- **Steps:** Open it.
+- **Expected:** "Make … a project?" with **Make this a project** (writes `rigel-project.toml` and a green `local` environment, moves nothing); nothing opened yet.
 - **Automated:** `--qa=A2.3` (`apps/rigel-desktop/src/qa/a.rs`)
-- **Screenshots:** `01-no-collection.png`
+- **Screenshots:** `01-no-project.png`
 
 ## A2.4 Open folder: missing folder shows an error
 
@@ -113,14 +113,14 @@ Screenshots: `docs/qa/screens/<ID>/`.
 - **Automated:** `--qa=A2.4` (`apps/rigel-desktop/src/qa/a.rs`)
 - **Screenshots:** `01-missing.png`
 
-## A3.1 Collection tabs: open three, switch, drafts survive, close
+## A3.1 Project menu: open three, switch, edits survive, close
 
-- **Preconditions:** First run (no collection)
-- **Test data:** 3 collections (temp)
-- **Steps:** Open all three; click each collection tab; edit a URL in one, switch away and back; click × on the middle tab.
-- **Expected:** Tabs switch the sidebar; the unsaved draft survives switching; closing leaves two.
+- **Preconditions:** First run (no project)
+- **Test data:** 3 projects (temp); one project is open at a time (ADR 0035), the others are under **Recent** in the project menu
+- **Steps:** Open all three; edit a URL in the open one; project menu ▸ another recent project; project menu ▸ back; project menu ▸ **Close project**.
+- **Expected:** The menu switches projects; the edit survives switching (autosave); Close project goes to the welcome screen.
 - **Automated:** `--qa=A3.1` (`apps/rigel-desktop/src/qa/a.rs`)
-- **Screenshots:** `01-three-tabs.png`, `02-switched.png`, `03-draft-kept.png`, `04-closed-one.png`
+- **Screenshots:** `01-three-projects.png`, `02-project-menu.png`, `03-switched.png`, `04-draft-kept.png`, `05-closed.png`
 
 ## A3.2 Collection tabs: the + menu
 
@@ -131,29 +131,24 @@ Screenshots: `docs/qa/screens/<ID>/`.
 - **Automated:** `--qa=A3.2` (`apps/rigel-desktop/src/qa/a.rs`)
 - **Screenshots:** `01-plus-menu.png`
 
-## A3.3 Collection tabs: restart restores them
+## A3.3 Open project: restart restores it
 
-- **Preconditions:** 3 collections open, request open in the 2nd
+- **Preconditions:** 3 projects opened, then another picked from Recent, a request open in it
 - **Test data:** -
 - **Steps:** Quit (the case relaunches the app with the same settings).
-- **Expected:** Three tabs come back, the 2nd active, its request tab reopened.
+- **Expected:** The project that was open at quit opens again by itself, with its request tab.
 - **Automated:** `--qa=A3.3` (`apps/rigel-desktop/src/qa/a.rs`)
 - **Screenshots:** `01-before-quit.png`, `51-restored.png`
 
-## A3.4 Collection tabs: next/previous by keyboard, palette and tooltip
+## A3.4 (removed) Next/previous collection by keyboard
 
-- **Preconditions:** 3 collections open (`orders`, `payments`, `users`), `users` active
-- **Test data:** -
-- **Steps:** Press ⌃⌘] twice, ⌃⌘[ twice (Ctrl+Alt+] / Ctrl+Alt+[ on Windows and Linux); click the sidebar filter and press ⌃⌘]; ⌘K, type `collection`; hover a collection tab.
-- **Expected:** ⌃⌘] goes to the next tab and wraps (users → orders → payments), ⌃⌘[ goes back (→ orders → users); the shortcut also works from a text field; the palette shows the keys next to "Next collection" / "Previous collection"; the tab tooltip names both shortcuts.
-- **Automated:** `--qa=A3.4` (`apps/rigel-desktop/src/qa/a.rs`), `coll_tabs::tests::shortcuts_step_through_collections`
-- **Screenshots:** `01-switched-by-keys.png`, `02-palette-keys.png`, `03-tab-tooltip.png`
+Removed: with one project tree there are no collection tabs to step through (ADR 0035). The case is no longer run.
 
 ## A4.1 Title bar: environment picker, theme, layout, palette (wide)
 
 - **Preconditions:** Collection open, env `local`
 - **Test data:** -
-- **Steps:** Click the environment button, pick **No environment**, pick `local`; click the theme button; click the layout button twice; click search.
+- **Steps:** Click the environment button (no "No environment" row: a project always has one picked, ADR 0030), pick `local`; click the theme button; click the layout button twice; click search.
 - **Expected:** Picker opens; selection applies; theme changes; split flips; palette opens.
 - **Automated:** `--qa=A4.1` (`apps/rigel-desktop/src/qa/a.rs`)
 - **Screenshots:** `01-title-bar.png`, `02-env-picker.png`, `03-theme-cycled.png`, `04-layout-toggled.png`, `05-search.png`

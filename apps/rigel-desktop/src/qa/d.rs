@@ -255,13 +255,13 @@ async fn d3_8(q: &mut Qa, cx: &mut AsyncWindowContext) {
     // The tokens the scripts set live in memory only: no file of the collection changed.
     let held = q
         .read(cx, |v, _| {
-            v.ws.as_ref()
-                .and_then(|w| w.active_env.and_then(|i| w.envs.get(i)))
-                .is_some_and(|e| {
-                    e.variables
-                        .iter()
-                        .any(|x| x.key == "jwt_access_token" && !x.value.is_empty())
-                })
+            // Script-set values are run values ("From earlier steps", ADR 0030): in memory,
+            // never in the environment file.
+            v.ws.as_ref().is_some_and(|w| {
+                w.run
+                    .iter()
+                    .any(|x| x.key == "jwt_access_token" && !x.value.is_empty())
+            })
         })
         .unwrap_or(false);
     q.check("the token the login script set is held in memory", held);

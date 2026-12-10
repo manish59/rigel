@@ -17,8 +17,8 @@ takes, and the latest results.
 Test data is the API test collection `testenv/api-server/collection` (63 requests against
 `testenv/api-server/server.py`, credentials in its `environments/local.toml`). Cases that
 need other files write them into their own temporary folder, or copy them from `data/`.
-Git cases (suite O) use a per-case `GIT_CONFIG_GLOBAL` and local bare repositories reached
-by `file://` URLs: no network, no credentials.
+Suite O (in-app version control) was removed with the git panel; the runner still gives every
+case its own empty git config, so a QA run never reads your identity or credential helpers.
 
 ## How a case runs
 

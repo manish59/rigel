@@ -5,21 +5,21 @@ Unless stated, preconditions are a fresh QA run (temporary settings), the case's
 `testenv/api-server`, the test collection copied, trusted and opened, environment `local`.
 Screenshots: `docs/qa/screens/<ID>/`.
 
-## E1.1 Switch environment: none fails, local works
+## E1.1 Switch environment: always one picked, local resolves
 
-- **Preconditions:** Collection open, env `local`
+- **Preconditions:** Project open, env `local`
 - **Test data:** `01 Health`
-- **Steps:** Environment button ▸ No environment; Send; pick `local`; Send.
-- **Expected:** Without an environment `{{base_url}}` is unresolved (no 200); with local, 200.
+- **Steps:** Environment button (the picker has no "No environment" row, ADR 0030); pick `local`; Send.
+- **Expected:** `local` is the one picked; `{{base_url}}` resolves and the request answers 200.
 - **Automated:** `--qa=E1.1` (`apps/rigel-desktop/src/qa/e.rs`)
-- **Screenshots:** `01-no-environment.png`, `02-unresolved.png`, `03-local.png`
+- **Screenshots:** `01-picker.png`, `02-local.png`
 
 ## E1.2 Environment editor opens from the title bar
 
 - **Preconditions:** Collection open, env `local`
 - **Test data:** -
 - **Steps:** Environment button; **Edit environments…** in the picker.
-- **Expected:** The editor lists environments and local's variables.
+- **Expected:** The editor shows the environment grid: a column per environment (`local`) and its variables.
 - **Automated:** `--qa=E1.2` (`apps/rigel-desktop/src/qa/e.rs`)
 - **Screenshots:** `01-picker.png`, `02-editor.png`
 

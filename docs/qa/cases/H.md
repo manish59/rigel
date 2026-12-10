@@ -19,7 +19,7 @@ Screenshots: `docs/qa/screens/<ID>/`.
 - **Preconditions:** Collection open, env `local`
 - **Test data:** whole collection
 - **Steps:** ⌥⌘R; Folder = all; **Run**.
-- **Expected:** Every request runs (order-dependent chains noted).
+- **Expected:** Every request runs (order-dependent chains noted). A `{{name}}` written only in a request's docs is not reported as an unset value before the run.
 - **Automated:** `--qa=H1.2` (`apps/rigel-desktop/src/qa/h.rs`)
 - **Screenshots:** `01-collection.png`
 
@@ -54,8 +54,8 @@ Screenshots: `docs/qa/screens/<ID>/`.
 
 - **Preconditions:** Collection open, env `local`; a nested folder `02-crud/qa-nested` with one request (written by the case)
 - **Test data:** -
-- **Steps:** Right-click `QA nested` ▸ **Run folder…**; **Run**; open the Folder dropdown; click `01-public`; **Run**; close the runner (⌥⌘R); collapse the folders; right-click the empty sidebar ▸ **Run collection…**.
-- **Expected:** The runner opens on the right-clicked folder and runs its one request; the dropdown lists "Whole collection" first, then every folder, nested ones indented under their parent; picking `01-public` runs its 18 requests; Run collection… opens the runner on the whole collection.
+- **Steps:** Right-click `QA nested` ▸ **Run folder…**; **Run**; open the Folder dropdown; click `01-public`; **Run**; close the runner (⌥⌘R); collapse the folders; right-click the empty sidebar ▸ **Run project…**.
+- **Expected:** The runner opens on the right-clicked folder and runs its one request; the dropdown lists "Whole project" first, then the top-level folder and every folder, each one level deeper than its parent (ADR 0035); picking `01-public` runs its 18 requests; Run project… opens the runner on the whole project.
 - **Automated:** `--qa=H1.5` (`apps/rigel-desktop/src/qa/h.rs`), `e2e_tests::runner::run_folder_from_the_sidebar_menu`
 - **Screenshots:** `01-folder-menu.png`, `02-runner-on-folder.png`, `03-folder-dropdown.png`, `04-collection-menu.png`, `05-runner-on-collection.png`
 

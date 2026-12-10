@@ -27,7 +27,7 @@ Screenshots: `docs/qa/screens/<ID>/`.
 
 - **Preconditions:** Collection open, env `local`
 - **Test data:** new tab
-- **Steps:** Post-response: one passing and one failing `pm.test`; Send; Tests view.
+- **Steps:** Post-response, language JavaScript (new scripts start in Python, the default script language setting): one passing and one failing `pm.test`; Send; Tests view.
 - **Expected:** 1 passed, 1 failed with its message.
 - **Automated:** `--qa=G2.1` (`apps/rigel-desktop/src/qa/g.rs`)
 - **Screenshots:** `01-tests-script.png`, `02-tests-view.png`

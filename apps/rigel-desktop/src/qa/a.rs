@@ -38,16 +38,11 @@ pub fn cases() -> Vec<Case> {
         ),
         (
             "A3.1",
-            "Project menu: open three, switch, drafts survive, close",
+            "Project menu: open three, switch, edits survive, close",
             a3_1
         ),
         ("A3.2", "Project menu: opens and Escape closes it", a3_2),
-        ("A3.3", "Open folders: restart restores them", a3_3),
-        (
-            "A3.4",
-            "Open folders: next/previous by keyboard, palette and tooltip",
-            a3_4
-        ),
+        ("A3.3", "Open project: restart restores it", a3_3),
         (
             "A4.1",
             "Title bar: environment picker, theme, layout, palette (wide)",
@@ -335,15 +330,16 @@ async fn a2_3(q: &mut Qa, cx: &mut AsyncWindowContext) {
     let empty = q.scratch().join("empty-folder");
     let _ = std::fs::create_dir_all(&empty);
     open_folder(q, cx, empty);
-    q.wait(cx, "the no-folder message", 20, |v, _| {
-        matches!(v.opening, Some(OpenState::NoCollection { .. }))
+    // A folder that is not a project asks "Make this a project?" (ADR 0033).
+    q.wait(cx, "the make-a-project question", 20, |v, _| {
+        matches!(v.opening, Some(OpenState::NoProject { .. }))
     })
     .await;
     let none = q.read(cx, |v, _| v.ws.is_none()) == Some(true);
     q.check("nothing opened", none);
-    q.shot(cx, "no-collection").await;
-    let offered = q.shown(cx, "open-create-here").await;
-    q.check("it offers to create a folder here", offered);
+    q.shot(cx, "no-project").await;
+    let offered = q.shown(cx, "open-create-project").await;
+    q.check("it offers to make the folder a project", offered);
 }
 
 async fn a2_4(q: &mut Qa, cx: &mut AsyncWindowContext) {
@@ -392,27 +388,33 @@ async fn wait_root(q: &mut Qa, cx: &mut AsyncWindowContext, name: &str) -> bool 
 }
 
 async fn a3_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
+    // One project is open at a time (ADR 0035); the others are in the menu's Recent list.
+    // Opening orders, payments, users leaves "users" open and [payments, orders] recent.
     three(q, cx).await;
-    let n = q
-        .read(cx, |v, _| {
-            v.wsh.view.as_ref().map_or(0, |w| w.members.len())
-        })
+    let recents = q
+        .read(cx, |v, _| v.settings.recent_projects.len())
         .unwrap_or(0);
-    q.eq("open folders", n, 3);
-    // A draft in "users" (the open one).
+    q.check(
+        format!("three projects are in the recent list ({recents})"),
+        recents >= 3,
+    );
+    // An edit in "users" (the open one): autosave keeps it in the file.
     q.open(cx, "01-public/01-health.req.toml").await;
     q.set_url(cx, "{{base_url}}/health?draft=kept").await;
-    q.shot(cx, "three-tabs").await;
+    q.shot(cx, "three-projects").await;
     q.click(cx, "proj-switch").await;
     q.shot(cx, "project-menu").await;
-    q.click(cx, "coll-tab-0").await;
+    q.click(cx, "coll-recent-1").await;
     wait_root(q, cx, "orders").await;
     q.shot(cx, "switched").await;
+    // Back to "users": the first recent entry now.
     q.click(cx, "proj-switch").await;
-    q.click(cx, "coll-tab-2").await;
+    q.click(cx, "coll-recent-0").await;
     wait_root(q, cx, "users").await;
-    q.wait(cx, "the draft tab to come back", 10, |v, _| {
-        v.tabs.iter().any(|t| t.dirty)
+    q.wait(cx, "the edited request's tab to come back", 10, |v, _| {
+        v.tabs
+            .iter()
+            .any(|t| t.src.as_deref() == Some("01-public/01-health.req.toml"))
     })
     .await;
     let k = q.tab_key(cx, "01-public/01-health.req.toml");
@@ -421,71 +423,18 @@ async fn a3_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
         .request(cx)
         .map(|r| crate::model::compose_url(&r.url, &r.params));
     q.check(
-        format!("the unsaved draft survived switching ({url:?})"),
+        format!("the edit survived switching ({url:?})"),
         url.as_deref().is_some_and(|u| u.contains("draft=kept")),
     );
     q.shot(cx, "draft-kept").await;
-    // Close "payments" (not the open one) with its x in the project menu.
+    // Close the project: back to the welcome screen.
     q.click(cx, "proj-switch").await;
-    q.click(cx, "coll-close-1").await;
-    sleep(cx, 300).await;
-    let n = q
-        .read(cx, |v, _| {
-            v.wsh.view.as_ref().map_or(0, |w| w.members.len())
-        })
-        .unwrap_or(0);
-    q.eq("open folders after closing one", n, 2);
-    q.shot(cx, "closed-one").await;
-}
-
-async fn a3_4(q: &mut Qa, cx: &mut AsyncWindowContext) {
-    three(q, cx).await;
-    // "users" (the last opened) is active: ⌃⌘] wraps to "orders", then "payments".
-    for (keys, want) in [
-        ("ctrl-cmd-]", "orders"),
-        ("ctrl-cmd-]", "payments"),
-        ("ctrl-cmd-[", "orders"),
-        ("ctrl-cmd-[", "users"),
-    ] {
-        q.key(cx, keys);
-        let ok = wait_root(q, cx, want).await;
-        q.check(format!("{keys} switches to {want}"), ok);
-    }
-    q.shot(cx, "switched-by-keys").await;
-    // The keys work while a text field has focus (the sidebar filter).
-    let filter = q.read(cx, |v, _| v.filter.clone());
-    if let Some(f) = filter {
-        let key = Qa::input_key(&f);
-        q.click(cx, &key).await;
-    }
-    q.key(cx, "ctrl-cmd-]");
-    let ok = wait_root(q, cx, "orders").await;
-    q.check("the shortcut works from the sidebar filter", ok);
-    // The palette lists both commands with their keys.
-    q.key(cx, "cmd-k");
-    if q.wait(cx, "the palette", 5, |v, _| v.palette.is_some())
-        .await
-    {
-        q.type_text(cx, "collection");
-        sleep(cx, 300).await;
-        q.shot(cx, "palette-keys").await;
-        q.key(cx, "escape");
-        sleep(cx, 200).await;
-    }
-    for (title, keys) in [
-        ("Next folder", "ctrl-secondary-]"),
-        ("Previous folder", "ctrl-secondary-["),
-    ] {
-        let shown = crate::palette::COMMANDS
-            .iter()
-            .find(|c| c.title == title)
-            .map(|c| c.keys);
-        q.eq(&format!("palette keys of {title}"), shown, Some(keys));
-    }
-    // The project switcher's tooltip names the keys.
-    q.point_at(cx, "proj-switch").await;
-    sleep(cx, 900).await;
-    q.shot(cx, "tab-tooltip").await;
+    q.click(cx, "proj-close").await;
+    let welcome = q
+        .wait(cx, "the welcome screen", 10, |v, _| v.ws.is_none())
+        .await;
+    q.check("Close project goes to the welcome screen", welcome);
+    q.shot(cx, "closed").await;
 }
 
 async fn a3_2(q: &mut Qa, cx: &mut AsyncWindowContext) {
@@ -503,22 +452,17 @@ async fn a3_2(q: &mut Qa, cx: &mut AsyncWindowContext) {
 async fn a3_3(q: &mut Qa, cx: &mut AsyncWindowContext) {
     if q.phase == 1 {
         three(q, cx).await;
+        // "users" is open; [payments, orders] are recent.
         q.click(cx, "proj-switch").await;
-        q.click(cx, "coll-tab-1").await;
+        q.click(cx, "coll-recent-0").await;
         wait_root(q, cx, "payments").await;
         q.open(cx, "03-auth/01-basic.req.toml").await;
         q.shot(cx, "before-quit").await;
         q.relaunch();
         return;
     }
-    // Phase 2: a fresh process with the same settings restores by itself.
+    // Phase 2: a fresh process with the same settings opens the project by itself.
     wait_root(q, cx, "payments").await;
-    let n = q
-        .read(cx, |v, _| {
-            v.wsh.view.as_ref().map_or(0, |w| w.members.len())
-        })
-        .unwrap_or(0);
-    q.eq("open folders after restart", n, 3);
     q.wait(cx, "the request tab to come back", 10, |v, _| {
         v.tabs
             .iter()
@@ -536,13 +480,11 @@ async fn a4_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
     let open = q.read(cx, |v, _| v.env_open).unwrap_or(false);
     q.check("the environment button opens the picker", open);
     q.shot(cx, "env-picker").await;
-    q.click(cx, "env-0").await;
-    let none = q
-        .read(cx, |v, _| v.ws.as_ref().map(|w| w.active_env))
-        .flatten()
-        .flatten();
-    q.eq("No environment picked", none, None);
-    q.pick_env(cx, "local").await;
+    // A project always has an environment picked (ADR 0030): no "No environment" row.
+    let none = q.shown(cx, "env-0").await;
+    q.check("the picker has no No environment row", !none);
+    // `local` is the only environment of the test project: the first row.
+    q.click(cx, "env-1").await;
     let before = q.read(cx, |v, _| v.settings.theme).unwrap_or_default();
     q.click(cx, "theme-toggle").await;
     let after = q.read(cx, |v, _| v.settings.theme).unwrap_or_default();

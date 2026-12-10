@@ -24,7 +24,9 @@ pub enum GitEvent {
 
 impl gpui::EventEmitter<GitEvent> for GitPanel {}
 
-/// What the `--qa` driver reads from the Git panel. Only `crate::qa` calls these.
+/// What the `--qa` driver read from the Git panel (suite O, removed): kept for the panel's
+/// tests.
+#[allow(dead_code)]
 impl GitPanel {
     /// The commit message field.
     pub fn qa_message(&self) -> Entity<InputState> {
