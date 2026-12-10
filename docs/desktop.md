@@ -4,7 +4,7 @@
 
 ```sh
 cargo run -p rigel-desktop --release -- path/to/collection   # open a collection
-cargo run -p rigel-desktop --release                          # welcome screen
+cargo run -p rigel-desktop --release                          # welcome screen (project first)
 cargo run -p rigel-desktop --release -- --demo                # offline demo API + collection
 cargo run -p rigel-desktop --release -- --bench               # prints one JSON line
 ```
@@ -118,8 +118,35 @@ Cancel, Save); Params panel (reference); response status strip, Pretty/Raw (virt
 selection, horizontal windowing, find, copy, save), Headers, Cookies; environment
 switcher with masked secrets; command palette; editor zoom and UI scale (persisted);
 System/Light/Dark theme (persisted); session restore (only the active tab is parsed,
-cached response mapped from the response cache); welcome screen (open, clone via
-`rigel-vcs`, Postman and cURL import, recents).
+cached response mapped from the response cache); welcome screen (project first, see below).
+
+## Project-first start (ADR 0033)
+
+- **Welcome**: New project…, Open project…, Clone from git…, Import… (Postman, Insomnia,
+  Bruno, OpenAPI, HAR, cURL), Recent projects (`settings.recent_projects`) and a small "Just
+  try a request" (scratch). The File menu, palette and project switcher have New project… and
+  Open project… too.
+- **New project…** (`new_collection.rs`, `Kind::Project`): name, folder, template and the
+  base URL of the app; writes the project, its green `local` environment with `base_url` and
+  a first collection in `collections/`.
+- **Imports land in a project** (`AppView::land_import`): with a project open, straight into
+  its `collections/`; without one, the dialog (`Kind::Import`) asks for a new project or an
+  existing one (recent projects, or Existing project…; a folder that is not a project becomes
+  one). The Import window (`ImportEvent::NeedsProject`), a dropped file, cURL from the
+  clipboard and a Postman file in a cloned repository all go through it.
+- **A folder that is not a project** shows "Make {name} a project?" (`OpenState::NoProject`):
+  one click writes `rigel-project.toml` and `local`, then the folder opens; Cancel opens
+  nothing. A folder whose collections each have their own project shows the chooser.
+- **Scratch Save** asks which project: a recent project, Existing project…, or a new one;
+  "Existing collection…" still adds to a collection you have.
+
+## Errors
+
+Every error toast (`AppView::toast` for messages that read as errors, `toast_error` for raw
+ones) is recorded in the error log (Console → Errors, `widgets/errors.rs`) and shows Copy
+and Details; its text is selectable (`errors::selectable`, gpui-component's text view).
+Runner, Import window and updater failures are recorded too, with Copy and Details on their
+banners. New error sites: `errors::record` + `copy_btn` + `details_link`.
 
 Scripts run on Send: the app calls `rigel_engine::send_one` (the same per-request pipeline
 as `Runner::run`), so inherited auth, collection/folder/request pre-request and test

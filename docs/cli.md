@@ -86,6 +86,24 @@ The first Ctrl-C stops the run after the current request; teardown and `after_al
 run and the reports are written, and the run exits 1 ("the run was cancelled"). A second Ctrl-C
 exits at once with code 130.
 
+## Projects: `rigel new` and `rigel import`
+
+Every collection lives in a project (ADR 0030, 0033). A new project starts with
+`environments/local.toml`: named `local`, green, not production, selected, holding `base_url`.
+
+- `rigel new project [DIR] [--name N] [--base-url URL]`: make `DIR` a project. `base_url`
+  defaults to `http://localhost:3000`; a folder that already has environments keeps them and
+  gets no `local`.
+- `rigel new <dir> [--template ID] [--base-url URL]`: outside a project `<dir>` becomes one,
+  with the collection in `<dir>/collections/<name>/`. `--base-url` applies to `--template
+  empty`; a template's own `local` (its mock address) is kept otherwise.
+- `rigel import <file> <dir>`: `<dir>` a project root: the import lands in
+  `<dir>/collections/<name>/` (a fresh folder; the project's environments are kept, the
+  import's variables go into each). Any other `<dir>` is the collection folder; outside a
+  project it becomes the project too. Its `local` takes `base_url` from a base-URL-like
+  collection variable (`base_url`, `baseUrl`, `apiUrl`, `host`, …) when the import has one.
+  The printed (and `--json` `out`) path is the collection folder.
+
 ## Workspace trust
 
 A collection you did not create is untrusted until you say otherwise. `rigel run` on an

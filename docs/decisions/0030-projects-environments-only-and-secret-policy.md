@@ -57,8 +57,8 @@ shop/                                ← project root (git repo)
 - The title-bar environment picker is the single switch for every collection and connection
   of the project.
 - **Finding the project.** Opening a collection walks up from its folder (bounded, ADR 0025) to
-  the nearest `rigel-project.toml`. With none, the desktop offers "Create project here" and the
-  CLI says to run `rigel new project`. There is one layout; no compatibility with the beta.1
+  the nearest `rigel-project.toml`. With none, the desktop asks "Make this a project?"
+  (ADR 0033; Cancel opens nothing) and the CLI says to run `rigel new project`. There is one layout; no compatibility with the beta.1
   per-collection layout (owner, 2026-12-05: nothing has been released as a full version).
 - The desktop "Workspace" (0029) becomes "Project". Opening a folder of collections offers
   "Make this a project", which writes `rigel-project.toml` and moves nothing until asked.
@@ -76,7 +76,8 @@ Lookup is **run values → test data (CSV row) → selected environment**. Nothi
   normal lookup.
 - **Test data** (was "data"): CSV/JSON rows for data-driven runs. Not shown as variables.
 - **A project always has at least one environment, and one is always selected.** A new project
-  starts with `environments/local.toml`. The "No environment" state is gone.
+  starts with `environments/local.toml` (green, holding `base_url`; ADR 0033). The "No
+  environment" state is gone.
 - **No compatibility layer.** `[[variables]]` in `rigel.toml` and globals are removed from the
   model, not kept as a hidden layer; there is no migration command. Beta.1 users re-import
   or recreate their environments.
