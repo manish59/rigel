@@ -302,7 +302,8 @@ impl AppView {
         if let Some(n) = self.welcome.scratch_saved {
             return n;
         }
-        let root = scratch_root();
+        // Sessions are per project (ADR 0035): the scratch project's.
+        let root = scratch_project();
         let n = if root.exists() {
             let root = rigel_model::portable::canonicalize(&root).unwrap_or(root);
             let path = rigel_workspace::session_file(&self.cache_dir, &root);
@@ -549,7 +550,7 @@ pub(crate) mod tests {
         // them): drop the tabs first so nothing is saved again when the view goes away.
         let session = view.update(cx, |v, _| {
             v.tabs.clear();
-            let root = v.ws.as_ref().unwrap().root.clone();
+            let root = v.ws.as_ref().unwrap().project.project_root.clone();
             rigel_workspace::session_file(&v.cache_dir, &root)
         });
         cx.run_until_parked();
