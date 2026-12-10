@@ -12,6 +12,7 @@
 //! local to the request that changed. Environments live in the project
 //! (`<project>/environments/`, see [`crate::project`]).
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -105,7 +106,91 @@ fn to_toml<T: Serialize>(path: &Path, value: &T) -> Result<String, FsError> {
 
 fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), FsError> {
     let text = to_toml(path, value)?;
+    let text = match literal_scripts(&text, std::fs::read_to_string(path).ok().as_deref()) {
+        Cow::Borrowed(_) => text,
+        Cow::Owned(t) => t,
+    };
     write_text(path, &text)
+}
+
+/// Script `code` values that the serializer wrote as `"""…"""` basic strings, as `'''…'''`
+/// literal strings, so backslashes (regexes) stay readable and a hand-written literal block is
+/// not churned by a save. A value the previous file already held as a basic string keeps that
+/// style, and a value a literal string cannot hold (`'''`, control characters) stays basic.
+fn literal_scripts<'a>(text: &'a str, previous: Option<&str>) -> Cow<'a, str> {
+    const OPEN: &str = "code = \"\"\"";
+    if !text.contains(OPEN) {
+        return Cow::Borrowed(text);
+    }
+    let keep: Vec<String> = previous
+        .map(|p| {
+            basic_code_values(p)
+                .into_iter()
+                .map(|(_, _, v)| v)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (start, end, value) in basic_code_values(text) {
+        let literal_ok = !value.contains("'''")
+            && !value.ends_with('\'')
+            && !value
+                .chars()
+                .any(|c| c.is_control() && c != '\n' && c != '\t')
+            && !keep.contains(&value);
+        if literal_ok {
+            out.push_str(&text[at..start]);
+            out.push_str("code = '''\n");
+            out.push_str(&value);
+            out.push_str("'''");
+            at = end;
+        }
+    }
+    out.push_str(&text[at..]);
+    Cow::Owned(out)
+}
+
+/// `(start, end, decoded value)` of every `code = """…"""` basic string in `text`.
+fn basic_code_values(text: &str) -> Vec<(usize, usize, String)> {
+    const OPEN: &str = "code = \"\"\"";
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(rel) = text[from..].find(OPEN) {
+        let start = from + rel;
+        if start != 0 && !text[..start].ends_with('\n') {
+            from = start + OPEN.len();
+            continue;
+        }
+        let body = start + OPEN.len();
+        let mut search = body;
+        let mut done = false;
+        while let Some(r) = text[search..].find("\"\"\"") {
+            let close = search + r;
+            let slashes = text[..close]
+                .bytes()
+                .rev()
+                .take_while(|b| *b == b'\\')
+                .count();
+            if slashes % 2 == 1 {
+                search = close + 1;
+                continue;
+            }
+            let end = close + 3;
+            if let Ok(v) = toml::from_str::<toml::Table>(&text[start..end])
+                && let Some(toml::Value::String(s)) = v.get("code")
+            {
+                found.push((start, end, s.clone()));
+            }
+            from = end;
+            done = true;
+            break;
+        }
+        if !done {
+            break;
+        }
+    }
+    found
 }
 
 fn write_text(path: &Path, text: &str) -> Result<(), FsError> {
@@ -825,6 +910,45 @@ pm.test("ok", () => {});
         assert!(!written.contains('\r'));
         save_request(&p, &first_request(&load_collection(root).unwrap())).unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), written);
+    }
+
+    #[test]
+    fn literal_script_blocks_survive_a_save_unchanged() {
+        let dir = project_dir();
+        let p = dir.path().join("re.req.toml");
+        let src = "name = \"R\"\nseq = 0\nmethod = \"GET\"\nurl = \"u\"\n\n[scripts.tests]\nlang = \"python\"\ncode = '''\nimport re\nassert re.match(r\"\\d+\\n\", x)\n'''\n";
+        std::fs::write(&p, src).unwrap();
+        let req: Request = toml::from_str(src).unwrap();
+        save_request(&p, &req).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), src);
+    }
+
+    #[test]
+    fn an_edited_script_is_written_as_a_literal_block() {
+        let dir = project_dir();
+        let p = dir.path().join("e.req.toml");
+        let mut req = Request::new("E", "GET", "u");
+        let code = "x = re.compile(r\"\\d+\\n\")\ny = 1\n".to_owned();
+        req.scripts.tests = Some(Script {
+            lang: ScriptLang::default(),
+            code: code.clone(),
+        });
+        save_request(&p, &req).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(text.contains("code = '''\n"), "{text}");
+        let back = parse::<Request>(&p).unwrap();
+        assert_eq!(back.scripts.tests.unwrap().code, code);
+        // A value a literal string cannot hold stays basic and still round-trips.
+        let tricky = "a = \"'''\"\nb = 2\n".to_owned();
+        req.scripts.tests = Some(Script {
+            lang: ScriptLang::default(),
+            code: tricky.clone(),
+        });
+        save_request(&p, &req).unwrap();
+        assert_eq!(
+            parse::<Request>(&p).unwrap().scripts.tests.unwrap().code,
+            tricky
+        );
     }
 
     #[test]

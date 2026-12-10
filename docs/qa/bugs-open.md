@@ -247,12 +247,3 @@ auth errors; a load test with an unset variable is stopped at preflight with a c
 (`::1:29092` refused, `127.0.0.1:29092` fine, Docker binds IPv4 only); the example now
 advertises and uses `127.0.0.1:29092`. Rigel could try every resolved address (or prefer IPv4
 for `localhost`) and say which address failed instead of a bare transport failure.
-
-## BUG-024: saving a request rewrites `code = '''…'''` literal strings as `"""…"""`
-
-Reported 2026-12-10 by the cross-service e2e session. Saving a request in the desktop turns
-TOML literal strings (`'''…'''`) in script `code` into basic strings (`"""…"""`). The value
-stays the same only if backslashes are escaped (a Python regex like `\d` must round-trip), and
-every save churns the diff of hand-written files. Expected: scripts keep their literal-string
-form, or at least round-trip byte for byte when unchanged (same "keep formatting" goal as
-BUG-021). Check first: a script containing `\d` and `\n` survives save → reload → run unchanged.
