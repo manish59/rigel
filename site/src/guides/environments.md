@@ -20,7 +20,6 @@ there are no choices lists and no multi-value variables.
 
 Create `staging` from `local` with **Duplicate**. You choose how much to copy:
 
-![The Duplicate environment dialog with three options: Keys only, Keys and values, Empty](../images/env-duplicate.png)
 
 | Option | Copies |
 |---|---|

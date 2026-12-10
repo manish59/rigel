@@ -175,11 +175,9 @@ rigel run e2e-signup --capture \
 The run starts the mailbox, runs both steps, and stops the mailbox. The HTML report lists, for
 every request, each database query, message wait and mail wait with its duration and result.
 
-![The run results for the sign-up test: the HTTP step, the database check, the mail wait and the Kafka wait, all passing](../images/signup-run-results.png)
 
 In the desktop app, the same mail appears in the Capture inbox:
 
-![The captured verification mail in the Capture inbox, with the code highlighted](../images/capture-inbox-mail.png)
 
 Row data, query parameters, message bodies and secret values are never written to reports.
 

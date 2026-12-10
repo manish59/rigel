@@ -24,7 +24,6 @@ copies them all. **Start** brings the enabled set up; flipping a switch while it
 the set. Mail, SMS and webhooks land in the [Capture inbox](capture.md); the mock server is in
 the Mocks window.
 
-![The Test services panel](../images/test-services-panel.png)
 
 ## On the command line and in CI
 

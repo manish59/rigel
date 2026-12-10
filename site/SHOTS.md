@@ -44,6 +44,6 @@ grids or the pre-ADR 0038 list), and the Project/Collection toggle in `navigatio
 | 24 | `shopkit-project.png` | connecting/shopkit | ShopKit project open with `e2e` expanded to its six folders and `04 Place an order` expanded to show its steps (HTTP, db, message icons) |
 | 25 | `shopkit-run-timeline.png` | connecting/shopkit | Result of running `04 Place an order`: the step list with the timeline of HTTP, database, Kafka, Redis and mail calls for one step expanded |
 
-25 pictures to take. Optional extras for a later pass: the Kafka window with a host-alias warning
+Taken from the QA runs (2026-12-10): 17 of 25. Still to take (their image lines were removed from the pages until then): env-duplicate, test-services-panel, capture-inbox-mail, capture-inbox-sms, signup-run-results, load-test-results, shopkit-project, shopkit-run-timeline. Optional extras for a later pass: the Kafka window with a host-alias warning
 (guides/host-aliases), the Mocks window's Record flow (guides/mocks), the Project settings sheet, and a dark
 theme version of `main-window.png` for the landing page.

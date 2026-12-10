@@ -12,7 +12,6 @@ executor, users or rate, duration or stages, think time, data file, seed and thr
 side streams tiles, charts, thresholds and a per-request table. Use **Start** and **Stop**, and
 export JSON or HTML.
 
-![The Load test window showing live tiles, latency charts, thresholds and a per-request table](../images/load-test-results.png)
 
 ## On the command line
 

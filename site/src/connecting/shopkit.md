@@ -8,7 +8,6 @@ project tests it the way a real customer and a real operator would.
 The point: **one scenario crosses every layer, and Rigel checks every hop**, not only the final
 HTTP answer.
 
-![The ShopKit project open in Rigel: the e2e collection with its six folders, and a place-order step selected](../images/shopkit-project.png)
 
 ## What "tied together" means
 
@@ -209,7 +208,6 @@ result. The first run compiles Rigel and takes several minutes; later runs reuse
 6. Run a folder of `e2e`, or the whole collection. Every step shows its HTTP, database, Kafka,
    Redis and mail timeline.
 
-![A run of the place-order folder: each step with its timeline of HTTP, database, Kafka, Redis and mail calls](../images/shopkit-run-timeline.png)
 
 ## Take the idea to your own app
 

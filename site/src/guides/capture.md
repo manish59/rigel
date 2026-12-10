@@ -20,7 +20,6 @@ STARTTLS off in your app's mail settings.
 then **Start**. Each service shows its address and the variables to put in your app, each with a
 Copy button. See [Fake services](test-services.md).
 
-![The Test services panel with Mail, SMS and Webhooks switched on and the address of each](../images/test-services-panel.png)
 
 **CLI, to watch what arrives:**
 
@@ -58,7 +57,6 @@ can reach the port can push items into your store.
 Every mail your app sends lands in the **Capture inbox** (rail, **More**, **Capture inbox**, or
 ⌥⌘M on macOS).
 
-![The Capture inbox listing mail, with a verification email open and its Plain, HTML and Raw tabs](../images/capture-inbox-mail.png)
 
 - Search covers subjects, addresses, bodies and run ids. The **Run** chips show one run's inbox.
 - A mail has three tabs: **Plain** (the text part), **HTML** (sanitized, shown as text: the app
@@ -102,7 +100,6 @@ Override the provider's base URL so the SDK talks to `http://127.0.0.1:8025`:
 - **AWS SNS** (`Action=Publish`): set the SNS endpoint URL, for example `AWS_ENDPOINT_URL_SNS`.
 - **FCM v1** (`POST /v1/projects/{project}/messages:send`): override the FCM base URL.
 
-![The Capture inbox on the SMS tab: a Twilio message with a one-time code](../images/capture-inbox-sms.png)
 
 ```js
 const sms = await pm.sms.waitFor({ to: "+15550001111" });
