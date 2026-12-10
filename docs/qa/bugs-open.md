@@ -313,3 +313,16 @@ for `localhost`) and say which address failed instead of a bare transport failur
   requests reference connections by name).
 - **Done when:** at 900 px and at the minimum window width every field has a label and an
   uncut placeholder, there is one Connect button, and a test checks the layout bounds.
+
+## BUG-023: no visible way to unhide a folder hidden from the tree
+
+- **Reported:** 2026-12-09 by the owner: "when I click Hide from tree it hides, then how do I unhide?"
+- **What exists:** the only way back is a small faint link in the sidebar footer, "N hidden ·
+  Show" (`apps/rigel-desktop/src/ws_view.rs:~1523`, `ws_show_hidden`), and it unhides
+  everything at once. The owner did not find it. Hiding (`ws_view.rs:264`, "Hide from the
+  tree") gives no feedback about where it went or how to undo it.
+- **Done when:** after hiding, a toast says "<name> hidden from the tree · Undo"; hidden
+  folders can be brought back one by one (a "Hidden folders" list from the footer link, the
+  project's right-click menu "Show hidden folders…", View menu and the command palette); the
+  footer link reads as a control, not as faint text. Test: hide, undo from the toast; hide two,
+  show one from the list.
