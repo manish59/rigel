@@ -126,14 +126,13 @@ pub struct KafkaView {
     hosted: bool,
     /// What to run as soon as the connection is up (the bar's primary button).
     then: Option<Then>,
+    /// The merged "What happened" list, rebuilt only when a log changes.
+    happened: crate::panels::response::happened::Cache,
     /// Active sub-tab id when hosted in a tab (the primary action follows it).
     pub(in crate::panels::protocols) sub: &'static str,
     /// Response view the hosting tab should switch to (taken once).
     pub(in crate::panels::protocols) resp_goto: Option<&'static str>,
 }
-
-/// How long a "Watch from now" listener gets to attach before the message goes out.
-const WATCH_LEAD: std::time::Duration = std::time::Duration::from_millis(900);
 
 /// An action waiting for the connection.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -241,6 +240,7 @@ impl KafkaView {
             p_count: form::input(window, cx, "1", "1"),
             p_subject: form::input(window, cx, "my-topic-value", ""),
             p_format: 0,
+            happened: Default::default(),
             watch: false,
             log,
             produced,
@@ -771,7 +771,7 @@ impl KafkaView {
     }
 
     /// Start a consume; `from` overrides the Consume tab's start choice.
-    fn begin_consume(&mut self, from: Option<Start>, cx: &mut Context<Self>) {
+    fn begin_consume(&mut self, from: Option<(Start, String)>, cx: &mut Context<Self>) {
         if self.consuming {
             return;
         }
@@ -781,8 +781,9 @@ impl KafkaView {
             return;
         };
         let mut form = self.consume_form(cx);
-        if let Some(f) = from {
+        if let Some((f, value)) = from {
             form.from = f;
+            form.from_value = value;
         }
         let plan = match form.plan() {
             Ok(p) => p,
@@ -892,13 +893,11 @@ impl KafkaView {
             return;
         }
         self.status = None;
-        // Watch from now: listen for new messages first, then send after a short lead.
-        let mut lead = std::time::Duration::ZERO;
-        if self.watch && !self.consuming {
-            self.begin_consume(Some(Start::Latest), cx);
-            if self.consuming {
-                lead = WATCH_LEAD;
-            }
+        // Watch from now: listen from just before this click, so nothing sent below is missed
+        // however long the listener takes to attach.
+        let watching = self.watch && !self.consuming;
+        if watching {
+            self.begin_consume(Some(model::watch_start(now_ms())), cx);
         }
         let sent = Line::new(
             super::model::Dir::Sent,
@@ -906,12 +905,8 @@ impl KafkaView {
             f.value.clone(),
         );
         self.produced.update(cx, |l, cx| l.push(sent, cx));
-        self.resp_goto = Some(if lead.is_zero() {
-            "Produced"
-        } else {
-            "Consumed"
-        });
-        let job = session::produce(client, plan, lead);
+        self.resp_goto = Some(if watching { "Consumed" } else { "Produced" });
+        let job = session::produce(client, plan);
         self.fetch(job, cx, |t, r, cx| {
             let line = match r {
                 Ok(s) => {
@@ -1546,7 +1541,7 @@ impl KafkaView {
             .gap(s(12.))
             .child(cell(
                 "Value format",
-                Some(340.),
+                Some(470.),
                 seg_sized(
                     "kafka-format",
                     &names,

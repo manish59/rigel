@@ -2,6 +2,8 @@
 //! Redis key view with TTLs, the before/after key diff around a send, and the merged
 //! "What happened" list.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::prelude::*;
@@ -15,16 +17,37 @@ use crate::panels::protocols::model::{Dir, Line};
 use crate::panels::response::happened::{self, Kind};
 use crate::theme::{font, pal, radius, s};
 
-/// How long the listener gets to attach before the message goes out.
-const WATCH_LEAD: Duration = Duration::from_millis(700);
+/// Longest a send waits for a just-started listener to be connected.
+const WATCH_WAIT: Duration = Duration::from_secs(5);
 /// How long the app under test gets to react before the keys are read again.
 const SETTLE: Duration = Duration::from_millis(400);
 
 /// What the send job returns: the publish result and, when keys were watched, their diff.
-pub(super) type Around = (
-    Result<String, String>,
-    Option<Result<Vec<keys::Change>, String>>,
-);
+pub(super) type Around = (Result<String, String>, Option<Result<keys::Diff, String>>);
+
+/// What "Watch from now" did before a send.
+pub(super) enum Watching {
+    /// The toggle is off, or the source cannot listen.
+    Off,
+    /// A listener was already running: send at once.
+    Running,
+    /// A listener was just started: send when this flag turns true (or after a timeout).
+    Started(Arc<AtomicBool>),
+    /// The listener could not start; the reason is in the status line.
+    Refused,
+}
+
+/// Wait until `ready` is true, at most `limit`. `true` when it became ready in time.
+pub(super) async fn wait_ready(ready: &AtomicBool, limit: Duration) -> bool {
+    let end = tokio::time::Instant::now() + limit;
+    while !ready.load(Ordering::Acquire) {
+        if tokio::time::Instant::now() >= end {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    true
+}
 
 impl MessagingView {
     /// True when a send can listen at the same time (a live source with a target).
@@ -37,29 +60,30 @@ impl MessagingView {
         let p = pal(cx);
         let mut col = div().flex().flex_col().gap(s(10.));
         if self.can_watch() {
-            col = col.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(s(12.))
-                    .child(toggle(
-                        "msg-watch",
-                        "Watch from now",
-                        self.watch,
-                        p,
-                        cx,
-                        |t: &mut Self, cx| {
-                            t.watch = !t.watch;
-                            cx.notify();
-                        },
-                    ))
-                    .child(
-                        div()
-                            .text_size(s(font::S))
-                            .text_color(p.c(p.faint))
-                            .child("Listens on the Subscribe tab target while you send."),
-                    ),
-            );
+            col =
+                col.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(s(12.))
+                        .child(toggle(
+                            "msg-watch",
+                            "Watch from now",
+                            self.watch,
+                            p,
+                            cx,
+                            |t: &mut Self, cx| {
+                                t.watch = !t.watch;
+                                cx.notify();
+                            },
+                        ))
+                        .child(div().text_size(s(font::S)).text_color(p.c(p.faint)).child(
+                            format!(
+                                "Listens on the {} tab target while you send.",
+                                self.source.read_tab_name()
+                            ),
+                        )),
+                );
         }
         if self.source == Source::Redis {
             col = col.child(field(
@@ -77,29 +101,37 @@ impl MessagingView {
         col
     }
 
-    /// Start the listener for a watched send. `false` when it cannot start (the reason is
-    /// in the status line) and the send should wait.
-    pub(super) fn begin_watch(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.watch || !self.can_watch() || self.subscribing {
-            return true;
+    /// Start the listener for a watched send, unless one is already running.
+    pub(super) fn begin_watch(&mut self, cx: &mut Context<Self>) -> Watching {
+        if !self.watch || !self.can_watch() {
+            return Watching::Off;
+        }
+        if self.subscribing {
+            return Watching::Running;
         }
         if form::text(&self.sub, cx).trim().is_empty() {
-            self.status =
-                Some("Watch from now needs a target. Set Listen on in the Subscribe tab.".into());
+            self.status = Some(format!(
+                "Watch from now needs a target. Set Listen on in the {} tab.",
+                self.source.read_tab_name()
+            ));
             cx.notify();
-            return false;
+            return Watching::Refused;
         }
         self.start(cx);
-        self.subscribing
+        if self.subscribing {
+            Watching::Started(self.watch_ready.clone())
+        } else {
+            Watching::Refused
+        }
     }
 
-    /// The job of one send: read the watched keys, wait for the listener, publish, wait a
-    /// moment for the app to react, read the keys again.
+    /// The job of one send: read the watched keys, wait for a just-started listener to be
+    /// connected, publish, wait a moment for the app to react, read the keys again.
     pub(super) fn send_job(
         &self,
         f: super::model::Form,
         patterns: Vec<String>,
-        lead: bool,
+        ready: Option<Arc<AtomicBool>>,
     ) -> tokio::task::JoinHandle<Around> {
         // Some cloud clients' futures are not `Send`: run the whole job on its own thread.
         runtime().spawn_blocking(move || {
@@ -116,8 +148,8 @@ impl MessagingView {
                 } else {
                     Some(keys::snapshot(f.clone(), patterns.clone()).await)
                 };
-                if lead {
-                    tokio::time::sleep(WATCH_LEAD).await;
+                if let Some(r) = ready {
+                    wait_ready(&r, WATCH_WAIT).await;
                 }
                 let sent = session::publish(f.clone()).await;
                 let diff = match before {
@@ -128,7 +160,7 @@ impl MessagingView {
                         Some(
                             keys::snapshot(f, patterns)
                                 .await
-                                .map(|a| keys::diff(&b, &a)),
+                                .map(|a| keys::diff_snapshots(&b, &a)),
                         )
                     }
                 };
@@ -147,17 +179,24 @@ impl MessagingView {
     }
 
     /// Show the diff of one send in Key changes.
-    pub(super) fn show_changes(
-        &mut self,
-        r: Result<Vec<keys::Change>, String>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn show_changes(&mut self, r: Result<keys::Diff, String>, cx: &mut Context<Self>) {
         let lines: Vec<Line> = match r {
-            Ok(ch) if ch.is_empty() => vec![Line::info("No change in the watched keys")],
-            Ok(ch) => keys::change_lines(&ch)
-                .into_iter()
-                .map(|(title, body)| Line::new(Dir::Received, title, body))
-                .collect(),
+            Ok(d) => {
+                let mut v: Vec<Line> = if d.changes.is_empty() {
+                    vec![Line::info("No change in the watched keys")]
+                } else {
+                    keys::change_lines(&d.changes)
+                        .into_iter()
+                        .map(|(title, body)| Line::new(Dir::Received, title, body))
+                        .collect()
+                };
+                if d.partial {
+                    v.push(Line::info(
+                        "More keys matched than were read, so added and removed keys are not listed. Narrow the pattern.",
+                    ));
+                }
+                v
+            }
             Err(e) => vec![Line::error(format!("Could not read the watched keys: {e}"))],
         };
         self.changes.update(cx, |l, cx| l.push_all(lines, cx));
@@ -191,15 +230,9 @@ impl MessagingView {
             this.update(cx, |t, cx| {
                 t.reading_keys = false;
                 match r {
-                    Ok(rows) => {
-                        t.key_note = Some(match rows.len() {
-                            0 => "No matching keys.".to_owned(),
-                            n if n >= keys::MAX_KEYS => {
-                                format!("Showing the first {n} keys. Narrow the pattern.")
-                            }
-                            n => format!("{n} key(s)"),
-                        });
-                        t.key_rows = rows;
+                    Ok(snap) => {
+                        t.key_note = Some(keys::snapshot_note(&snap));
+                        t.key_rows = snap.keys;
                     }
                     Err(e) => {
                         t.key_rows.clear();
@@ -312,32 +345,36 @@ impl MessagingView {
             })
     }
 
-    /// The merged "What happened" list of this tab.
-    pub(super) fn happened_view(&self, cx: &gpui::App) -> AnyElement {
+    /// The merged "What happened" list of this tab, rebuilt only when a log changed.
+    pub(super) fn happened_view(&mut self, cx: &gpui::App) -> AnyElement {
         let p = pal(cx);
         let kind = match self.source {
             Source::Redis => Kind::Redis,
             _ => Kind::Other,
         };
-        let mut timed = happened::from_lines(
-            kind,
-            "published",
-            "received",
-            self.sent.read(cx).log().iter(),
-        );
-        timed.extend(happened::from_lines(
-            kind,
-            "published",
-            "received",
-            self.log.read(cx).log().iter(),
-        ));
-        timed.extend(happened::from_lines(
-            Kind::Redis,
-            "",
-            "",
-            self.changes.read(cx).log().iter(),
-        ));
-        let (origin, events) = happened::merge(timed);
+        let key = [
+            self.sent.read(cx).log().rev(),
+            self.log.read(cx).log().rev(),
+            self.changes.read(cx).log().rev(),
+        ];
+        let (sent, seen, changes) = (self.sent.clone(), self.log.clone(), self.changes.clone());
+        let (origin, events) = self.happened.get(&key, || {
+            let mut timed =
+                happened::from_lines(kind, "published", "received", sent.read(cx).log().iter());
+            timed.extend(happened::from_lines(
+                kind,
+                "published",
+                "received",
+                seen.read(cx).log().iter(),
+            ));
+            timed.extend(happened::from_lines(
+                Kind::Redis,
+                "",
+                "",
+                changes.read(cx).log().iter(),
+            ));
+            happened::merge(timed)
+        });
         div()
             .id("msg-happened")
             .size_full()
@@ -349,5 +386,31 @@ impl MessagingView {
                 p,
             ))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_listener_that_connects_in_time_releases_the_send() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let f2 = flag.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            f2.store(true, Ordering::Release);
+        });
+        assert!(wait_ready(&flag, Duration::from_secs(2)).await);
+        // Already connected: no wait at all.
+        assert!(wait_ready(&flag, Duration::ZERO).await);
+    }
+
+    #[tokio::test]
+    async fn a_listener_that_never_connects_does_not_hold_the_send_forever() {
+        let flag = AtomicBool::new(false);
+        let t = std::time::Instant::now();
+        assert!(!wait_ready(&flag, Duration::from_millis(60)).await);
+        assert!(t.elapsed() < Duration::from_secs(2));
     }
 }

@@ -27,7 +27,7 @@ consumer groups, host aliases) is already on main. This lane is the desktop UI f
    and a value preview) and a Watch keys field on the Message tab: the keys are read before
    and after each publish and the difference shows in Key changes. Every command passes the
    console read-only guard, so no write is possible whatever the connection policy says.
-4. **Kafka produce format.** Text, JSON, Avro or Protobuf. Avro and Protobuf encode with the
+4. **Kafka produce format.** Text, JSON, Avro, Protobuf or JSON Schema. The schema formats encode with the
    subject's latest schema in the Schema Registry and refuse a subject of the other format.
 
 ## Not done

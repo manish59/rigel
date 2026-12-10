@@ -111,20 +111,27 @@ impl KafkaView {
     }
 
     /// Everything produced and seen on one clock.
-    fn happened_view(&self, cx: &App) -> AnyElement {
-        let mut timed = happened::from_lines(
-            Kind::Kafka,
-            "produced",
-            "seen",
-            self.produced.read(cx).log().iter(),
-        );
-        timed.extend(happened::from_lines(
-            Kind::Kafka,
-            "produced",
-            "seen",
-            self.log.read(cx).log().iter(),
-        ));
-        let (origin, events) = happened::merge(timed);
+    fn happened_view(&mut self, cx: &App) -> AnyElement {
+        let key = [
+            self.produced.read(cx).log().rev(),
+            self.log.read(cx).log().rev(),
+        ];
+        let (produced, seen) = (self.produced.clone(), self.log.clone());
+        let (origin, events) = self.happened.get(&key, || {
+            let mut timed = happened::from_lines(
+                Kind::Kafka,
+                "produced",
+                "seen",
+                produced.read(cx).log().iter(),
+            );
+            timed.extend(happened::from_lines(
+                Kind::Kafka,
+                "produced",
+                "seen",
+                seen.read(cx).log().iter(),
+            ));
+            happened::merge(timed)
+        });
         div()
             .id("kafka-happened")
             .size_full()

@@ -406,15 +406,18 @@ pub enum ProduceFormat {
     Avro,
     /// Protobuf, encoded with the subject's latest schema in the Schema Registry.
     Protobuf,
+    /// JSON checked against the subject's JSON Schema and sent in the registry wire format.
+    JsonSchema,
 }
 
 impl ProduceFormat {
     /// Every choice, in the order of the selector.
-    pub const ALL: [ProduceFormat; 4] = [
+    pub const ALL: [ProduceFormat; 5] = [
         ProduceFormat::Text,
         ProduceFormat::Json,
         ProduceFormat::Avro,
         ProduceFormat::Protobuf,
+        ProduceFormat::JsonSchema,
     ];
 
     /// Selector caption.
@@ -424,17 +427,44 @@ impl ProduceFormat {
             ProduceFormat::Json => "JSON",
             ProduceFormat::Avro => "Avro",
             ProduceFormat::Protobuf => "Protobuf",
+            ProduceFormat::JsonSchema => "JSON Schema",
         }
     }
 
-    /// The registry schema format this choice needs (`avro`, `protobuf`).
+    /// The registry schema format this choice needs (`avro`, `protobuf`, `json-schema`).
     pub fn registry_format(self) -> Option<&'static str> {
         match self {
             ProduceFormat::Avro => Some("avro"),
             ProduceFormat::Protobuf => Some("protobuf"),
+            ProduceFormat::JsonSchema => Some("json-schema"),
             _ => None,
         }
     }
+}
+
+/// Name of a registry schema format as the app words it, with its article.
+fn schema_phrase(format: &str) -> (&'static str, &'static str) {
+    match format {
+        "avro" => ("an", "Avro"),
+        "protobuf" => ("a", "Protobuf"),
+        _ => ("a", "JSON Schema"),
+    }
+}
+
+/// The message when a subject holds another schema format than the one chosen.
+pub fn schema_mismatch(subject: &str, have: &str, want: &str) -> String {
+    let (a1, n1) = schema_phrase(have);
+    let (a2, n2) = schema_phrase(want);
+    format!(
+        "Subject {subject} holds {a1} {n1} schema. Choose {n1}, or pick a subject with {a2} {n2} schema."
+    )
+}
+
+/// Where a "Watch from now" consume starts: a little before the click, so a message that
+/// lands while the listener is still attaching is not missed.
+pub fn watch_start(now_ms: u64) -> (Start, String) {
+    const SKEW_MS: u64 = 2_000;
+    (Start::Time, now_ms.saturating_sub(SKEW_MS).to_string())
 }
 
 /// The produce form.
@@ -702,6 +732,40 @@ mod tests {
     }
 
     #[test]
+    fn json_schema_is_a_registry_format() {
+        let f = ProduceForm {
+            format: ProduceFormat::JsonSchema,
+            topic: "t".into(),
+            value: "{\"id\":1}".into(),
+            subject: "t-value".into(),
+            ..ProduceForm::default()
+        };
+        let p = f.plan().unwrap();
+        assert_eq!(p.expect, Some("json-schema"));
+        assert!(p.json.is_some());
+        let mut bad = f;
+        bad.subject.clear();
+        assert!(bad.plan().is_err());
+    }
+
+    #[test]
+    fn a_wrong_subject_is_explained_in_plain_words() {
+        assert_eq!(
+            schema_mismatch("orders-value", "avro", "protobuf"),
+            "Subject orders-value holds an Avro schema. Choose Avro, or pick a subject with a Protobuf schema."
+        );
+        assert!(schema_mismatch("s", "json-schema", "avro").contains("a JSON Schema schema"));
+    }
+
+    #[test]
+    fn watch_starts_a_little_before_the_click() {
+        let (from, value) = watch_start(1_700_000_010_000);
+        assert_eq!(from, Start::Time);
+        assert_eq!(parse_time(&value).unwrap(), 1_700_000_008_000);
+        assert_eq!(watch_start(500).1, "0", "never before zero");
+    }
+
+    #[test]
     fn protobuf_expects_a_protobuf_schema() {
         let f = ProduceForm {
             format: ProduceFormat::Protobuf,
@@ -711,7 +775,7 @@ mod tests {
             ..ProduceForm::default()
         };
         assert_eq!(f.plan().unwrap().expect, Some("protobuf"));
-        assert_eq!(ProduceFormat::ALL.len(), 4);
+        assert_eq!(ProduceFormat::ALL.len(), 5);
     }
 
     #[test]

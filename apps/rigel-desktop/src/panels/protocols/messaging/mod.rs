@@ -136,6 +136,10 @@ pub struct MessagingView {
     reading_keys: bool,
     /// Result line of the last key read.
     key_note: Option<String>,
+    /// The merged "What happened" list, rebuilt only when a log changes.
+    happened: crate::panels::response::happened::Cache,
+    /// Set when the listener of a watched send is connected.
+    watch_ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl MessagingView {
@@ -253,6 +257,8 @@ impl MessagingView {
             key_rows: Vec::new(),
             reading_keys: false,
             key_note: None,
+            watch_ready: Default::default(),
+            happened: Default::default(),
         };
         v.relabel(window, cx);
         v
@@ -616,6 +622,7 @@ impl MessagingView {
         self.status = None;
         let (tx, rx) = unbounded_channel();
         let note = format!("listening on {}", f.sub.trim());
+        self.watch_ready = Default::default();
         self.abort = Some(session::start_subscribe(f, tx));
         self.subscribing = true;
         self.state = ConnState::Connecting;
@@ -705,7 +712,13 @@ impl MessagingView {
                     self.state = ConnState::Failed(e.clone());
                     lines.push(Line::error(e));
                 }
-                Ev::State(st) => self.state = st,
+                Ev::State(st) => {
+                    if st == ConnState::Connected {
+                        self.watch_ready
+                            .store(true, std::sync::atomic::Ordering::Release);
+                    }
+                    self.state = st;
+                }
             }
         }
         if !lines.is_empty() {
@@ -730,16 +743,18 @@ impl MessagingView {
         if !self.production_ok(cx) {
             return;
         }
-        if !self.begin_watch(cx) {
-            return;
-        }
+        let ready = match self.begin_watch(cx) {
+            watch::Watching::Refused => return,
+            watch::Watching::Started(flag) => Some(flag),
+            watch::Watching::Off | watch::Watching::Running => None,
+        };
         self.status = None;
         self.outcome = Some(("Publishing…".into(), Tone::Warn));
         self.resp_goto = Some(if self.subscribing { "Received" } else { "Sent" });
         let sent = Line::new(Dir::Sent, f.target.clone(), f.payload.clone());
         self.sent.update(cx, |l, cx| l.push(sent, cx));
         let patterns = self.watched_patterns(cx);
-        let job = self.send_job(f, patterns, self.subscribing);
+        let job = self.send_job(f, patterns, ready);
         cx.spawn(async move |this, cx| {
             let (r, diff) = job.await.unwrap_or_else(|e| (Err(e.to_string()), None));
             this.update(cx, |t, cx| {
@@ -1015,7 +1030,7 @@ impl MessagingView {
                         p,
                     ))
                     .child(field("Headers", boxed(&self.headers, p), p))
-                    .when(hosted, |d| d.child(self.watch_controls(cx)))
+                    .child(self.watch_controls(cx))
                     .when(!hosted, |d| {
                         d.child(
                             div().flex().child(

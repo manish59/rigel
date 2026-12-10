@@ -94,13 +94,31 @@ pub fn kind_of_step(st: &Step) -> Kind {
     }
 }
 
-/// The events of one send or run request: the HTTP call at the start, then the steps of
-/// its scripts, all in time order. A tie keeps the HTTP call first.
+/// When the HTTP call started, in milliseconds from the start of the run. Scripts run one
+/// after another around the call, so the call sits in the first gap between steps that is
+/// as long as the call itself: steps before the gap are pre-request steps, steps after it
+/// belong to the response. With no such gap it comes after every step.
+pub fn http_offset(call_ms: u64, steps: &[Step]) -> u64 {
+    let mut sorted: Vec<&Step> = steps.iter().collect();
+    sorted.sort_by_key(|s| s.at_ms);
+    let mut cursor = 0u64;
+    for s in sorted {
+        // One millisecond of slack: steps and the call are timed in whole milliseconds.
+        if s.at_ms.saturating_add(1) >= cursor.saturating_add(call_ms) {
+            return cursor;
+        }
+        cursor = cursor.max(s.at_ms.saturating_add(s.duration_ms));
+    }
+    cursor
+}
+
+/// The events of one send or run request: the HTTP call and the steps of its scripts, in
+/// time order. Pre-request steps come before the call, response scripts after it.
 pub fn from_send(call: Option<&HttpCall>, steps: &[Step]) -> Vec<Event> {
     let mut out = Vec::with_capacity(steps.len() + 1);
     if let Some(c) = call {
         out.push(Event {
-            at_ms: 0,
+            at_ms: http_offset(c.ms, steps),
             kind: Kind::Http,
             title: format!("{} {}", c.method, c.url).trim().to_owned(),
             detail: c
@@ -121,6 +139,32 @@ pub fn from_send(call: Option<&HttpCall>, steps: &[Step]) -> Vec<Event> {
     }));
     out.sort_by_key(|e| e.at_ms);
     out
+}
+
+/// The list of one tab, rebuilt only when its logs changed.
+#[derive(Default)]
+pub struct Cache {
+    key: Vec<u64>,
+    origin: u64,
+    events: std::sync::Arc<Vec<Event>>,
+}
+
+impl Cache {
+    /// The events for `key` (the revisions of every log they come from); `build` runs only
+    /// when the key differs from the last call.
+    pub fn get(
+        &mut self,
+        key: &[u64],
+        build: impl FnOnce() -> (u64, Vec<Event>),
+    ) -> (u64, std::sync::Arc<Vec<Event>>) {
+        if self.key != key {
+            let (origin, events) = build();
+            self.key = key.to_vec();
+            self.origin = origin;
+            self.events = std::sync::Arc::new(events);
+        }
+        (self.origin, self.events.clone())
+    }
 }
 
 /// Events from the lines of one protocol tab. `sent` and `seen` word the two directions
@@ -188,7 +232,7 @@ fn tag_color(k: Kind, p: Palette) -> u32 {
     match k {
         Kind::Http => p.info,
         Kind::Kafka => p.violet,
-        Kind::Redis => p.err,
+        Kind::Redis => p.tok_str,
         Kind::Database => p.accent,
         Kind::Capture => p.ok,
         Kind::Other => p.muted,
@@ -309,23 +353,46 @@ mod tests {
     }
 
     #[test]
-    fn a_send_lists_the_call_first_then_steps_in_time_order() {
+    fn a_send_puts_pre_request_steps_before_the_call_and_the_rest_after() {
         let call = HttpCall {
             method: "POST".into(),
             url: "/orders".into(),
             status: Some(201),
             ms: 40,
         };
+        // A seed query at 0..5, the call (40 ms) at 5..45, then a Kafka wait at 60.
         let steps = [
             step("messages", "wait", "kafka:orders", 60),
-            step("db", "query", "pg", 20),
+            step("db", "query", "pg", 0),
         ];
         let ev = from_send(Some(&call), &steps);
         assert_eq!(ev.len(), 3);
-        assert_eq!(ev[0].kind, Kind::Http);
-        assert_eq!(ev[0].detail, "201");
-        assert_eq!(ev[1].kind, Kind::Database);
+        assert_eq!(ev[0].kind, Kind::Database);
+        assert_eq!(ev[1].kind, Kind::Http);
+        assert_eq!(ev[1].at_ms, 5);
+        assert_eq!(ev[1].detail, "201");
         assert_eq!(ev[2].kind, Kind::Kafka);
+    }
+
+    #[test]
+    fn the_call_leads_when_every_step_ran_after_the_response() {
+        assert_eq!(http_offset(40, &[step("db", "query", "pg", 45)]), 0);
+        assert_eq!(http_offset(40, &[]), 0);
+        // Only pre-request steps: the call follows them.
+        assert_eq!(http_offset(40, &[step("db", "query", "pg", 0)]), 5);
+    }
+
+    #[test]
+    fn the_cache_rebuilds_only_when_the_key_changes() {
+        let mut c = Cache::default();
+        let mut builds = 0;
+        for key in [[1, 1], [1, 1], [2, 1], [2, 1]] {
+            c.get(&key, || {
+                builds += 1;
+                (0, Vec::new())
+            });
+        }
+        assert_eq!(builds, 2);
     }
 
     #[test]

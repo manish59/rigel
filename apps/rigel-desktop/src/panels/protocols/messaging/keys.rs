@@ -11,6 +11,7 @@ use rigel_queues::redis_client::RedisClient;
 use serde_json::Value;
 
 use super::model::{Form, guard};
+use crate::panels::protocols::model::mask;
 
 /// Most keys one snapshot reads (patterns stop here).
 pub const MAX_KEYS: usize = 100;
@@ -22,6 +23,10 @@ const ELEMENTS: usize = 50;
 const SCAN_COUNT: &str = "200";
 /// Most SCAN round trips for one pattern.
 const MAX_SCANS: usize = 50;
+/// Strings longer than this many bytes are read with GETRANGE, not GET.
+pub const STRING_LIMIT: u64 = 2048;
+/// Keys read at the same time (one connection carries them all).
+const PARALLEL: usize = 16;
 
 /// The type of a key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,12 +75,32 @@ impl KeyKind {
         }
     }
 
-    /// The read command that returns the value, and the one that returns its size.
-    fn commands(&self, key: &str) -> Option<(Vec<String>, &'static str)> {
+    /// The read command that returns the value, and the one that returns its size. A big
+    /// string or hash (`size` over the limit) is read in a bounded way.
+    fn commands(&self, key: &str, size: u64) -> Option<(Vec<String>, &'static str)> {
         let k = key.to_owned();
         let last = (ELEMENTS - 1).to_string();
         Some(match self {
+            KeyKind::String if size > STRING_LIMIT => (
+                vec![
+                    "GETRANGE".into(),
+                    k,
+                    "0".into(),
+                    (STRING_LIMIT - 1).to_string(),
+                ],
+                "STRLEN",
+            ),
             KeyKind::String => (vec!["GET".into(), k], "STRLEN"),
+            KeyKind::Hash if size > ELEMENTS as u64 => (
+                vec![
+                    "HSCAN".into(),
+                    k,
+                    "0".into(),
+                    "COUNT".into(),
+                    ELEMENTS.to_string(),
+                ],
+                "HLEN",
+            ),
             KeyKind::Hash => (vec!["HGETALL".into(), k], "HLEN"),
             KeyKind::List => (vec!["LRANGE".into(), k, "0".into(), last], "LLEN"),
             KeyKind::Set => (
@@ -154,6 +179,8 @@ pub struct KeyInfo {
     pub size: u64,
     /// The value as short text, the same for equal values.
     pub value: String,
+    /// Fingerprint of the whole reply before it was cut for display.
+    pub digest: u64,
 }
 
 /// Split the "keys to watch" field into keys and patterns.
@@ -185,7 +212,23 @@ fn clip(s: String) -> String {
 /// The value as stable short text. Hashes are sorted by field and sets by member, so two
 /// reads of the same data give the same text.
 pub fn render_value(kind: &KeyKind, reply: &Value) -> String {
-    let text = match (kind, reply) {
+    clip(render_full(kind, reply))
+}
+
+/// Fingerprint of a reply: its full text, and for a stream the whole reply (the text only
+/// names the newest ids).
+pub fn digest(kind: &KeyKind, reply: &Value) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    render_full(kind, reply).hash(&mut h);
+    if *kind == KeyKind::Stream {
+        reply.to_string().hash(&mut h);
+    }
+    h.finish()
+}
+
+fn render_full(kind: &KeyKind, reply: &Value) -> String {
+    match (kind, reply) {
         (_, Value::Null) => String::new(),
         (KeyKind::String, Value::String(s)) => s.clone(),
         (KeyKind::Hash, Value::Object(o)) => {
@@ -193,7 +236,11 @@ pub fn render_value(kind: &KeyKind, reply: &Value) -> String {
             serde_json::to_string(&sorted).unwrap_or_default()
         }
         (KeyKind::Hash, Value::Array(a)) => {
-            // RESP2: a flat field, value, field, value list.
+            // HSCAN: [cursor, [field, value, ...]]; RESP2 HGETALL: a flat list.
+            let a: &[Value] = match a.as_slice() {
+                [_, Value::Array(inner)] => inner,
+                flat => flat,
+            };
             let sorted: BTreeMap<String, String> = a
                 .chunks(2)
                 .filter_map(|c| Some((scalar(c.first()?), scalar(c.get(1)?))))
@@ -217,8 +264,7 @@ pub fn render_value(kind: &KeyKind, reply: &Value) -> String {
             format!("newest ids {}", ids.join(", "))
         }
         (_, other) => other.to_string(),
-    };
-    clip(text)
+    }
 }
 
 fn scalar(v: &Value) -> String {
@@ -269,6 +315,64 @@ pub enum Change {
     },
 }
 
+/// One line telling what a read found, never a bare "no keys" after a cut-short scan.
+pub fn snapshot_note(s: &Snapshot) -> String {
+    match (s.keys.len(), s.truncated) {
+        (0, false) => "No matching keys.".to_owned(),
+        (0, true) => {
+            "No keys found before the scan stopped. Narrow the pattern or type the key.".to_owned()
+        }
+        (n, true) => format!(
+            "Showing {n} keys. More may match, or the scan stopped early. Narrow the pattern."
+        ),
+        (n, false) => format!("{n} key(s)"),
+    }
+}
+
+/// The changes between two snapshots, and whether the list is partial.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diff {
+    /// What changed, in key order.
+    pub changes: Vec<Change>,
+    /// A snapshot did not cover every matching key, so added and removed keys are not
+    /// listed (only keys read both times are compared).
+    pub partial: bool,
+}
+
+/// A snapshot: the keys read, and whether more keys matched than were read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    /// Keys read, sorted.
+    pub keys: Vec<KeyInfo>,
+    /// The scan stopped early or more than [`MAX_KEYS`] keys matched.
+    pub truncated: bool,
+}
+
+/// Compare two snapshots. A partial snapshot only compares keys read both times, so keys
+/// that merely fell outside the window are not reported as added or removed.
+pub fn diff_snapshots(before: &Snapshot, after: &Snapshot) -> Diff {
+    let partial = before.truncated || after.truncated;
+    if !partial {
+        return Diff {
+            changes: diff(&before.keys, &after.keys),
+            partial,
+        };
+    }
+    let both = |a: &[KeyInfo], other: &[KeyInfo]| -> Vec<KeyInfo> {
+        a.iter()
+            .filter(|k| other.iter().any(|o| o.key == k.key))
+            .cloned()
+            .collect()
+    };
+    Diff {
+        changes: diff(
+            &both(&before.keys, &after.keys),
+            &both(&after.keys, &before.keys),
+        ),
+        partial,
+    }
+}
+
 /// What changed between `before` and `after`, in key order. A TTL that merely counted
 /// down is not a change: it only shows when an expiry was set or removed, or when it grew.
 pub fn diff(before: &[KeyInfo], after: &[KeyInfo]) -> Vec<Change> {
@@ -279,11 +383,11 @@ pub fn diff(before: &[KeyInfo], after: &[KeyInfo]) -> Vec<Change> {
         match b.get(key) {
             None => out.push(Change::Added((*new).clone())),
             Some(old) => {
-                if old.kind != new.kind || old.value != new.value {
+                if old.kind != new.kind || old.size != new.size || old.digest != new.digest {
                     out.push(Change::Changed {
                         key: (*key).to_owned(),
-                        before: format!("{}: {}", old.kind.name(), old.value),
-                        after: format!("{}: {}", new.kind.name(), new.value),
+                        before: format!("{} ({}): {}", old.kind.name(), old.size, old.value),
+                        after: format!("{} ({}): {}", new.kind.name(), new.size, new.value),
                     });
                 } else if expiry_changed(old.ttl, new.ttl) {
                     out.push(Change::Expiry {
@@ -357,15 +461,18 @@ async fn read(c: &RedisClient, args: Vec<String>) -> Result<Value, String> {
 }
 
 /// Keys named by `patterns`: plain keys as typed, patterns through SCAN. At most
-/// [`MAX_KEYS`], sorted and without repeats.
-async fn expand(c: &RedisClient, patterns: &[String]) -> Result<Vec<String>, String> {
+/// [`MAX_KEYS`], sorted and without repeats. The flag is true when the list is not
+/// everything that matched (the scan stopped early or there were more keys).
+async fn expand(c: &RedisClient, patterns: &[String]) -> Result<(Vec<String>, bool), String> {
     let mut keys: Vec<String> = Vec::new();
+    let mut truncated = false;
     for p in patterns {
         if !is_pattern(p) {
             keys.push(p.clone());
             continue;
         }
         let mut cursor = "0".to_owned();
+        let mut done = false;
         for _ in 0..MAX_SCANS {
             let args = vec![
                 "SCAN".into(),
@@ -380,57 +487,102 @@ async fn expand(c: &RedisClient, patterns: &[String]) -> Result<Vec<String>, Str
             if let Some(found) = reply.get(1).and_then(Value::as_array) {
                 keys.extend(found.iter().map(scalar));
             }
-            if cursor == "0" || keys.len() >= MAX_KEYS * 4 {
+            if cursor == "0" {
+                done = true;
+                break;
+            }
+            if keys.len() >= MAX_KEYS * 4 {
                 break;
             }
         }
+        truncated |= !done;
     }
     keys.sort();
     keys.dedup();
-    keys.truncate(MAX_KEYS);
-    Ok(keys)
+    if keys.len() > MAX_KEYS {
+        truncated = true;
+        keys.truncate(MAX_KEYS);
+    }
+    Ok((keys, truncated))
+}
+
+/// Read one key: its type and expiry together, then its size and value together.
+/// `None` when it does not exist.
+async fn read_key(c: &RedisClient, key: String) -> Result<Option<KeyInfo>, String> {
+    let (t, ttl) = futures_util::future::join(
+        read(c, vec!["TYPE".into(), key.clone()]),
+        read(c, vec!["PTTL".into(), key.clone()]),
+    )
+    .await;
+    let Some(kind) = KeyKind::from_type(&scalar(&t?)) else {
+        return Ok(None);
+    };
+    let ttl = ttl?.as_i64().unwrap_or(-1);
+    if ttl == -2 {
+        return Ok(None); // expired between TYPE and PTTL
+    }
+    let (size, reply) = match kind.commands(&key, 0) {
+        None => (0, None),
+        Some((_, len)) => {
+            let size_cmd = vec![len.to_owned(), key.clone()];
+            match kind {
+                // A big string or hash is read in a bounded way, which needs the size first.
+                KeyKind::String | KeyKind::Hash => {
+                    let size = read(c, size_cmd).await?.as_u64().unwrap_or(0);
+                    let (get, _) = kind.commands(&key, size).unwrap_or_default();
+                    (size, Some(read(c, get).await?))
+                }
+                _ => {
+                    let (get, _) = kind.commands(&key, 0).unwrap_or_default();
+                    let (size, reply) =
+                        futures_util::future::join(read(c, size_cmd), read(c, get)).await;
+                    (size?.as_u64().unwrap_or(0), Some(reply?))
+                }
+            }
+        }
+    };
+    let (value, digest) = match &reply {
+        Some(r) => (render_value(&kind, r), digest(&kind, r)),
+        None => ("(not shown)".into(), 0),
+    };
+    Ok(Some(KeyInfo {
+        key,
+        kind,
+        ttl: Ttl::from_pttl(ttl),
+        size,
+        value,
+        digest,
+    }))
 }
 
 /// Read the keys named by `patterns` (keys and glob patterns). Keys that do not exist are
 /// left out, which is how a diff sees them appear and disappear.
-pub async fn snapshot(form: Form, patterns: Vec<String>) -> Result<Vec<KeyInfo>, String> {
+pub async fn snapshot(form: Form, patterns: Vec<String>) -> Result<Snapshot, String> {
+    use futures_util::StreamExt;
     let cfg = form.redis_config()?;
+    let secrets = form.secrets();
     let c = RedisClient::connect(&cfg)
         .await
         .map_err(|e| format!("{e:#}"))?;
-    let mut out = Vec::new();
-    for key in expand(&c, &patterns).await? {
-        let t = read(&c, vec!["TYPE".into(), key.clone()]).await?;
-        let Some(kind) = KeyKind::from_type(&scalar(&t)) else {
-            continue;
-        };
-        let ttl = match read(&c, vec!["PTTL".into(), key.clone()]).await? {
-            Value::Number(n) => n.as_i64().unwrap_or(-1),
-            _ => -1,
-        };
-        if ttl == -2 {
-            continue; // expired between TYPE and PTTL
-        }
-        let (size, value) = match kind.commands(&key) {
-            Some((get, len)) => {
-                let reply = read(&c, get).await?;
-                let size = read(&c, vec![len.into(), key.clone()])
-                    .await?
-                    .as_u64()
-                    .unwrap_or(0);
-                (size, render_value(&kind, &reply))
-            }
-            None => (0, "(not shown)".into()),
-        };
-        out.push(KeyInfo {
-            key,
-            kind,
-            ttl: Ttl::from_pttl(ttl),
-            size,
-            value,
-        });
+    let (names, truncated) = expand(&c, &patterns).await?;
+    let c = &c;
+    let mut keys: Vec<KeyInfo> = futures_util::stream::iter(names)
+        .map(|k| read_key(c, k))
+        .buffer_unordered(PARALLEL)
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .flatten()
+        .collect();
+    // Secrets never reach the screen, the keys view or the diff.
+    for k in &mut keys {
+        k.value = mask(&k.value, &secrets);
+        k.key = mask(&k.key, &secrets);
     }
-    Ok(out)
+    keys.sort_by(|a, b| a.key.cmp(&b.key));
+    Ok(Snapshot { keys, truncated })
 }
 
 #[cfg(test)]
@@ -445,6 +597,7 @@ mod tests {
             ttl,
             size: 1,
             value: value.into(),
+            digest: value.bytes().map(u64::from).sum(),
         }
     }
 
@@ -534,7 +687,7 @@ mod tests {
         let names: Vec<&str> = ch.iter().map(change_key).collect();
         assert_eq!(names, ["a", "b", "d", "f"], "c and e did not change");
         assert!(matches!(&ch[0], Change::Changed { before, after, .. }
-            if before == "string: 1" && after == "string: 2"));
+            if before == "string (1): 1" && after == "string (1): 2"));
         assert!(matches!(&ch[1], Change::Removed(_)));
         assert!(matches!(
             &ch[2],
@@ -551,6 +704,92 @@ mod tests {
         assert!(expiry_changed(Ttl::Ms(1_000), Ttl::Ms(60_000)));
         assert!(!expiry_changed(Ttl::Ms(60_000), Ttl::Ms(59_000)));
         assert!(expiry_changed(Ttl::Ms(5), Ttl::Persistent));
+    }
+
+    #[test]
+    fn big_strings_and_hashes_are_read_in_a_bounded_way() {
+        let cmd = |k: &KeyKind, n| k.commands("k", n).unwrap().0[0].clone();
+        assert_eq!(cmd(&KeyKind::String, 10), "GET");
+        assert_eq!(cmd(&KeyKind::String, STRING_LIMIT), "GET");
+        assert_eq!(cmd(&KeyKind::String, STRING_LIMIT + 1), "GETRANGE");
+        assert_eq!(cmd(&KeyKind::Hash, 10), "HGETALL");
+        assert_eq!(cmd(&KeyKind::Hash, 1000), "HSCAN");
+        let hscan = KeyKind::Hash.commands("k", 1000).unwrap().0;
+        assert!(hscan.contains(&"COUNT".to_owned()));
+        let range = KeyKind::String.commands("k", 1 << 20).unwrap().0;
+        assert_eq!(range[3], (STRING_LIMIT - 1).to_string());
+    }
+
+    #[test]
+    fn an_hscan_reply_renders_like_hgetall() {
+        let a = render_value(&KeyKind::Hash, &json!(["0", ["b", "2", "a", "1"]]));
+        let b = render_value(&KeyKind::Hash, &json!({"a": "1", "b": "2"}));
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn a_change_past_the_preview_or_in_size_alone_is_found() {
+        // Same cut text, different full reply.
+        let long = |tail: &str| json!(format!("{}{tail}", "x".repeat(PREVIEW_CHARS + 10)));
+        let (r1, r2) = (long("a"), long("b"));
+        assert_eq!(
+            render_value(&KeyKind::String, &r1),
+            render_value(&KeyKind::String, &r2)
+        );
+        assert_ne!(digest(&KeyKind::String, &r1), digest(&KeyKind::String, &r2));
+        // Same text and digest, different size.
+        let mut a = info("k", KeyKind::List, Ttl::Persistent, "same");
+        let mut b = a.clone();
+        b.size = 99;
+        assert_eq!(diff(&[a.clone()], &[b]).len(), 1);
+        a.digest += 1;
+        assert_eq!(diff(&[a.clone()], &[a.clone()]).len(), 0);
+    }
+
+    #[test]
+    fn a_partial_snapshot_never_reports_added_or_removed_keys() {
+        let k = |n: &str, v: &str| info(n, KeyKind::String, Ttl::Persistent, v);
+        let before = Snapshot {
+            keys: vec![k("a", "1"), k("b", "1")],
+            truncated: true,
+        };
+        let after = Snapshot {
+            keys: vec![k("a", "2"), k("c", "1")],
+            truncated: false,
+        };
+        let d = diff_snapshots(&before, &after);
+        assert!(d.partial);
+        assert_eq!(d.changes.len(), 1, "only a, read both times, changed");
+        let full = diff_snapshots(
+            &Snapshot {
+                truncated: false,
+                ..before
+            },
+            &after,
+        );
+        assert!(!full.partial);
+        assert_eq!(full.changes.len(), 3);
+    }
+
+    #[test]
+    fn a_cut_short_read_is_never_reported_as_no_keys() {
+        let none = Snapshot::default();
+        assert_eq!(snapshot_note(&none), "No matching keys.");
+        let cut = Snapshot {
+            truncated: true,
+            ..Snapshot::default()
+        };
+        assert!(snapshot_note(&cut).contains("scan stopped"));
+        let some = Snapshot {
+            keys: vec![info("k", KeyKind::String, Ttl::Persistent, "v")],
+            truncated: true,
+        };
+        assert!(snapshot_note(&some).contains("More may match"));
+        let all = Snapshot {
+            truncated: false,
+            ..some
+        };
+        assert_eq!(snapshot_note(&all), "1 key(s)");
     }
 
     #[test]
@@ -579,13 +818,18 @@ mod tests {
             KeyKind::ZSet,
             KeyKind::Stream,
         ] {
-            let (get, len) = kind.commands("k").unwrap();
+            let (get, len) = kind.commands("k", 0).unwrap();
             assert!(guard(&get, false).is_ok(), "{get:?}");
             assert!(guard(&[len.to_owned(), "k".into()], false).is_ok());
         }
         assert!(guard(&["SCAN".into(), "0".into()], false).is_ok());
         assert!(guard(&["TYPE".into(), "k".into()], false).is_ok());
         assert!(guard(&["PTTL".into(), "k".into()], false).is_ok());
-        assert!(KeyKind::Other("x".into()).commands("k").is_none());
+        assert!(KeyKind::Other("x".into()).commands("k", 0).is_none());
+        // The bounded forms are reads too.
+        for (kind, size) in [(KeyKind::String, 1 << 20), (KeyKind::Hash, 1 << 20)] {
+            let (get, _) = kind.commands("k", size).unwrap();
+            assert!(guard(&get, false).is_ok(), "{get:?}");
+        }
     }
 }

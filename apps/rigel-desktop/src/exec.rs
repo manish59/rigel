@@ -445,6 +445,8 @@ pub async fn execute_with(
         spool: Some(spool_config()),
         progress,
     };
+    // Taken before anything runs, so pre-request scripts count from the same clock.
+    let started_ms = crate::panels::protocols::model::now_ms();
     // Boxed: the whole send future is large; keep it on the heap, not the thread's stack.
     let out = Box::pin(rigel_engine::netlog::scope(
         scope,
@@ -538,7 +540,7 @@ pub async fn execute_with(
         steps: out.result.steps.clone(),
         method: request.method.clone(),
         status: Some(resp.status),
-        started_ms: crate::panels::protocols::model::now_ms().saturating_sub(resp.time_ms),
+        started_ms,
     };
     Ok(Resp {
         timeline: Some(Box::new(timeline)),
