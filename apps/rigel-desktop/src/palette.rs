@@ -132,6 +132,11 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.toggle_tool(Tool::Proxy, w, cx),
     },
     Cmd {
+        title: "Show hidden folders…",
+        keys: "",
+        run: |a, _, cx| a.open_hidden_folders(cx),
+    },
+    Cmd {
         title: "Preview request",
         keys: "secondary-shift-enter",
         run: |a, w, cx| a.open_preview(w, cx),

@@ -145,6 +145,8 @@ pub enum WsAct {
     RunProject,
     /// The project settings.
     ProjectSettings,
+    /// The list of folders hidden from the tree (show them one by one).
+    HiddenFolders,
 }
 
 impl WsAct {
@@ -159,8 +161,20 @@ impl WsAct {
             WsAct::Reveal(_) => "external-link",
             WsAct::Hide(_) => "eye-off",
             WsAct::Export(_) | WsAct::ExportWorkspace | WsAct::ExportRequest(_) => "upload",
+            WsAct::HiddenFolders => "eye",
         }
     }
+}
+
+/// The folder just hidden, with the project it was hidden from and the toast that offers Undo.
+#[derive(Clone)]
+pub(crate) struct UndoHide {
+    /// The project root.
+    pub project: PathBuf,
+    /// The hidden top-level folder.
+    pub folder: PathBuf,
+    /// The toast text (Undo shows only while this toast is up).
+    pub msg: String,
 }
 
 /// The filter over the other top-level folders.
@@ -198,6 +212,10 @@ pub struct WsHost {
     pub(crate) export: Option<crate::ws_export::ExportDialog>,
     /// The project settings dialog (`project_settings.rs`).
     pub(crate) project_settings: Option<crate::project_settings::ProjectSettings>,
+    /// The folder just hidden and the toast text that offers Undo for it.
+    pub(crate) undo_hide: Option<UndoHide>,
+    /// The "Hidden folders" list is open.
+    pub(crate) hidden_list: bool,
     next_gen: u64,
 }
 
@@ -215,6 +233,11 @@ pub(crate) fn project_menu_items() -> Vec<(String, Act, bool)> {
         (
             "Project settings…".into(),
             Act::Ws(WsAct::ProjectSettings),
+            false,
+        ),
+        (
+            "Hidden folders…".into(),
+            Act::Ws(WsAct::HiddenFolders),
             false,
         ),
         (
@@ -602,6 +625,15 @@ impl AppView {
             .ws_pref(&folder)
             .map(|p| p.hidden.clone())
             .unwrap_or_default();
+        // An Undo offered for another project is void.
+        if self
+            .wsh
+            .undo_hide
+            .as_ref()
+            .is_some_and(|u| u.project != folder)
+        {
+            self.wsh.undo_hide = None;
+        }
         let mut old: HashMap<PathBuf, Member> = HashMap::new();
         let mut open = HashSet::new();
         if let Some(v) = self.wsh.view.take()
@@ -963,6 +995,7 @@ impl AppView {
                 self.open_runner_on(crate::panels::runner::Target::Project, window, cx)
             }
             WsAct::ProjectSettings => self.open_project_settings(window, cx),
+            WsAct::HiddenFolders => self.open_hidden_folders(cx),
         }
     }
 
@@ -982,7 +1015,7 @@ impl AppView {
             self.toast("The last folder of a project stays in its tree", cx);
             return;
         }
-        let Some(root) = v.members.get(i).map(|m| m.root.clone()) else {
+        let Some((root, name)) = v.members.get(i).map(|m| (m.root.clone(), m.name.clone())) else {
             return;
         };
         let folder = v.root.clone();
@@ -1005,7 +1038,225 @@ impl AppView {
         self.wsh.filter.matches.remove(&root);
         self.save_settings();
         self.rebuild_rows(cx);
+        let msg = format!("{name} hidden from the tree");
+        self.wsh.undo_hide = Some(UndoHide {
+            project: folder.clone(),
+            folder: root,
+            msg: msg.clone(),
+        });
+        self.toast(msg, cx);
         cx.notify();
+    }
+
+    /// Bring back one folder hidden from the tree.
+    pub fn ws_unhide(&mut self, root: &Path, cx: &mut Context<Self>) {
+        let Some(folder) = self.wsh.view.as_ref().map(|v| v.root.clone()) else {
+            return;
+        };
+        self.ws_pref_mut(&folder).hidden.retain(|h| h != root);
+        self.wsh.undo_hide = None;
+        self.save_settings();
+        self.ws_rescan(folder, cx);
+    }
+
+    /// The folders hidden from the current project's tree.
+    pub fn ws_hidden_list(&self) -> Vec<PathBuf> {
+        self.wsh
+            .view
+            .as_ref()
+            .and_then(|v| self.ws_pref(&v.root))
+            .map(|p| p.hidden.clone())
+            .unwrap_or_default()
+    }
+
+    /// Open the "Hidden folders" list.
+    pub fn open_hidden_folders(&mut self, cx: &mut Context<Self>) {
+        if !self.ws_mode() {
+            self.toast("Open a project first", cx);
+            return;
+        }
+        if self.ws_hidden_count() == 0 {
+            self.toast("No folders are hidden from the tree", cx);
+            return;
+        }
+        self.menu = None;
+        self.wsh.hidden_list = true;
+        cx.notify();
+    }
+
+    /// Close the "Hidden folders" list.
+    pub fn close_hidden_folders(&mut self, cx: &mut Context<Self>) -> bool {
+        let was = std::mem::take(&mut self.wsh.hidden_list);
+        if was {
+            cx.notify();
+        }
+        was
+    }
+
+    /// The Undo link of the "hidden from the tree" toast (`None` for other toasts).
+    pub fn hide_undo_link(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let u = self.wsh.undo_hide.clone()?;
+        let same_project = self.wsh.view.as_ref().is_some_and(|v| v.root == u.project);
+        if !same_project || self.toast.as_deref() != Some(u.msg.as_str()) {
+            return None;
+        }
+        let root = u.folder;
+        let p = pal(cx);
+        Some(
+            crate::qa::idiv("toast-undo-hide")
+                .flex_none()
+                .cursor_pointer()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(p.c(p.accent))
+                .hover(|h| h.underline())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.ws_unhide(&root, cx);
+                    this.toast = None;
+                }))
+                .child("Undo")
+                .into_any_element(),
+        )
+    }
+
+    /// The "Hidden folders" dialog, as an overlay (`None` when closed).
+    pub fn render_hidden_folders(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if !self.wsh.hidden_list {
+            return None;
+        }
+        let hidden = self.ws_hidden_list();
+        if hidden.is_empty() {
+            self.wsh.hidden_list = false;
+            return None;
+        }
+        let p = pal(cx);
+        let rows: Vec<gpui::AnyElement> = hidden
+            .into_iter()
+            .enumerate()
+            .map(|(n, root)| {
+                let name = folder_name(&root);
+                let path = root.display().to_string();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(s(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().child(name))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(s(font::XS))
+                                    .text_color(p.c(p.muted))
+                                    .child(path),
+                            ),
+                    )
+                    .child(
+                        crate::ui::button(
+                            ("hidden-show", n),
+                            "Show",
+                            Some("eye"),
+                            crate::ui::BtnKind::Secondary,
+                            crate::ui::BtnSize::Sm,
+                            false,
+                            p,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.ws_unhide(&root, cx))),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        Some(
+            gpui_component::layer::deferred(
+                div()
+                    .absolute()
+                    .size_full()
+                    .top_0()
+                    .left_0()
+                    .occlude()
+                    .bg(gpui::black().opacity(0.45))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.close_hidden_folders(cx);
+                        }),
+                    )
+                    .child(
+                        crate::qa::idiv("hidden-folders")
+                            .flex()
+                            .flex_col()
+                            .gap(s(10.))
+                            .w(s(460.))
+                            .max_w_full()
+                            .p(s(18.))
+                            .rounded(s(radius::L))
+                            .bg(p.c(p.panel))
+                            .border_1()
+                            .border_color(p.c(p.border))
+                            .shadow_lg()
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                            .child(
+                                div()
+                                    .text_size(s(font::L))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child("Hidden folders"),
+                            )
+                            .child(
+                                div().text_size(s(font::XS)).text_color(p.c(p.muted)).child(
+                                    "Hidden from this project's tree. Their files are kept.",
+                                ),
+                            )
+                            .children(rows)
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_end()
+                                    .gap(s(8.))
+                                    .child(
+                                        crate::ui::button(
+                                            "hidden-show-all",
+                                            "Show all",
+                                            None,
+                                            crate::ui::BtnKind::Secondary,
+                                            crate::ui::BtnSize::Sm,
+                                            false,
+                                            p,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.wsh.undo_hide = None;
+                                                this.ws_show_hidden(cx)
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        crate::ui::button(
+                                            "hidden-close",
+                                            "Close",
+                                            None,
+                                            crate::ui::BtnKind::Primary,
+                                            crate::ui::BtnSize::Sm,
+                                            false,
+                                            p,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.close_hidden_folders(cx);
+                                            }),
+                                        ),
+                                    ),
+                            ),
+                    ),
+            )
+            .with_priority(80)
+            .into_any_element(),
+        )
     }
 
     /// Bring back the folders hidden from the tree.
@@ -1524,14 +1775,25 @@ impl AppView {
                         d.child(
                             crate::qa::idiv("ws-show-hidden")
                                 .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(s(4.))
+                                .px(s(6.))
+                                .h(s(20.))
+                                .rounded(s(radius::M))
+                                .border_1()
+                                .border_color(p.c(p.border))
                                 .cursor_pointer()
                                 .text_color(p.c(p.accent))
-                                .hover(|h| h.underline())
+                                .hover(move |h| h.bg(p.c(p.raised)))
                                 .tooltip(crate::ui::tip(
                                     "Folders hidden from the tree (their files are kept)",
                                 ))
-                                .on_click(cx.listener(|this, _, _, cx| this.ws_show_hidden(cx)))
-                                .child(format!("{hidden} hidden · Show")),
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.open_hidden_folders(cx)),
+                                )
+                                .child(icon("eye", 12.0, p.c(p.accent)))
+                                .child(format!("{hidden} hidden · Show…")),
                         )
                     }),
             )

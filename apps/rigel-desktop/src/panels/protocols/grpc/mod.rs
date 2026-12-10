@@ -23,6 +23,23 @@ use self::model::{Form, Item, SchemaSource, Security};
 use self::session::Loaded;
 use super::form::{self, boxed, button, field, heading, payload_box, seg};
 use super::logpane::LogPane;
+
+/// A labelled one-line field: the caption left of the box (no extra height).
+fn lab_row(caption: &str, control: impl IntoElement, p: crate::theme::Palette) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(s(8.))
+        .child(
+            div()
+                .w(s(130.))
+                .flex_none()
+                .text_size(s(font::S))
+                .text_color(p.c(p.muted))
+                .child(caption.to_owned()),
+        )
+        .child(div().flex_1().min_w_0().child(control))
+}
 use super::model::{ConnState, Dir, Ev, Line};
 use super::pump::pump;
 use crate::theme::{font, pal, radius, s};
@@ -398,10 +415,27 @@ impl GrpcView {
             ));
         if self.security != Security::Plaintext {
             col = col
-                .child(boxed(&self.ca, p))
-                .child(boxed(&self.cert, p))
-                .child(boxed(&self.key, p))
-                .child(boxed(&self.domain, p));
+                .child(
+                    div()
+                        .flex()
+                        .gap(s(8.))
+                        .child(div().flex_1().min_w_0().child(field(
+                            "CA certificate",
+                            boxed(&self.ca, p),
+                            p,
+                        )))
+                        .child(div().flex_1().min_w_0().child(field(
+                            "Client certificate",
+                            boxed(&self.cert, p),
+                            p,
+                        )))
+                        .child(div().flex_1().min_w_0().child(field(
+                            "Client key",
+                            boxed(&self.key, p),
+                            p,
+                        ))),
+                )
+                .child(lab_row("Server name override", boxed(&self.domain, p), p));
         }
         if self.security == Security::TlsInsecure {
             col = col.child(
@@ -437,7 +471,7 @@ impl GrpcView {
                         .debug_selector(|| "grpc-protos".into())
                         .child(boxed(&self.protos, p)),
                 )
-                .child(boxed(&self.includes, p));
+                .child(lab_row("Include paths", boxed(&self.includes, p), p));
         }
         col.child(
             div()

@@ -854,28 +854,21 @@ impl MessagingView {
     fn inline_fields(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let p = pal(cx);
         let l = self.source.labels();
-        let col = |w: f32, caption: &str, e: &Entity<InputState>| {
-            div().w(s(w)).child(field(caption, boxed(e, p), p))
-        };
-        let mut row =
-            div()
-                .flex()
-                .items_end()
-                .flex_wrap()
-                .gap(s(8.))
-                .child(
-                    div()
-                        .w(s(260.))
-                        .child(field("Address", boxed(&self.addr, p), p)),
-                );
+        let col = |caption: &str, e: &Entity<InputState>| field(caption, boxed(e, p), p);
+        let mut row = div()
+            .flex()
+            .flex_col()
+            .gap(s(12.))
+            .max_w(s(640.))
+            .child(col("Address", &self.addr));
         if !l.user.is_empty() {
-            row = row.child(col(150., "User", &self.user));
+            row = row.child(col("User", &self.user));
         }
         if !l.secret.is_empty() {
-            row = row.child(col(160., "Secret", &self.secret));
+            row = row.child(col("Secret", &self.secret));
         }
         if !l.extra.is_empty() {
-            row = row.child(col(150., "Option", &self.extra));
+            row = row.child(col("Option", &self.extra));
         }
         if matches!(
             self.source,

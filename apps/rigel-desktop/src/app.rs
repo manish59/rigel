@@ -2300,6 +2300,8 @@ impl AppView {
             return false;
         }
         self.flush_session(cx);
+        // Closing the window drops the app before any quit hook: write the settings now.
+        self.save_settings();
         true
     }
 
@@ -2321,6 +2323,7 @@ impl AppView {
         match then {
             AfterUnsaved::Quit => {
                 self.flush_session(cx);
+                self.save_settings();
                 cx.quit();
             }
             AfterUnsaved::Open(root) => self.open_workspace_now(root, window, cx),
@@ -2441,7 +2444,7 @@ impl AppView {
             })
             .collect();
         let state = SessionState {
-            version: 1,
+            version: rigel_workspace::SESSION_VERSION,
             collections,
             tabs,
             active: (!self.tabs.is_empty()).then_some(self.active),

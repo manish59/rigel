@@ -28,7 +28,7 @@ use tokio::sync::mpsc::unbounded_channel;
 
 use self::model::{ConsumeForm, Form, ProduceForm, Sasl, Start};
 use super::form::{
-    self, boxed, button, cell, heading, payload_box, seg, seg_sized, state_pill, toggle,
+    self, boxed, button, cell, field, heading, payload_box, seg, seg_sized, state_pill, toggle,
     toggle_disabled, with_suffix,
 };
 use super::logpane::LogPane;
@@ -955,7 +955,98 @@ impl KafkaView {
         )
     }
 
+    /// The Connection sub-tab of a request tab: a labelled vertical form (one field per
+    /// row), the status beside the top bar's Connect.
+    fn conn_form(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = pal(cx);
+        let named = self.conn.read(cx).selected().is_some();
+        let help = |text: &'static str| {
+            div()
+                .text_size(s(font::XS))
+                .text_color(p.c(p.faint))
+                .child(text)
+        };
+        let mut col = div().flex().flex_col().gap(s(12.)).max_w(s(640.)).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(s(8.))
+                .child(div().flex_1().min_w_0().child(self.conn.clone()))
+                .child(state_pill(&self.state, p)),
+        );
+        if named {
+            return col.child(help(
+                "To change these values, edit the saved connection. Connect with the \
+                 Connect button in the top bar.",
+            ));
+        }
+        col = col
+            .child(div().debug_selector(|| "kafka-brokers".into()).child(
+                field("Brokers", boxed(&self.brokers, p), p).child(help(
+                    "Comma-separated host:port list. Variables like {{kafka_brokers}} work.",
+                )),
+            ))
+            .child(field(
+                "Security",
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(s(10.))
+                    .child(toggle(
+                        "kafka-tls",
+                        "TLS",
+                        self.tls,
+                        p,
+                        cx,
+                        |t: &mut Self, cx| {
+                            t.tls = !t.tls;
+                            cx.notify();
+                        },
+                    ))
+                    .child(seg(
+                        "kafka-sasl",
+                        &Sasl::ALL.map(Sasl::name),
+                        self.sasl,
+                        p,
+                        cx,
+                        |t: &mut Self, ix, cx| {
+                            t.sasl = ix;
+                            cx.notify();
+                        },
+                    )),
+                p,
+            ));
+        if Sasl::ALL[self.sasl] != Sasl::None {
+            if Sasl::ALL[self.sasl] != Sasl::OAuth {
+                col = col.child(field("SASL username", boxed(&self.username, p), p));
+            }
+            col = col.child(field(
+                if Sasl::ALL[self.sasl] == Sasl::OAuth {
+                    "OAuth token"
+                } else {
+                    "SASL password"
+                },
+                boxed(&self.secret, p),
+                p,
+            ));
+        }
+        col.child(
+            field(
+                "Schema Registry URL (optional)",
+                boxed(&self.registry, p),
+                p,
+            )
+            .child(help(
+                "Only needed to produce or consume Avro, Protobuf or JSON-schema messages.",
+            )),
+        )
+    }
+
     fn conn_bar(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        if self.hosted {
+            return self.conn_form(cx);
+        }
         let p = pal(cx);
         let named = self.conn.read(cx).selected().is_some();
         let mut row = div()
