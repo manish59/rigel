@@ -142,22 +142,49 @@ impl AppView {
                 .into_any_element()
         } else {
             let mut hl = Vec::new();
+            // Variables look like links (underlined; unset ones wavy red) and a click
+            // opens the variable popup.
+            let mut ranges = Vec::new();
+            let mut names = Vec::new();
             for (r, ok) in span_highlights(&ctx, &url_text) {
+                if let Some(name) = url_text
+                    .get(r.clone())
+                    .map(|t| t.trim_start_matches('{').trim_end_matches('}').trim())
+                    .filter(|n| {
+                        rigel_model::env::valid_key(n)
+                            && !n.starts_with('$')
+                            && !rigel_engine::template::looks_like_expression(n)
+                    })
+                {
+                    ranges.push(r.clone());
+                    names.push(name.to_owned());
+                }
                 hl.push((
                     r,
                     HighlightStyle {
                         color: Some(p.c(if ok { p.accent } else { p.err })),
                         font_weight: Some(FontWeight::SEMIBOLD),
-                        underline: (!ok).then(|| UnderlineStyle {
+                        underline: Some(UnderlineStyle {
                             thickness: px(1.),
-                            color: Some(p.c(p.err)),
-                            wavy: true,
+                            color: Some(p.c(if ok { p.accent } else { p.err })),
+                            wavy: !ok,
                         }),
                         ..Default::default()
                     },
                 ));
             }
-            let text = StyledText::new(SharedString::from(url_text.clone())).with_highlights(hl);
+            let styled = StyledText::new(SharedString::from(url_text.clone())).with_highlights(hl);
+            let view = cx.entity().downgrade();
+            let text = gpui::InteractiveText::new("url-preview-vars", styled).on_click(
+                ranges,
+                move |ix, window, cx| {
+                    if let Some(name) = names.get(ix) {
+                        cx.stop_propagation();
+                        view.update(cx, |v, cx| v.toggle_var_pop(name, window, cx))
+                            .ok();
+                    }
+                },
+            );
             let handle = url_focus.clone();
             crate::qa::idiv("url-preview")
                 .h_full()

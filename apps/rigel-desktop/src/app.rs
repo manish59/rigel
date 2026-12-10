@@ -1799,9 +1799,13 @@ impl AppView {
                 if let RespState::Done(r) = &state {
                     this.cache_response(id, r.clone(), cx);
                     if let Some(after) = &r.vars {
+                        let from = crate::panels::env::scope::RunFrom::Step {
+                            step: None,
+                            request: sent.name.clone(),
+                        };
                         let sets = crate::panels::extract::sets_from(&sent.extract, after);
                         if !sets.is_empty() {
-                            let note = this.apply_var_sets(&sets, cx);
+                            let note = this.apply_var_sets(&sets, from.clone(), cx);
                             if !note.is_empty() {
                                 this.toast(note, cx);
                             }
@@ -1809,7 +1813,7 @@ impl AppView {
                         // Values the scripts set (a login saving its token) carry to the
                         // next request, as in the runner; quietly, like Postman.
                         let scripted = crate::panels::extract::script_sets(&before, after);
-                        let _ = this.apply_var_sets(&scripted, cx);
+                        let _ = this.apply_var_sets(&scripted, from, cx);
                     }
                 }
                 if let Some(g) = &policy_guard {
