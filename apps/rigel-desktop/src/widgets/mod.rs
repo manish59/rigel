@@ -2,6 +2,7 @@
 
 // Public API for panel modules (Body, Auth); not all of it is used yet.
 // Public API (contract C2) adopted by other panels after merge.
+pub mod diagnostics;
 #[allow(dead_code)]
 pub mod editor;
 #[allow(dead_code)]

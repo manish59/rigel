@@ -1084,6 +1084,8 @@ impl DatabaseView {
             self.last_run = stmts.clone();
         }
         let sql_text = stmts.join(";\n");
+        let texts = stmts.clone();
+        self.editor.update(cx, |e, cx| e.clear_diagnostics(cx));
         self.set_status("Running…", Level::Info);
         let style = params::style(&kind);
         let bound: Vec<DbValue> = self.bound.iter().cloned().map(DbValue::Text).collect();
@@ -1105,6 +1107,7 @@ impl DatabaseView {
         self.running = Some(job);
         cx.spawn(async move |this, cx| {
             let mut error = None;
+            let mut at_stmt = 0usize;
             let mut last_ms = 0u64;
             let mut summary = String::new();
             while let Some(msg) = rx.recv().await {
@@ -1114,6 +1117,7 @@ impl DatabaseView {
                     }
                     match msg {
                         Msg::Start { index, total } if total > 1 => {
+                            at_stmt = index;
                             this.set_status(format!("Running {}/{total}…", index + 1), Level::Info);
                         }
                         Msg::Start { .. } => {}
@@ -1162,7 +1166,10 @@ impl DatabaseView {
                 this.running = None;
                 let ok = error.is_none();
                 match &error {
-                    Some(e) => this.set_status(e.clone(), Level::Error),
+                    Some(e) => {
+                        this.set_status(e.clone(), Level::Error);
+                        this.mark_sql_error(texts.get(at_stmt), e, cx);
+                    }
                     None => {
                         this.result_rev += 1;
                         this.set_status(format!("{summary} in {last_ms} ms"), Level::Ok)
@@ -1187,6 +1194,22 @@ impl DatabaseView {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Underline the spot a failed statement's error points at (when the driver's
+    /// message carries a position) in the SQL editor; hover shows the message.
+    fn mark_sql_error(&mut self, stmt: Option<&String>, message: &str, cx: &mut Context<Self>) {
+        let Some(stmt) = stmt.map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+            return;
+        };
+        let text = self.editor.read(cx).text();
+        let Some(start) = text.find(stmt) else {
+            return;
+        };
+        if let Some(d) = crate::widgets::diagnostics::from_sql_error(&text, start, message) {
+            self.editor
+                .update(cx, |e, cx| e.set_diagnostics(vec![d], cx));
+        }
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {

@@ -9,7 +9,7 @@ mod graphql;
 mod graphql_plan;
 #[cfg(test)]
 mod panel_tests;
-mod plan;
+pub(crate) mod plan;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};

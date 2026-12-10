@@ -27,7 +27,11 @@ use gpui_component::PixelsExt as _;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::scroll::ScrollbarHandle as _;
 use rigel_app_core::editor::{FormatError, Indent, Language, TokenClass};
+use rigel_app_core::state::RawLanguage;
 
+use crate::panels::request::body::plan::raw_error;
+
+use super::diagnostics::{Diag, from_format_error};
 use super::editor_model::{Cmd, EditorModel, FindOptionsState, LineSpan, Mods, key_command};
 use crate::theme::{Palette, editor_px, font, pal, s};
 use crate::ui::icon_btn;
@@ -110,6 +114,10 @@ pub struct CodeEditor {
     find: Option<FindBar>,
     find_opts: FindOptionsState,
     error: Option<String>,
+    /// Red error marks (JSON problems found live, or set by the owner, e.g. a SQL error).
+    diags: Vec<Diag>,
+    /// Bumped per edit so only the last debounced JSON check runs.
+    check_gen: u64,
     /// Right-click menu (fold commands) position.
     menu: Option<gpui::Point<Pixels>>,
 }
@@ -122,7 +130,7 @@ impl EventEmitter<Edited> for CodeEditor {}
 impl CodeEditor {
     /// Create an editor holding `text`.
     pub fn new(text: &str, lang: Language, cx: &mut Context<Self>) -> Self {
-        Self {
+        let mut ed = Self {
             model: EditorModel::new(text, lang),
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
@@ -137,8 +145,12 @@ impl CodeEditor {
             find: None,
             find_opts: FindOptionsState::default(),
             error: None,
+            diags: Vec::new(),
+            check_gen: 0,
             menu: None,
-        }
+        };
+        ed.recheck_json();
+        ed
     }
 
     /// Fold or unfold the range starting on `line`.
@@ -195,14 +207,73 @@ impl CodeEditor {
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.model.reset_text(text);
         self.error = None;
+        self.diags.clear();
+        self.recheck_json();
         self.h_off = 0.0;
         cx.notify();
+    }
+
+    /// Show red marks (replacing any), e.g. the line a database error points at.
+    /// They clear on the next edit.
+    pub fn set_diagnostics(&mut self, diags: Vec<Diag>, cx: &mut Context<Self>) {
+        self.diags = diags;
+        cx.notify();
+    }
+
+    /// Remove all red marks.
+    pub fn clear_diagnostics(&mut self, cx: &mut Context<Self>) {
+        if !self.diags.is_empty() {
+            self.diags.clear();
+            cx.notify();
+        }
+    }
+
+    /// The current red marks.
+    pub fn diagnostics(&self) -> &[Diag] {
+        &self.diags
+    }
+
+    /// Re-check JSON now (no-op for other languages): a mark at the first error.
+    /// `{{var}}` placeholders are masked by the Body panel's own check.
+    fn recheck_json(&mut self) {
+        if self.model.language() != Language::Json {
+            return;
+        }
+        let text = self.model.text();
+        self.diags = raw_error(RawLanguage::Json, &text)
+            .and_then(|e| from_format_error(&text, &e))
+            .into_iter()
+            .collect();
+    }
+
+    /// Re-check JSON shortly after the last edit, off the keystroke path.
+    fn schedule_json_check(&mut self, cx: &mut Context<Self>) {
+        if self.model.language() != Language::Json {
+            return;
+        }
+        self.check_gen += 1;
+        let g = self.check_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(250))
+                .await;
+            this.update(cx, |t, cx| {
+                if t.check_gen == g {
+                    t.recheck_json();
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Switch the language (re-highlights).
     pub fn set_language(&mut self, lang: Language, cx: &mut Context<Self>) {
         if self.model.language() != lang {
             self.model.set_language(lang);
+            self.diags.clear();
+            self.recheck_json();
             cx.notify();
         }
     }
@@ -341,6 +412,7 @@ impl CodeEditor {
         match r {
             Ok(changed) => {
                 self.error = None;
+                self.diags.clear();
                 if changed {
                     cx.emit(Edited);
                 }
@@ -513,6 +585,8 @@ impl CodeEditor {
     fn after_input(&mut self, changed: bool, cx: &mut Context<Self>) {
         if changed {
             self.error = None;
+            self.diags.clear();
+            self.schedule_json_check(cx);
             cx.emit(Edited);
         }
         self.reveal_caret();
@@ -639,6 +713,26 @@ impl CodeEditor {
                 rect(span, false)
                     .rounded(px(2.))
                     .bg(p.c(p.warn).opacity(if current { 0.6 } else { 0.28 })),
+            );
+        }
+        for (di, d) in self.diags.iter().enumerate().filter(|(_, d)| d.line == ix) {
+            if d.col + d.len <= v.col0 || d.col >= v.col0 + v.view_cols {
+                continue;
+            }
+            let from = d.col as f32 - v.col0 as f32;
+            let tip = d.message.clone();
+            content = content.child(
+                div()
+                    .id(("editor-diag", di))
+                    .absolute()
+                    .top_0()
+                    .h(px(v.line_h))
+                    .left(px(from * v.cw - v.shift))
+                    .w(px(d.len.max(1) as f32 * v.cw))
+                    .bg(p.c(p.err).opacity(0.14))
+                    .border_b_2()
+                    .border_color(p.c(p.err))
+                    .tooltip(crate::ui::tip(tip)),
             );
         }
         for span in self.model.selection_spans(ix) {
@@ -1191,17 +1285,26 @@ impl Render for CodeEditor {
                     ))
                     .children(h_thumb),
             )
-            .children(self.error.as_ref().map(|e| {
-                div()
-                    .flex_none()
-                    .px(s(10.))
-                    .py(s(4.))
-                    .border_t_1()
-                    .border_color(p.c(p.border))
-                    .text_size(s(font::S))
-                    .text_color(p.c(p.err))
-                    .child(e.clone())
-            }))
+            .children(
+                self.error
+                    .clone()
+                    .or_else(|| {
+                        self.diags
+                            .first()
+                            .map(|d| format!("Line {}: {}", d.line + 1, d.message))
+                    })
+                    .map(|e| {
+                        div()
+                            .flex_none()
+                            .px(s(10.))
+                            .py(s(4.))
+                            .border_t_1()
+                            .border_color(p.c(p.border))
+                            .text_size(s(font::S))
+                            .text_color(p.c(p.err))
+                            .child(e)
+                    }),
+            )
             .child(
                 div()
                     .flex()
@@ -1216,5 +1319,40 @@ impl Render for CodeEditor {
                     .child(status),
             )
             .children(self.fold_menu(p, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn json_errors_get_a_red_mark_and_placeholders_do_not(cx: &mut gpui::TestAppContext) {
+        let ed = cx.new(|cx| CodeEditor::new("{\"a\": 1,,}", Language::Json, cx));
+        ed.read_with(cx, |e, _| {
+            assert_eq!(e.diagnostics().len(), 1);
+            assert_eq!(e.diagnostics()[0].line, 0);
+        });
+        ed.update(cx, |e, cx| e.set_text("{\"a\": {{n}}, \"b\": 2}", cx));
+        ed.read_with(cx, |e, _| assert!(e.diagnostics().is_empty()));
+        ed.update(cx, |e, cx| e.set_text("{\n  \"a\": [1,\n}", cx));
+        ed.read_with(cx, |e, _| assert_eq!(e.diagnostics().len(), 1));
+        // Other languages are never judged; owners can set and clear marks.
+        ed.update(cx, |e, cx| e.set_language(Language::Text, cx));
+        ed.read_with(cx, |e, _| assert!(e.diagnostics().is_empty()));
+        ed.update(cx, |e, cx| {
+            e.set_diagnostics(
+                vec![Diag {
+                    line: 0,
+                    col: 0,
+                    len: 1,
+                    message: "x".into(),
+                }],
+                cx,
+            )
+        });
+        ed.read_with(cx, |e, _| assert_eq!(e.diagnostics().len(), 1));
+        ed.update(cx, |e, cx| e.clear_diagnostics(cx));
+        ed.read_with(cx, |e, _| assert!(e.diagnostics().is_empty()));
     }
 }

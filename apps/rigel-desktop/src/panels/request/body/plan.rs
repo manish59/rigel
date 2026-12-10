@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rigel_app_core::editor::Language;
+use rigel_app_core::editor::{FormatError, Language};
 use rigel_app_core::state::RawLanguage;
 use rigel_model::{Body, MultipartPart};
 
@@ -37,9 +37,10 @@ pub fn can_beautify(l: RawLanguage) -> bool {
 /// Largest text the live validity check runs on.
 const VALIDATE_LIMIT: usize = 2 * 1024 * 1024;
 
-/// Validity line for a raw body: `Some((ok, message))` for languages that can
-/// be checked, `None` when there is nothing to say (other languages, empty).
-pub fn validate_raw(lang: RawLanguage, text: &str) -> Option<(bool, String)> {
+/// The check behind both the validity line and the editor's red mark: `None` when
+/// the language cannot be checked (or the text is empty, too big or a block
+/// template), else the formatter's verdict. `{{var}}` spans are masked first.
+fn check_raw(lang: RawLanguage, text: &str) -> Option<(&'static str, Result<(), FormatError>)> {
     let (l, name) = match lang {
         RawLanguage::Json => (Language::Json, "JSON"),
         RawLanguage::Xml => (Language::Xml, "XML"),
@@ -60,16 +61,27 @@ pub fn validate_raw(lang: RawLanguage, text: &str) -> Option<(bool, String)> {
     } else {
         text
     };
-    Some(
-        match rigel_app_core::editor::format::beautify(
-            l,
-            text,
-            rigel_app_core::editor::Indent::Spaces(2),
-        ) {
-            Ok(_) => (true, format!("Valid {name}")),
-            Err(e) => (false, format!("Invalid {name} at {e}")),
-        },
-    )
+    let r = rigel_app_core::editor::format::beautify(
+        l,
+        text,
+        rigel_app_core::editor::Indent::Spaces(2),
+    );
+    Some((name, r.map(|_| ())))
+}
+
+/// Validity line for a raw body: `Some((ok, message))` for languages that can
+/// be checked, `None` when there is nothing to say (other languages, empty).
+pub fn validate_raw(lang: RawLanguage, text: &str) -> Option<(bool, String)> {
+    let (name, r) = check_raw(lang, text)?;
+    Some(match r {
+        Ok(()) => (true, format!("Valid {name}")),
+        Err(e) => (false, format!("Invalid {name} at {e}")),
+    })
+}
+
+/// The positioned error of a raw body, `None` when it is valid or cannot be checked.
+pub fn raw_error(lang: RawLanguage, text: &str) -> Option<FormatError> {
+    check_raw(lang, text)?.1.err()
 }
 
 /// `text` with every `{{ }}` span replaced by a JSON-neutral stand-in of the
