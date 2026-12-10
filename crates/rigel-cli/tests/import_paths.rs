@@ -160,3 +160,40 @@ fn export_never_writes_credentials() {
         );
     }
 }
+
+/// `rigel import` outside a project: the folder becomes a project whose green `local`
+/// environment takes `base_url` from the Postman `baseUrl` variable (ADR 0033); into a
+/// project root, the import lands in `collections/` and existing environments are kept.
+#[test]
+fn import_makes_a_project_with_local_and_lands_in_collections_of_a_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("shop");
+    let res = import(&fixture("postman/v21.json"), &out);
+    assert!(res.status.success(), "{res:?}");
+    assert!(out.join(rigel_model::project::PROJECT_FILE).is_file());
+    let local = rigel_model::fs::load_environment(&out.join("environments/local.toml")).unwrap();
+    assert_eq!(local.color.as_deref(), Some("green"));
+    let base = local
+        .variables
+        .iter()
+        .find(|v| v.key == "base_url")
+        .unwrap();
+    assert_eq!(base.value, "https://api.example.com");
+
+    // A project root with its own environment: into collections/, `staging` kept, no `local`.
+    let proj = dir.path().join("proj");
+    std::fs::create_dir_all(proj.join("environments")).unwrap();
+    std::fs::write(
+        proj.join("environments/staging.toml"),
+        "name = \"staging\"\n",
+    )
+    .unwrap();
+    rigel_model::project::create_project(&proj, "Proj").unwrap();
+    let res = import(&fixture("postman/v21.json"), &proj);
+    assert!(res.status.success(), "{res:?}");
+    let stdout = String::from_utf8_lossy(&res.stdout);
+    assert!(stdout.contains("collections"), "{stdout}");
+    assert!(proj.join("collections/shop-api/rigel.toml").is_file());
+    assert!(!proj.join("environments/local.toml").exists());
+    assert!(proj.join("environments/staging.toml").is_file());
+}

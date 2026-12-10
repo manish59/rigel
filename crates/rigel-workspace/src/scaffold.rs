@@ -637,9 +637,15 @@ mod tests {
         assert_eq!(c.meta.name, "My API");
         assert!(c.meta.description.is_none());
         assert!(c.root.items.is_empty());
-        // The project starts with an empty `local` environment.
+        // The project starts with a green `local` environment holding only `base_url`
+        // (ADR 0033).
         assert_eq!(c.environments.len(), 1);
-        assert!(c.environments[0].variables.is_empty());
+        let keys: Vec<&str> = c.environments[0]
+            .variables
+            .iter()
+            .map(|v| v.key.as_str())
+            .collect();
+        assert_eq!(keys, ["base_url"]);
         // The fast loader agrees.
         let fast = crate::load_collection_parallel(&root).unwrap();
         assert!(fast.root.items.is_empty());

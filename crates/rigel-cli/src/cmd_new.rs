@@ -31,6 +31,10 @@ pub struct NewArgs {
     /// List the templates with one-line descriptions, then exit.
     #[arg(long, conflicts_with_all = ["path", "name", "template"])]
     list_templates: bool,
+    /// `base_url` of a new project's `local` environment (default `http://localhost:3000`).
+    /// Ignored when the project already exists or the template brings its own.
+    #[arg(long, value_name = "URL")]
+    base_url: Option<String>,
 }
 
 /// One entry of `--list-templates`.
@@ -69,6 +73,7 @@ pub fn run(args: NewArgs, json: bool) -> Result<bool> {
         new_project(
             &args.dir.unwrap_or_else(|| PathBuf::from(".")),
             args.name,
+            args.base_url.as_deref(),
             json,
         )?;
         return Ok(true);
@@ -80,6 +85,7 @@ pub fn run(args: NewArgs, json: bool) -> Result<bool> {
         &path,
         args.name,
         args.template.unwrap_or(Template::Example),
+        args.base_url.as_deref(),
         json,
     )?;
     Ok(true)
@@ -108,16 +114,17 @@ fn list(json: bool) {
     println!("\nCreate one: rigel new <dir> --template <id>");
 }
 
-/// `rigel new project [DIR]`: write `rigel-project.toml` (and `environments/local.toml`,
-/// `.gitignore`) in `dir`.
-fn new_project(dir: &Path, name: Option<String>, json: bool) -> Result<()> {
+/// `rigel new project [DIR]`: write `rigel-project.toml` (and the green
+/// `environments/local.toml` with `base_url` unless the folder has environments, `.gitignore`)
+/// in `dir`.
+fn new_project(dir: &Path, name: Option<String>, base_url: Option<&str>, json: bool) -> Result<()> {
     let name = name.unwrap_or_else(|| {
         std::path::absolute(dir)
             .ok()
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
             .unwrap_or_else(|| "My project".into())
     });
-    let meta = rigel_model::project::create_project(dir, &name)?;
+    let meta = rigel_model::project::create_project_with(dir, &name, base_url)?;
     if json {
         json_out::emit(
             "new",
@@ -140,13 +147,28 @@ fn new_project(dir: &Path, name: Option<String>, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn create(path: &Path, name: Option<String>, template: Template, json: bool) -> Result<()> {
+fn create(
+    path: &Path,
+    name: Option<String>,
+    template: Template,
+    base_url: Option<&str>,
+    json: bool,
+) -> Result<()> {
     let name = name.unwrap_or_else(|| {
         path.file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "My API".into())
     });
+    let new_project = rigel_model::project::find_project(path).is_none();
     let root = scaffold::create_collection(path, &name, template)?;
+    // Only the `local` environment the new project started with takes the address; a
+    // template's own environment keeps its value.
+    if new_project
+        && template == Template::Empty
+        && let Some(url) = base_url
+    {
+        rigel_model::project::set_local_base_url(path, url)?;
+    }
     cmd_trust::trust_new(path);
     if root != path {
         cmd_trust::trust_new(&root);

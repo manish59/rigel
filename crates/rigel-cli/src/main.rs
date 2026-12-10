@@ -86,8 +86,9 @@ enum Command {
     Runs(cmd_runs::RunsArgs),
     /// Trust a collection directory so its scripts and network settings are honored.
     Trust(cmd_trust::TrustArgs),
-    /// Import a Postman collection, cURL command, … into a new collection directory,
-    /// or a Postman data export (many collections) with `--into <dir>`.
+    /// Import a Postman collection, cURL command, … into a new collection directory (into
+    /// a project root: its `collections/`), or a Postman data export (many collections)
+    /// with `--into <dir>`.
     Import {
         /// File to import (`-` for stdin), or a Bruno collection directory; with
         /// `--into`, a Postman export folder or dump file.
@@ -1343,23 +1344,31 @@ fn load_import(input: &Path, format: Option<&str>) -> Result<rigel_import::Impor
 }
 
 fn import(input: &Path, out: &Path, format: Option<&str>, json: bool) -> Result<()> {
-    if out.join(rigel_model::fs::COLLECTION_FILE).exists() {
+    let into_project = out.join(rigel_model::project::PROJECT_FILE).is_file();
+    if !into_project && out.join(rigel_model::fs::COLLECTION_FILE).exists() {
         bail!("{} already contains a collection", out.display());
     }
     let imported = load_import(input, format)?;
-    // The folder becomes a project (ADR 0030) unless it is inside one already.
-    rigel_model::project::save_collection_in_project(out, &imported.collection)?;
     let count = imported.collection.flatten().len();
+    // A project root: the import lands in its `collections/` folder (ADR 0033). Otherwise the
+    // folder is the collection, and becomes a project too unless it is inside one already.
+    let root = if into_project {
+        let name = rigel_model::project::load_project(out)?.name;
+        rigel_model::project::import_into_project(out, &name, imported.collection)?
+    } else {
+        rigel_model::project::save_collection_in_project(out, &imported.collection)?;
+        out.to_owned()
+    };
     if json {
         json_out::emit(
             "import",
             true,
-            &serde_json::json!({ "out": out.display().to_string(), "requests": count }),
+            &serde_json::json!({ "out": root.display().to_string(), "requests": count }),
             &imported.warnings,
         );
         return Ok(());
     }
-    println!("Imported {count} request(s) into {}", out.display());
+    println!("Imported {count} request(s) into {}", root.display());
     for w in &imported.warnings {
         eprintln!("warning: {w}");
     }
