@@ -57,6 +57,13 @@ enum SecretsCommand {
         #[arg(long, default_value = ".")]
         project: PathBuf,
     },
+    /// Set an unreadable project vault aside (renamed `<name>.vault.unreadable-<time>`) so
+    /// secrets can be saved again. The old file is kept; the secrets in it are lost to Rigel.
+    Reset {
+        /// Project folder (or any folder inside it).
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+    },
     /// Verify that every secret variable holding a reference resolves.
     Check {
         /// Collection directory.
@@ -164,7 +171,7 @@ pub async fn run(args: SecretsArgs, json: bool) -> Result<bool> {
             environment,
             project,
         } => {
-            let value = read_value(&name)?;
+            let value = read_value(&name).await?;
             let store = rigel_secrets::default_store();
             set_secret(
                 &*store,
@@ -182,6 +189,10 @@ pub async fn run(args: SecretsArgs, json: bool) -> Result<bool> {
         } => {
             let store = rigel_secrets::default_store();
             delete_secret(&*store, &project, environment.as_deref(), &name, json)
+        }
+        SecretsCommand::Reset { project } => {
+            let store = rigel_secrets::default_store();
+            reset_secrets(&*store, &project, json)
         }
         SecretsCommand::Check {
             collection,
@@ -234,6 +245,30 @@ pub fn delete_secret(
     Ok(true)
 }
 
+/// Set the project's vault aside (kept as `*.vault.unreadable-<time>`).
+pub fn reset_secrets(
+    store: &dyn rigel_secrets::SecretStore,
+    project: &Path,
+    json: bool,
+) -> Result<bool> {
+    let scope = scope_of(project)?;
+    let aside = store.reset(&scope).map_err(|e| anyhow::anyhow!("{e}"))?;
+    if json {
+        crate::json_out::emit(
+            "secrets",
+            true,
+            &serde_json::json!({"reset": aside.is_some(), "kept_as": aside}),
+            &[],
+        );
+    } else {
+        match aside {
+            Some(n) => println!("Saved secrets set aside as {n}; enter them again."),
+            None => println!("This project has no saved secrets file; nothing to reset."),
+        }
+    }
+    Ok(true)
+}
+
 fn report(what: &str, name: &str, env: Option<&str>, json: bool) {
     if json {
         crate::json_out::emit(
@@ -260,20 +295,38 @@ fn trim_pipe_newline(mut s: String) -> String {
     s
 }
 
-/// The value for `rigel secrets set`: a pipe on stdin, or a hidden prompt on a terminal.
-fn read_value(name: &str) -> Result<String> {
+/// The value for `rigel secrets set`: a pipe on stdin, or a hidden prompt on a terminal
+/// (Ctrl-C restores the terminal's echo).
+async fn read_value(name: &str) -> Result<String> {
     let stdin = std::io::stdin();
-    if stdin.is_terminal() {
-        let v = prompt_hidden(name)?;
-        if v.is_empty() {
-            bail!("no value given");
-        }
-        return Ok(v);
+    if !stdin.is_terminal() {
+        return read_piped(stdin);
     }
-    read_piped(stdin)
+    let echo = EchoOff::new()?;
+    eprint!("Value for {name} (hidden): ");
+    let line = tokio::task::spawn_blocking(|| {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).map(|_| line)
+    });
+    let line = tokio::select! {
+        r = line => r??,
+        _ = tokio::signal::ctrl_c() => {
+            drop(echo);
+            eprintln!();
+            bail!("cancelled");
+        }
+    };
+    drop(echo);
+    eprintln!();
+    let v = line.trim_end_matches(['\r', '\n']).to_owned();
+    if v.is_empty() {
+        bail!("no value given");
+    }
+    Ok(v)
 }
 
-/// Read a secret value from a pipe.
+/// Read a secret value from a pipe. On Windows `cmd.exe`, `echo pw | rigel ...` adds a
+/// trailing space to the value: use PowerShell (`"pw" | rigel ...`) or `set /p`.
 fn read_piped(mut r: impl std::io::Read) -> Result<String> {
     let mut s = String::new();
     r.read_to_string(&mut s)?;
@@ -284,32 +337,46 @@ fn read_piped(mut r: impl std::io::Read) -> Result<String> {
     Ok(value)
 }
 
+/// Terminal echo switched off while the guard lives (`stty`), restored on drop.
+struct EchoOff(#[cfg(unix)] String);
+
 #[cfg(unix)]
-fn prompt_hidden(name: &str) -> Result<String> {
-    use std::io::{BufRead, Write};
-    let stty = |arg: &str| {
-        std::process::Command::new("stty")
-            .arg(arg)
-            .stdin(std::process::Stdio::inherit())
-            .status()
-            .is_ok_and(|s| s.success())
-    };
-    eprint!("Value for {name} (hidden): ");
-    let _ = std::io::stderr().flush();
-    let hidden = stty("-echo");
-    let mut line = String::new();
-    let r = std::io::stdin().lock().read_line(&mut line);
-    if hidden {
-        stty("echo");
+impl EchoOff {
+    fn new() -> Result<Self> {
+        let stty = |args: &[&str]| {
+            std::process::Command::new("stty")
+                .args(args)
+                .stdin(std::process::Stdio::inherit())
+                .output()
+        };
+        let saved = stty(&["-g"])
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .context("cannot read the terminal settings (pipe the value on stdin instead)")?;
+        stty(&["-echo"]).context("cannot hide the input")?;
+        Ok(Self(saved))
     }
-    eprintln!();
-    r?;
-    Ok(line.trim_end_matches(['\r', '\n']).to_owned())
+}
+
+#[cfg(unix)]
+impl Drop for EchoOff {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("stty")
+            .arg(&self.0)
+            .stdin(std::process::Stdio::inherit())
+            .status();
+    }
 }
 
 #[cfg(not(unix))]
-fn prompt_hidden(_name: &str) -> Result<String> {
-    bail!("no hidden prompt on this platform: pipe the value on stdin")
+impl EchoOff {
+    fn new() -> Result<Self> {
+        bail!(
+            "no hidden prompt on this platform: pipe the value on stdin (PowerShell: \
+             `\"value\" | rigel secrets set NAME`; in cmd.exe `echo` adds a trailing space)"
+        )
+    }
 }
 
 async fn get(reference: &str, reveal: bool, json: bool) -> Result<bool> {

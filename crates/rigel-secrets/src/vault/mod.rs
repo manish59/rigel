@@ -20,7 +20,7 @@ mod keyring_backend;
 mod tests;
 
 pub use key::{KeyBackend, MasterKey};
-pub use keyring_backend::OsKeyBackend;
+pub use keyring_backend::{KEY_ACCOUNT, KEY_SERVICE, OsKeyBackend, key_file_fallback_in_use};
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
@@ -92,11 +92,27 @@ struct Cache {
 
 type Slot = Arc<Mutex<Cache>>;
 
+/// The master key as this process knows it: loaded once, or the reason it could not be (kept
+/// so a locked keychain is not asked again on every read; [`SecretStore::retry_key`] clears it).
+#[derive(Default)]
+struct KeyState {
+    key: Option<MasterKey>,
+    failed: Option<SecretError>,
+}
+
+/// Why a vault file did not open.
+enum OpenFail {
+    /// Wrong key, a changed file, or not a vault.
+    Undecryptable,
+    /// A format version this build does not know.
+    Newer,
+}
+
 /// Store of secrets in encrypted per-project vault files.
 pub struct VaultStore {
     dir: PathBuf,
     backend: Arc<dyn KeyBackend>,
-    key: Mutex<Option<MasterKey>>,
+    key: Mutex<KeyState>,
     projects: Mutex<HashMap<String, Slot>>,
     #[cfg(test)]
     fail_write: std::sync::atomic::AtomicBool,
@@ -124,7 +140,7 @@ impl VaultStore {
         Self {
             dir: dir.into(),
             backend,
-            key: Mutex::new(None),
+            key: Mutex::new(KeyState::default()),
             projects: Mutex::new(HashMap::new()),
             #[cfg(test)]
             fail_write: std::sync::atomic::AtomicBool::new(false),
@@ -148,15 +164,38 @@ impl VaultStore {
         Ok(map.entry(scope.to_owned()).or_default().clone())
     }
 
-    /// The master key, loaded from the backend once per store.
+    /// The master key, loaded from the backend once per store. A failure is remembered (no
+    /// new prompt on every call) until [`SecretStore::retry_key`].
     fn master_key(&self) -> Result<MasterKey> {
         let mut g = lock(&self.key)?;
-        if let Some(k) = *g {
+        if let Some(k) = g.key {
             return Ok(k);
         }
-        let k = self.backend.load_or_create()?;
-        *g = Some(k);
-        Ok(k)
+        if let Some(e) = &g.failed {
+            return Err(clone_key_error(e));
+        }
+        match self.backend.load_or_create() {
+            Ok(k) => {
+                g.key = Some(k);
+                Ok(k)
+            }
+            Err(e) => {
+                let again = clone_key_error(&e);
+                g.failed = Some(e);
+                Err(again)
+            }
+        }
+    }
+
+    /// Ask the backend again (another process may have replaced the key). `Some(key)` only
+    /// when it differs from the one in use.
+    fn rotated_key(&self, current: &MasterKey) -> Result<Option<MasterKey>> {
+        let fresh = self.backend.load_or_create()?;
+        if &fresh == current {
+            return Ok(None);
+        }
+        lock(&self.key)?.key = Some(fresh);
+        Ok(Some(fresh))
     }
 
     fn read_disk(&self, scope: &str) -> Result<BTreeMap<String, String>> {
@@ -166,7 +205,19 @@ impl VaultStore {
             Err(e) => return Err(io_err("could not read the secrets vault", &e)),
         };
         let key = self.master_key()?;
-        open(&key, scope, &bytes).ok_or(SecretError::Undecryptable)
+        match open(&key, scope, &bytes) {
+            Ok(m) => Ok(m),
+            Err(OpenFail::Newer) => Err(SecretError::NewerFormat),
+            Err(OpenFail::Undecryptable) => {
+                // Before giving up, check the key was not replaced by another process.
+                if let Ok(Some(fresh)) = self.rotated_key(&key)
+                    && let Ok(m) = open(&fresh, scope, &bytes)
+                {
+                    return Ok(m);
+                }
+                Err(SecretError::Undecryptable)
+            }
+        }
     }
 
     /// Run `f` on the current contents of a project's vault (cached while unchanged).
@@ -205,12 +256,9 @@ impl VaultStore {
         let lock_path = self.dir.join(format!("{}.lock", file_stem(scope)));
         let _file_lock = FileLock::acquire(&lock_path)?;
         // Always the disk, never the cache: another process may have written since.
-        let mut map = match self.read_disk(scope) {
-            Ok(m) => m,
-            // A vault nobody can open must not block saving: start a fresh one.
-            Err(SecretError::Undecryptable) => BTreeMap::new(),
-            Err(e) => return Err(e),
-        };
+        // A vault that cannot be opened is never overwritten (that would destroy secrets
+        // that a fixed key could still read): the error says how to reset it on purpose.
+        let mut map = self.read_disk(scope)?;
         let path = self.path_for(scope);
         if !change(&mut map) {
             c.stamp = stamp_of(&path);
@@ -261,6 +309,35 @@ impl SecretStore for VaultStore {
         {
             *c = Cache::default();
         }
+    }
+
+    fn retry_key(&self) {
+        if let Ok(mut g) = self.key.lock() {
+            g.failed = None;
+        }
+    }
+
+    fn reset(&self, scope: &str) -> Result<Option<String>> {
+        let slot = self.slot(scope)?;
+        let mut c = lock(&slot)?;
+        std::fs::create_dir_all(&self.dir)
+            .map_err(|e| io_err("could not create the vault folder", &e))?;
+        let lock_path = self.dir.join(format!("{}.lock", file_stem(scope)));
+        let _file_lock = FileLock::acquire(&lock_path)?;
+        let path = self.path_for(scope);
+        *c = Cache::default();
+        if !path.exists() {
+            return Ok(None);
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let name = format!("{}.vault.unreadable-{stamp}", file_stem(scope));
+        std::fs::rename(&path, self.dir.join(&name))
+            .map_err(|e| io_err("could not set the secrets vault aside", &e))?;
+        // A key that cannot be used any more (Windows profile rebuilt) goes aside too.
+        self.backend.forget_if_unusable();
+        Ok(Some(name))
     }
 }
 
@@ -323,24 +400,52 @@ fn seal(key: &MasterKey, scope: &str, map: &BTreeMap<String, String>) -> Result<
     Ok(out)
 }
 
-/// Decrypt a vault; `None` for a wrong key, a tampered or foreign file.
-fn open(key: &MasterKey, scope: &str, file: &[u8]) -> Option<BTreeMap<String, String>> {
-    if file.len() < HEADER_LEN + AES_256_GCM.tag_len()
-        || &file[..MAGIC.len()] != MAGIC
-        || file[MAGIC.len()] != VERSION
-    {
-        return None;
+/// Decrypt a vault: wrong key, tampered or foreign file, or a newer format.
+fn open(
+    key: &MasterKey,
+    scope: &str,
+    file: &[u8],
+) -> std::result::Result<BTreeMap<String, String>, OpenFail> {
+    use OpenFail::{Newer, Undecryptable};
+    if file.len() < MAGIC.len() + 1 || &file[..MAGIC.len()] != MAGIC {
+        return Err(Undecryptable);
     }
-    let nonce: [u8; NONCE_LEN] = file[MAGIC.len() + 1..HEADER_LEN].try_into().ok()?;
+    if file[MAGIC.len()] > VERSION {
+        return Err(Newer);
+    }
+    if file[MAGIC.len()] != VERSION || file.len() < HEADER_LEN + AES_256_GCM.tag_len() {
+        return Err(Undecryptable);
+    }
+    let nonce: [u8; NONCE_LEN] = file[MAGIC.len() + 1..HEADER_LEN]
+        .try_into()
+        .map_err(|_| Undecryptable)?;
     let mut buf = file[HEADER_LEN..].to_vec();
-    let plain = cipher(key)?
+    let plain = cipher(key)
+        .ok_or(Undecryptable)?
         .open_in_place(
             Nonce::assume_unique_for_key(nonce),
             Aad::from(aad(scope)),
             &mut buf,
         )
-        .ok()?;
-    serde_json::from_slice(plain).ok()
+        .map_err(|_| Undecryptable)?;
+    serde_json::from_slice(plain).map_err(|_| Undecryptable)
+}
+
+/// A copy of a key-loading error (errors are not `Clone`).
+fn clone_key_error(e: &SecretError) -> SecretError {
+    match e {
+        SecretError::KeyUnavailable(m) => SecretError::KeyUnavailable(m.clone()),
+        SecretError::Keychain(m) => SecretError::KeyUnavailable(m.clone()),
+        other => SecretError::KeyUnavailable(other.to_string()),
+    }
+}
+
+/// Whether any vault file exists in `dir` (a key must not be created beside saved secrets).
+pub(crate) fn vault_exists(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|rd| {
+        rd.filter_map(|e| e.ok())
+            .any(|e| e.file_name().to_string_lossy().ends_with(".vault"))
+    })
 }
 
 /// Cross-process exclusive lock on a sidecar file, released on drop.

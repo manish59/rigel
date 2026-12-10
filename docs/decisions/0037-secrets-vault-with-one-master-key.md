@@ -21,16 +21,26 @@ Credential Manager also limits a secret to 2560 bytes.
   `~/Library/Application Support/Rigel/secrets`, Windows `%LOCALAPPDATA%\Rigel\secrets`, Linux
   `$XDG_DATA_HOME/rigel/secrets` (`RIGEL_SECRETS_DIR`, or `RIGEL_DATA_DIR/secrets`, move it).
 - **One master key** (32 random bytes from the OS RNG), kept by the OS and read once per process:
-  macOS and Linux use one keychain item (service `dev.rigel.Rigel`, account `Rigel Safe Storage`,
-  created on first use); Windows seals it with DPAPI for the current user in a file next to the
-  vaults (no Credential Manager, no prompt); Linux without a Secret Service falls back to a 0600
-  key file and prints a one-time warning. So one prompt per process, not per secret.
+  macOS and Linux use one keychain item (service `Rigel Safe Storage`, account `Rigel`, created
+  on first use; not the old `dev.rigel.Rigel` service, so deleting the old items cannot delete
+  the key); Windows seals it with DPAPI for the current user in a file next to the vaults (no
+  Credential Manager, no prompt). Linux with no keychain at all (no D-Bus session) falls back to
+  a 0600 key file, with a warning. So one prompt per process, not per secret.
+- **A key is created only when it provably does not exist, and never beside saved secrets.** A
+  locked keychain, a dismissed prompt or an unreadable key file is "key unavailable": nothing is
+  changed, the failure is remembered for the process (no prompt storm) and can be retried. A
+  missing key next to existing vaults is also "key unavailable". Creation takes one per-user
+  lock and uses what the keychain stores afterwards.
 - **Writes** are read-modify-write under a cross-process file lock (the app and the CLI share
   the files): lock, re-read from disk, change, write a temp file in the same folder, fsync,
   rename, unlock. A failed write leaves the old vault untouched. Reads come from an in-memory
   copy per project, re-read when the file changes.
 - **Failure.** A wrong key or a changed file gives "Rigel can't decrypt the saved secrets for
-  this project; re-enter them". The next save starts a fresh vault, so a user is never stuck.
+  this project ... Nothing was overwritten" and every write is refused (the key may only be
+  temporarily wrong). Before giving up, Rigel asks the OS for the key once more (another process
+  may have replaced it). A vault from a newer Rigel is its own error. Starting over is an
+  explicit action, `rigel secrets reset`, which renames the old file to
+  `<project>.vault.unreadable-<time>` first.
 - **One constructor**, `rigel_secrets::default_store()`, serves the app, the CLI, the MCP server
   and the hubs. Nothing reads per-item keychain entries for project secrets. The GitHub token
   stays in the same store under the app-level scope `github` (its own small vault). `keychain://`
@@ -39,8 +49,9 @@ Credential Manager also limits a secret to 2560 bytes.
   `RIGEL_SECRET_<NAME>`. CI never touches the vault.
 - **`rigel secrets set|delete`** write the same vault from scripts (value from stdin or a hidden
   prompt, never argv).
-- **No migration** (pre-1.0 rule): re-enter secrets once. Old per-item `dev.rigel.Rigel`
-  keychain entries can be deleted by hand.
+- **No migration** (pre-1.0 rule): re-enter secrets once. The old per-secret items (service
+  `dev.rigel.Rigel`, accounts like `<project id>|e:<env>|<NAME>`) can be deleted in Keychain
+  Access. Keep the item named `Rigel Safe Storage` (account `Rigel`): that is the master key.
 
 ## Consequences
 

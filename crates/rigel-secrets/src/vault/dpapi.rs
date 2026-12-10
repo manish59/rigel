@@ -1,6 +1,7 @@
 //! Windows: the master key sealed with DPAPI for the current user, in a file next to the
 //! vaults. No Credential Manager and no prompts.
 
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 
 use windows_sys::Win32::Foundation::LocalFree;
@@ -11,8 +12,13 @@ use windows_sys::Win32::Security::Cryptography::{
 use super::key::{MasterKey, random_key};
 use crate::{Result, SecretError};
 
-fn fail(what: &str) -> SecretError {
-    SecretError::Vault(format!("Windows could not {what} the secrets master key"))
+fn unseal_failed() -> SecretError {
+    SecretError::KeyUnavailable(
+        "Windows could not unlock the key that protects saved secrets (the Windows profile may \
+         have been rebuilt or restored). Reset the project's secrets (`rigel secrets reset`) \
+         and enter them again"
+            .into(),
+    )
 }
 
 /// Run a DPAPI call and copy out its result.
@@ -61,15 +67,66 @@ fn transform(data: &[u8], protect: bool) -> Option<Vec<u8>> {
     Some(v)
 }
 
-/// Read the DPAPI-sealed key at `path`, or create and seal a fresh one.
-pub(super) fn load_or_create(path: &Path) -> Result<MasterKey> {
-    if let Ok(sealed) = std::fs::read(path) {
-        let plain = transform(&sealed, false).ok_or_else(|| fail("unseal"))?;
-        return MasterKey::try_from(plain).map_err(|_| fail("unseal"));
+fn unseal(path: &Path) -> Result<Option<MasterKey>> {
+    match std::fs::read(path) {
+        Ok(sealed) => {
+            let plain = transform(&sealed, false).ok_or_else(unseal_failed)?;
+            MasterKey::try_from(plain)
+                .map(Some)
+                .map_err(|_| unseal_failed())
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        // Any other read error is NOT "no key": never replace a key we merely failed to read.
+        Err(e) => Err(SecretError::KeyUnavailable(format!(
+            "could not read the key file: {e}"
+        ))),
+    }
+}
+
+/// Read the DPAPI-sealed key at `path`. Created only when the file does not exist and no
+/// vault does, with create-new semantics (never renamed over an existing key).
+pub(super) fn load_or_create(path: &Path, vaults_exist: bool) -> Result<MasterKey> {
+    if let Some(k) = unseal(path)? {
+        return Ok(k);
+    }
+    if vaults_exist {
+        return Err(SecretError::KeyUnavailable(
+            "the key is missing but saved secrets exist; reset the project's secrets \
+             (`rigel secrets reset`) and enter them again"
+                .into(),
+        ));
     }
     let k = random_key()?;
-    let sealed = transform(&k, true).ok_or_else(|| fail("seal"))?;
-    super::write_atomic(path, &sealed, false)
-        .map_err(|e| SecretError::Vault(format!("could not save the master key: {e}")))?;
+    let sealed = transform(&k, true).ok_or_else(|| {
+        SecretError::KeyUnavailable("Windows could not protect the new key".into())
+    })?;
+    match super::create_private(path) {
+        Ok(mut f) => f
+            .write_all(&sealed)
+            .and_then(|()| f.sync_all())
+            .map_err(|e| SecretError::KeyUnavailable(format!("could not save the key: {e}")))?,
+        // Another process created it first: use theirs.
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            return unseal(path)?.ok_or_else(unseal_failed);
+        }
+        Err(e) => {
+            return Err(SecretError::KeyUnavailable(format!(
+                "could not save the key: {e}"
+            )));
+        }
+    }
     Ok(k)
+}
+
+/// After a reset: set the key file aside when it cannot be unsealed any more, so a new key
+/// can be made. A key that still unseals is left alone.
+pub(super) fn forget_if_unusable(path: &Path) {
+    if matches!(unseal(path), Err(SecretError::KeyUnavailable(m)) if m.starts_with("Windows could not unlock"))
+    {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let aside = path.with_extension(format!("dpapi.unreadable-{stamp}"));
+        let _ = std::fs::rename(path, aside);
+    }
 }

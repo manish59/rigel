@@ -101,7 +101,7 @@ pub(super) fn saved_secrets(fi: &FormInputs) -> Vec<Field> {
 }
 
 /// `c` (what the form built) on top of `base`: settings the form does not show stay.
-fn merge_into(base: &ConnectionConfig, c: &mut ConnectionConfig) {
+pub(super) fn merge_into(base: &ConnectionConfig, c: &mut ConnectionConfig) {
     let mut merged = base.clone();
     merged.kind = c.kind.clone();
     merged.host = c.host.take();
@@ -125,7 +125,10 @@ fn merge_into(base: &ConnectionConfig, c: &mut ConnectionConfig) {
         };
         for (k, v) in old {
             match k.as_str() {
-                "host" | "port" | "database" => {}
+                // The form owns these: clearing one on the tab removes it from the file.
+                "host" | "port" | "database" | "user" => {}
+                // The empty marker the form writes beside an environment's own `user`.
+                "user_var" if v.as_str() == Some("") => {}
                 "options" => {
                     let (Some(ov), Some(nv)) = (
                         v.as_table(),

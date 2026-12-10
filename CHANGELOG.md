@@ -10,8 +10,10 @@ All notable changes to this project are documented here. The format follows
 - Secrets are stored in one encrypted vault file per project under one master key (one keychain
   item; DPAPI on Windows), so macOS asks for the keychain password at most once per session
   instead of once per secret (ADR 0037). Secrets saved by earlier builds are not migrated: enter
-  them once again, and delete the old per-secret `dev.rigel.Rigel` entries in Keychain Access if
-  you like. New: `rigel secrets set` and `rigel secrets delete`.
+  them once again. You may delete the old per-secret items (Keychain Access, kind "application
+  password", service `dev.rigel.Rigel`); keep the one named `Rigel Safe Storage` (account
+  `Rigel`), which is the master key. A vault Rigel cannot open is never overwritten:
+  `rigel secrets reset` sets it aside so you can start over. New: `rigel secrets set` and `rigel secrets delete`.
 - `rigel run` exits 1 when the workspace is untrusted and its scripts were skipped (no tests
   ran). Pass `--trust` or set `RIGEL_TRUST=1` in CI; the GitHub Action has a `trust` input.
 - Database, storage, log and trace secrets named by `password_var` / `*_var` are read from the

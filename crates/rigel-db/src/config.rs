@@ -120,7 +120,8 @@ pub struct ConnectionConfig {
     /// `user_var` so the file holds no credentials).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
-    /// Name of the secret variable (or keychain entry) holding the user name; wins over `user`.
+    /// Name of the secret variable (or keychain entry) holding the user name; wins over `user`
+    /// unless empty (an environment section sets `user_var = ""` to use its own `user`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_var: Option<String>,
     /// Name of the secret variable (or keychain entry) holding the password.
@@ -331,7 +332,8 @@ impl ConnectionConfig {
         [&c.user_var, &c.password_var, &c.url_var]
             .into_iter()
             .flatten()
-            .filter(|n| ctx.secret(n).is_none())
+            // An empty `user_var` in an environment section means "use `user` here".
+            .filter(|n| !n.trim().is_empty() && ctx.secret(n).is_none())
             .cloned()
             .collect()
     }
@@ -402,8 +404,8 @@ impl ConnectionConfig {
             port: port(&self.port)?,
             database: opt(&self.database),
             user: match &self.user_var {
-                Some(_) => secret(&self.user_var)?,
-                None => opt(&self.user),
+                Some(n) if !n.trim().is_empty() => secret(&self.user_var)?,
+                _ => opt(&self.user),
             },
             password: secret(&self.password_var)?,
             url: secret(&self.url_var)?,
@@ -764,6 +766,29 @@ mod tests {
         assert!(c.resolve(&ctx(Some("staging"))).is_ok());
         c.environments.clear();
         assert!(c.resolve(&ctx(Some("prod"))).is_ok());
+    }
+
+    #[test]
+    fn an_environment_user_beats_a_default_user_var_when_user_var_is_blanked() {
+        let store = MemoryStore::new();
+        store
+            .set(&SecretKey::new("s", Some("dev"), "DB_X_USER"), "ada")
+            .unwrap();
+        let c = ConnectionConfig::from_toml(
+            "kind = \"postgres\"\nhost = \"h\"\nuser_var = \"DB_X_USER\"\n\n\
+             [env.prod]\nuser = \"p\"\nuser_var = \"\"\n",
+        )
+        .unwrap();
+        let vars = VariableScopes::default();
+        let ctx = |e| ResolveContext {
+            vars: &vars,
+            store: Some(&store),
+            scope: "s",
+            environment: Some(e),
+        };
+        assert_eq!(c.resolve(&ctx("dev")).unwrap().user.as_deref(), Some("ada"));
+        assert_eq!(c.resolve(&ctx("prod")).unwrap().user.as_deref(), Some("p"));
+        assert!(c.missing_secrets(&ctx("prod")).is_empty());
     }
 
     #[test]

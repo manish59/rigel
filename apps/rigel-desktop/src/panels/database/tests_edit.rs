@@ -12,6 +12,29 @@ use super::tests_form::{context, open_form, set_field, set_kind, status};
 use crate::e2e_tests::{Collection, open_app, open_view, wait_until};
 use crate::panels::protocols::tab::ProtoView;
 
+/// Clearing an environment tab's user removes it from the file; a hand-written `*_var` in
+/// the same section stays (BUG-021).
+#[test]
+fn clearing_an_environment_user_removes_it_but_keeps_other_hand_written_keys() {
+    let base = rigel_db::ConnectionConfig::from_toml(
+        "kind = \"postgres\"\nhost = \"h\"\nuser = \"app\"\n\n[env.prod]\nuser = \"p\"\nuser_var = \"\"\npassword_var = \"PW\"\n",
+    )
+    .unwrap();
+    let mut form_built = rigel_db::ConnectionConfig::from_toml(
+        "kind = \"postgres\"\nhost = \"h\"\nuser = \"app\"\n\n[env.prod]\nhost = \"x\"\n",
+    )
+    .unwrap();
+    super::edit::merge_into(&base, &mut form_built);
+    let prod = &form_built.env["prod"];
+    assert!(!prod.contains_key("user"), "cleared user is gone: {prod:?}");
+    assert!(
+        !prod.contains_key("user_var"),
+        "form marker dropped with it"
+    );
+    assert_eq!(prod["password_var"].as_str(), Some("PW"));
+    assert_eq!(prod["host"].as_str(), Some("x"));
+}
+
 fn db_item(conn: &str) -> Request {
     let mut r = Request::new("q", "GET", "");
     r.kind = RequestKind::Db;

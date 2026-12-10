@@ -236,7 +236,7 @@ fn save_plan(root: &std::path::Path, plan: SavePlan, create: bool) -> Result<(),
     Ok(())
 }
 
-/// Beside a credential field whose value is in the OS keychain.
+/// Beside a credential field whose value is in the secrets store.
 pub(crate) const KEYCHAIN_MARK: &str = "stored securely ✓";
 
 /// Where database connection files are, as messages show it (project-relative).

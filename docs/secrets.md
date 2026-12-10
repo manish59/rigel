@@ -59,8 +59,10 @@ save with `rigel secrets set NAME [--env ENV] [--project DIR]` (value on stdin o
 never on the command line), live in one AES-256-GCM encrypted file per project (ADR 0037) under
 one master key kept by the OS (one keychain item, DPAPI on Windows). `rigel secrets delete`
 removes one. Lookup order: variables, vault (environment), vault (project), `RIGEL_SECRET_<NAME>`.
-If the vault cannot be opened (copied from another machine, changed), Rigel says so and you
-re-enter the secrets.
+If the vault cannot be opened (copied from another machine, changed), Rigel says so and writes
+nothing; `rigel secrets reset [--project DIR]` keeps the old file aside
+(`<id>.vault.unreadable-<time>`) and you re-enter the secrets. In Windows `cmd.exe`,
+`echo value | rigel secrets set` adds a trailing space; use PowerShell (`"value" | rigel secrets set NAME`).
 
 **Keychain / env.** `keychain://` reads an entry you created with your OS keychain;
 `env://` reads the variable from the process environment.

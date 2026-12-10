@@ -16,6 +16,34 @@ impl KeyBackend for Fake {
     }
 }
 
+/// A backend whose key can be swapped (another process rotated it) or made to fail.
+struct Switch {
+    key: std::sync::Mutex<Result<MasterKey>>,
+    reads: AtomicUsize,
+}
+
+impl Switch {
+    fn new(key: u8) -> Arc<Self> {
+        Arc::new(Self {
+            key: std::sync::Mutex::new(Ok([key; 32])),
+            reads: AtomicUsize::new(0),
+        })
+    }
+    fn set(&self, r: Result<MasterKey>) {
+        *self.key.lock().unwrap() = r;
+    }
+}
+
+impl KeyBackend for Arc<Switch> {
+    fn load_or_create(&self) -> Result<MasterKey> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        match &*self.key.lock().unwrap() {
+            Ok(k) => Ok(*k),
+            Err(e) => Err(SecretError::KeyUnavailable(e.to_string())),
+        }
+    }
+}
+
 fn store_with(dir: &Path, key: u8) -> (VaultStore, Arc<AtomicUsize>) {
     let reads = Arc::new(AtomicUsize::new(0));
     let b = Fake {
@@ -68,18 +96,98 @@ fn vault_file_is_private() {
 }
 
 #[test]
-fn wrong_key_fails_cleanly_and_can_be_overwritten() {
+fn wrong_key_fails_cleanly_never_overwrites_and_reset_sets_the_file_aside() {
     let t = tempfile::tempdir().unwrap();
     let (a, _) = store_with(t.path(), 1);
-    a.set(&k("p", None, "x"), "old").unwrap();
+    a.set(&k("p", None, "x"), "s3cr3t").unwrap();
+    let before = std::fs::read(a.path_for("p")).unwrap();
     let (b, _) = store_with(t.path(), 2);
     let err = b.get(&k("p", None, "x")).unwrap_err();
     assert!(matches!(err, SecretError::Undecryptable));
     assert!(err.to_string().contains("can't decrypt the saved secrets"));
-    assert!(!err.to_string().contains("old"));
-    // Never stuck: the next set starts a fresh vault.
+    assert!(err.to_string().contains("rigel secrets reset"));
+    assert!(!err.to_string().contains("s3cr3t"));
+    // A set is refused and the vault is byte-for-byte unchanged (and get keeps the real error).
+    assert!(matches!(
+        b.set(&k("p", None, "x"), "new"),
+        Err(SecretError::Undecryptable)
+    ));
+    assert!(matches!(
+        b.get(&k("p", None, "x")),
+        Err(SecretError::Undecryptable)
+    ));
+    assert_eq!(std::fs::read(a.path_for("p")).unwrap(), before);
+    // The explicit reset keeps the old file and unblocks saving.
+    let aside = b.reset("p").unwrap().unwrap();
+    assert!(aside.starts_with("p.vault.unreadable-"));
+    assert_eq!(std::fs::read(t.path().join(&aside)).unwrap(), before);
     b.set(&k("p", None, "x"), "new").unwrap();
     assert_eq!(b.get(&k("p", None, "x")).unwrap().as_deref(), Some("new"));
+    assert_eq!(b.reset("nothing-here").unwrap(), None);
+}
+
+#[test]
+fn a_key_that_failed_to_load_never_touches_a_vault_and_is_not_asked_again() {
+    let t = tempfile::tempdir().unwrap();
+    let sw = Switch::new(1);
+    let s = VaultStore::new(t.path(), Arc::new(sw.clone()));
+    s.set(&k("p", None, "x"), "v").unwrap();
+    let before = std::fs::read(s.path_for("p")).unwrap();
+    // A fresh process whose keychain is locked.
+    let sw2 = Switch::new(1);
+    sw2.set(Err(SecretError::KeyUnavailable("locked".into())));
+    let s2 = VaultStore::new(t.path(), Arc::new(sw2.clone()));
+    for _ in 0..5 {
+        assert!(matches!(
+            s2.get(&k("p", None, "x")),
+            Err(SecretError::KeyUnavailable(_))
+        ));
+        assert!(s2.set(&k("p", None, "x"), "other").is_err());
+    }
+    assert_eq!(sw2.reads.load(Ordering::SeqCst), 1, "no prompt storm");
+    assert_eq!(std::fs::read(s.path_for("p")).unwrap(), before);
+    // After the user unlocks and retries, it works again.
+    sw2.set(Ok([1; 32]));
+    s2.retry_key();
+    assert_eq!(s2.get(&k("p", None, "x")).unwrap().as_deref(), Some("v"));
+}
+
+#[test]
+fn a_key_rotated_by_another_process_is_picked_up_before_giving_up() {
+    let t = tempfile::tempdir().unwrap();
+    let sw = Switch::new(1);
+    let s = VaultStore::new(t.path(), Arc::new(sw.clone()));
+    s.set(&k("p", None, "x"), "v").unwrap();
+    // Another process re-keyed the vault.
+    let other = Switch::new(9);
+    let o = VaultStore::new(t.path(), Arc::new(other.clone()));
+    std::fs::remove_file(s.path_for("p")).unwrap();
+    o.set(&k("p", None, "x"), "rotated").unwrap();
+    sw.set(Ok([9; 32]));
+    assert_eq!(
+        s.get(&k("p", None, "x")).unwrap().as_deref(),
+        Some("rotated")
+    );
+}
+
+#[test]
+fn a_newer_format_is_its_own_error_and_is_never_overwritten() {
+    let t = tempfile::tempdir().unwrap();
+    let (s, _) = store_with(t.path(), 3);
+    s.set(&k("p", None, "x"), "v").unwrap();
+    let mut b = std::fs::read(s.path_for("p")).unwrap();
+    b[MAGIC.len()] = VERSION + 1;
+    std::fs::write(s.path_for("p"), &b).unwrap();
+    let (fresh, _) = store_with(t.path(), 3);
+    assert!(matches!(
+        fresh.get(&k("p", None, "x")),
+        Err(SecretError::NewerFormat)
+    ));
+    assert!(matches!(
+        fresh.set(&k("p", None, "y"), "z"),
+        Err(SecretError::NewerFormat)
+    ));
+    assert_eq!(std::fs::read(s.path_for("p")).unwrap(), b);
 }
 
 #[test]

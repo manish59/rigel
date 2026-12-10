@@ -1155,7 +1155,7 @@ pub fn build_config(f: &Form) -> Result<Built, FormError> {
         && let Some(u) = opt(&f.user)
     {
         // A plain user name stays a plain field (BUG-021): the CLI and Docker read the file,
-        // and only passwords, tokens and URLs belong in the keychain. A secret user is
+        // and only passwords, tokens and URLs belong in the secrets store. A secret user is
         // written by hand as `user_var = "NAME"`, which the form keeps.
         c.user = Some(u);
     }
@@ -1245,7 +1245,7 @@ impl std::fmt::Debug for SectionsBuilt {
 /// Without sections this is [`build_config`]. With sections, Default values may leave
 /// required fields empty; each environment's values are validated on their own (messages
 /// start with the environment's name), and only what differs from Default is written to
-/// its `[env.<name>]` table. Typed credentials go to the keychain for that environment
+/// its `[env.<name>]` table. Typed passwords and URLs go to the secrets store for that environment
 /// under the same variable name the Default values use.
 pub fn build_with_sections(
     f: &Form,
@@ -1325,6 +1325,11 @@ pub fn build_with_sections(
             && base.get("user").and_then(|v| v.as_str()) != Some(u)
         {
             sec.insert("user".into(), u.into());
+            // A Default `user_var` would win over this plain user: blank it for this
+            // environment so the user typed here is the one used.
+            if config.user_var.is_some() {
+                sec.insert("user_var".into(), "".into());
+            }
         }
         for (x, what) in [(Field::Password, "PASSWORD"), (Field::Url, "URL")] {
             if !fields.contains(&x) {

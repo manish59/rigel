@@ -9,7 +9,9 @@ pub mod vault;
 
 pub use reference::{RefError, Reference, Scheme};
 pub use resolver::{Config, SecretsResolver};
-pub use vault::{KeyBackend, MasterKey, OsKeyBackend, VaultStore, default_store};
+pub use vault::{
+    KeyBackend, MasterKey, OsKeyBackend, VaultStore, default_store, key_file_fallback_in_use,
+};
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -33,8 +35,23 @@ pub enum SecretError {
     #[error("secrets vault: {0}")]
     Vault(String),
     /// The vault exists but the master key does not open it (wrong key or a changed file).
-    #[error("Rigel can't decrypt the saved secrets for this project; re-enter them")]
+    /// Nothing is overwritten: reset it explicitly (`rigel secrets reset`) to start over.
+    #[error(
+        "Rigel can't decrypt the saved secrets for this project (the key changed or the file was \
+         altered). Nothing was overwritten. To start over, reset them (`rigel secrets reset`, \
+         which keeps the old file aside) and re-enter them"
+    )]
     Undecryptable,
+    /// The vault was written by a newer Rigel.
+    #[error(
+        "the saved secrets for this project were written by a newer Rigel; update Rigel to read \
+         them"
+    )]
+    NewerFormat,
+    /// The master key could not be read from the OS (locked keychain, dismissed prompt, no
+    /// keychain, an unreadable key file). Nothing was changed; fix it and retry.
+    #[error("Rigel can't reach the key that protects saved secrets: {0}")]
+    KeyUnavailable(String),
     /// The in-memory store lock was poisoned.
     #[error("secret store lock poisoned")]
     Poisoned,
@@ -94,6 +111,13 @@ pub trait SecretStore: Send + Sync {
     fn delete(&self, key: &SecretKey) -> Result<()>;
     /// Drop anything cached for a project scope (call when a project closes).
     fn invalidate(&self, _scope: &str) {}
+    /// Forget a remembered "key unavailable" failure so the next call asks the OS again.
+    fn retry_key(&self) {}
+    /// Set an unreadable project vault aside (renamed `<name>.vault.unreadable-<time>`) so
+    /// secrets can be saved again. Returns the new file name, `None` when there was no vault.
+    fn reset(&self, _scope: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
 }
 
 /// In-memory store for tests.

@@ -554,7 +554,7 @@ fn build_one(
     }
     if connection::url_password(addr).is_some_and(|p| !connection::is_reference(p)) {
         return Err(
-            "Remove the password from the URL and type it in the Password field: it goes to \
+            "Remove the password from the URL and type it in the Password field: it is \
              stored securely, never in the file"
                 .into(),
         );

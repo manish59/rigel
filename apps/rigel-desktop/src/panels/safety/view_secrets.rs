@@ -48,6 +48,8 @@ pub(super) struct State {
     pub(super) gcp_token: Entity<InputState>,
     pub(super) summary: Note,
     pub(super) note: Note,
+    /// "Reset saved secrets" is waiting for its confirmation.
+    pub(super) confirm_reset: bool,
 }
 
 impl State {
@@ -76,6 +78,7 @@ impl State {
             gcp_token: secret_input(window, cx, "access token"),
             summary: None,
             note: None,
+            confirm_reset: false,
         }
     }
 }
@@ -122,6 +125,38 @@ impl SafetyView {
     pub fn forget(&mut self) {
         self.secrets.status.clear();
         self.secrets.revealed = None;
+    }
+
+    /// The saved secrets cannot be opened (locked keychain, changed key or file).
+    fn vault_problem(&self) -> bool {
+        matches!(&self.secrets.note, Some((m, true)) if m.contains("Rigel can't"))
+    }
+
+    /// Ask the OS for the key again after the user unlocked the keychain.
+    fn retry_vault(&mut self, cx: &mut Context<Self>) {
+        crate::panels::env::secrets::default_store().retry_key();
+        self.secrets.note = None;
+        self.secrets.confirm_reset = false;
+        self.reload_secret_rows(cx);
+    }
+
+    /// Set this project's unreadable saved secrets aside (the file is kept) so new ones can
+    /// be saved.
+    fn reset_vault(&mut self, cx: &mut Context<Self>) {
+        self.secrets.confirm_reset = false;
+        let Some(root) = self.ctx.root.clone() else {
+            return;
+        };
+        let (store, scope) = crate::panels::env::secrets::store_for(&root);
+        self.secrets.note = Some(match store.reset(&scope) {
+            Ok(Some(name)) => (
+                format!("Saved secrets set aside as {name}. Enter them again."),
+                false,
+            ),
+            Ok(None) => ("This project has no saved secrets file.".to_owned(), false),
+            Err(e) => (e.to_string(), true),
+        });
+        self.reload_secret_rows(cx);
     }
 
     fn reload_secret_rows(&mut self, cx: &mut Context<Self>) {
@@ -347,6 +382,58 @@ impl SafetyView {
                     .child(sub)
                     .child(div().flex_1())
                     .children(note_line(&self.secrets.summary, p))
+                    .when(
+                        self.secrets.sub == 0 && self.ctx.root.is_some() && self.vault_problem(),
+                        |d| {
+                            let d = d.child(
+                                small_btn("sec-retry", "Retry", None, BtnKind::Secondary, p)
+                                    .on_click(cx.listener(|this, _, _, cx| this.retry_vault(cx))),
+                            );
+                            if self.secrets.confirm_reset {
+                                d.child(
+                                    small_btn(
+                                        "sec-reset-yes",
+                                        "Set aside and start over",
+                                        None,
+                                        BtnKind::Danger,
+                                        p,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| this.reset_vault(cx))),
+                                )
+                                .child(
+                                    small_btn(
+                                        "sec-reset-no",
+                                        "Cancel",
+                                        None,
+                                        BtnKind::Secondary,
+                                        p,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.secrets.confirm_reset = false;
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                            } else {
+                                d.child(
+                                    small_btn(
+                                        "sec-reset",
+                                        "Reset this project's saved secrets…",
+                                        None,
+                                        BtnKind::Secondary,
+                                        p,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.secrets.confirm_reset = true;
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                            }
+                        },
+                    )
                     .when(self.secrets.sub == 0 && self.ctx.root.is_some(), |d| {
                         d.child(
                             small_btn(
