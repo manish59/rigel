@@ -773,7 +773,8 @@ fn chain(e: &str) -> Option<(&str, String)> {
             }
             push_key(&mut path, &r[..end]);
             rest = &r[end..];
-        } else if let Some(r) = rest.strip_prefix('[') {
+        } else {
+            let r = rest.strip_prefix('[')?;
             let close = r.find(']')?;
             let inner = r[..close].trim();
             if let Some(k) = first_string(inner) {
@@ -784,8 +785,6 @@ fn chain(e: &str) -> Option<(&str, String)> {
                 return None;
             }
             rest = &r[close + 1..];
-        } else {
-            return None;
         }
     }
     Some((root, path))
