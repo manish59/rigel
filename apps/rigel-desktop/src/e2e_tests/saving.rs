@@ -23,7 +23,7 @@ fn shortcuts_work_after_save_as(cx: &mut TestAppContext) {
     let is_save_as = |cx: &mut gpui::VisualTestContext| {
         view.read_with(cx, |v, _| matches!(v.confirm, Some(Confirm::SaveAs { .. })))
     };
-    cx.simulate_keystrokes("cmd-shift-s");
+    cx.simulate_keystrokes("secondary-shift-s");
     wait_until(cx, "the Save as dialog", |c| is_save_as(c));
     let input = view
         .read_with(cx, |v, _| match &v.confirm {
@@ -46,6 +46,6 @@ fn shortcuts_work_after_save_as(cx: &mut TestAppContext) {
     });
     assert!(!is_save_as(cx), "the dialog closed");
 
-    cx.simulate_keystrokes("cmd-shift-s");
+    cx.simulate_keystrokes("secondary-shift-s");
     wait_until(cx, "the Save as dialog again", |c| is_save_as(c));
 }
