@@ -58,6 +58,7 @@ postcard = { version = "1", features = ["use-std"] }
 memmap2 = "0.9"
 blake3 = "1"
 directories = "6"
+aws-lc-rs = "1"
 ropey = { version = "1", default-features = false, features = ["simd"] }
 regex = "1"
 quick-xml = "0.41"

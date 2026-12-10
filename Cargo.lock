@@ -9280,8 +9280,10 @@ dependencies = [
 name = "rigel-secrets"
 version = "0.9.0-beta.2"
 dependencies = [
+ "aws-lc-rs",
  "base64 0.22.1",
  "bytes",
+ "directories",
  "indexmap 2.14.2",
  "keyring",
  "reqwest 0.13.5",
@@ -9293,6 +9295,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "url",
+ "windows-sys 0.61.2",
  "wiremock",
 ]
 

@@ -1,12 +1,15 @@
-//! Secret storage for Rigel: secret variable values live in the OS keychain,
-//! never in collection files (which are committed to git).
+//! Secret storage for Rigel: secret variable values live in an encrypted per-project vault
+//! ([`VaultStore`], ADR 0037) under one OS-protected master key, never in collection files
+//! (which are committed to git).
 
 pub mod providers;
 pub mod reference;
 pub mod resolver;
+pub mod vault;
 
 pub use reference::{RefError, Reference, Scheme};
 pub use resolver::{Config, SecretsResolver};
+pub use vault::{KeyBackend, MasterKey, OsKeyBackend, VaultStore, default_store};
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -14,7 +17,7 @@ use std::sync::Mutex;
 use indexmap::IndexMap;
 use rigel_model::Variable;
 
-/// Keychain service name under which every Rigel secret is stored.
+/// Keychain service name of Rigel (it holds the one vault master key).
 pub const SERVICE: &str = "dev.rigel.Rigel";
 
 /// Variable map as used by the engine and scripts (same type as `rigel_script::VarMap`).
@@ -26,9 +29,12 @@ pub enum SecretError {
     /// The platform keychain reported a failure.
     #[error("keychain error: {0}")]
     Keychain(String),
-    /// The secret (or its name) is larger than the OS keychain can hold.
-    #[error("{0}")]
-    TooLarge(String),
+    /// The secrets vault could not be read, written or locked.
+    #[error("secrets vault: {0}")]
+    Vault(String),
+    /// The vault exists but the master key does not open it (wrong key or a changed file).
+    #[error("Rigel can't decrypt the saved secrets for this project; re-enter them")]
+    Undecryptable,
     /// The in-memory store lock was poisoned.
     #[error("secret store lock poisoned")]
     Poisoned,
@@ -62,7 +68,7 @@ impl SecretKey {
         }
     }
 
-    /// Injective keychain account string: `scope|env|name` with `%` and `|` escaped.
+    /// Injective map key: `scope|env|name` with `%` and `|` escaped.
     pub fn account(&self) -> String {
         let esc = |s: &str| s.replace('%', "%25").replace('|', "%7C");
         match &self.environment {
@@ -72,7 +78,7 @@ impl SecretKey {
     }
 }
 
-/// Keychain scope of a project (ADR 0030): its id, which moves with the folder. A
+/// Secret scope of a project (ADR 0030): its id, which moves with the folder. A
 /// manifest without an id has no scope of its own (empty).
 pub fn scope_for_project(meta: &rigel_model::project::ProjectMeta) -> String {
     meta.id.trim().to_owned()
@@ -86,6 +92,8 @@ pub trait SecretStore: Send + Sync {
     fn set(&self, key: &SecretKey, value: &str) -> Result<()>;
     /// Remove a secret; removing a missing one is not an error.
     fn delete(&self, key: &SecretKey) -> Result<()>;
+    /// Drop anything cached for a project scope (call when a project closes).
+    fn invalidate(&self, _scope: &str) {}
 }
 
 /// In-memory store for tests.
@@ -113,104 +121,6 @@ impl SecretStore for MemoryStore {
         let mut map = self.0.lock().map_err(|_| SecretError::Poisoned)?;
         map.remove(key);
         Ok(())
-    }
-}
-
-/// Store backed by the OS keychain (service [`SERVICE`]).
-#[derive(Debug, Clone)]
-pub struct KeychainStore {
-    service: String,
-}
-
-impl Default for KeychainStore {
-    fn default() -> Self {
-        Self {
-            service: SERVICE.to_owned(),
-        }
-    }
-}
-
-impl KeychainStore {
-    /// Store using the standard service name.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Store using a custom service name (used by the ignored real-keychain test).
-    pub fn with_service(service: impl Into<String>) -> Self {
-        Self {
-            service: service.into(),
-        }
-    }
-
-    fn entry(&self, key: &SecretKey) -> Result<keyring::Entry> {
-        keyring::Entry::new(&self.service, &key.account())
-            .map_err(|e| SecretError::Keychain(e.to_string()))
-    }
-}
-
-/// Windows Credential Manager limits: the secret blob is at most 2560 bytes
-/// (stored as UTF-16, so 1280 UTF-16 code units), the account name 513
-/// characters and the target name (`<account>.<service>`) 32767.
-pub mod windows_limits {
-    /// Largest credential blob, in bytes.
-    pub const MAX_BLOB_BYTES: usize = 2560;
-    /// Longest user name, in UTF-16 code units.
-    pub const MAX_USERNAME: usize = 513;
-    /// Longest generic target name, in UTF-16 code units.
-    pub const MAX_TARGET: usize = 32767;
-}
-
-/// Check a secret against the Windows Credential Manager limits, with an
-/// error that says what to do instead. The keyring crate would refuse these
-/// too, but with a bare "too long"; nothing is ever truncated.
-pub fn check_windows_limits(service: &str, key: &SecretKey, value: &str) -> Result<()> {
-    use windows_limits::*;
-    let account = key.account();
-    let bytes = value.encode_utf16().count() * 2;
-    if bytes > MAX_BLOB_BYTES {
-        return Err(SecretError::TooLarge(format!(
-            "secret `{}` is {} characters; Windows Credential Manager holds at most {} \
-             (2560 bytes as UTF-16). Keep it in a file referenced from the collection, or in \
-             an external secret provider (vault://, aws-sm://, azure-kv://, gcp-sm://)",
-            key.name,
-            value.chars().count(),
-            MAX_BLOB_BYTES / 2
-        )));
-    }
-    if account.encode_utf16().count() > MAX_USERNAME
-        || account.encode_utf16().count() + 1 + service.encode_utf16().count() > MAX_TARGET
-    {
-        return Err(SecretError::TooLarge(format!(
-            "the name of secret `{}` (with its environment and collection) is longer than the \
-             {MAX_USERNAME} characters Windows Credential Manager allows; use shorter names",
-            key.name
-        )));
-    }
-    Ok(())
-}
-
-impl SecretStore for KeychainStore {
-    fn get(&self, key: &SecretKey) -> Result<Option<String>> {
-        match self.entry(key)?.get_password() {
-            Ok(v) => Ok(Some(v)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(SecretError::Keychain(e.to_string())),
-        }
-    }
-    fn set(&self, key: &SecretKey, value: &str) -> Result<()> {
-        if cfg!(windows) {
-            check_windows_limits(&self.service, key, value)?;
-        }
-        self.entry(key)?
-            .set_password(value)
-            .map_err(|e| SecretError::Keychain(e.to_string()))
-    }
-    fn delete(&self, key: &SecretKey) -> Result<()> {
-        match self.entry(key)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(SecretError::Keychain(e.to_string())),
-        }
     }
 }
 
@@ -389,22 +299,6 @@ mod tests {
     }
 
     #[test]
-    fn windows_credential_limits_fail_clearly_instead_of_truncating() {
-        let key = SecretKey::new("0123456789abcdef", Some("dev"), "token");
-        assert!(check_windows_limits(SERVICE, &key, &"x".repeat(1280)).is_ok());
-        let err = check_windows_limits(SERVICE, &key, &"x".repeat(1281)).unwrap_err();
-        assert!(matches!(err, SecretError::TooLarge(_)));
-        assert!(err.to_string().contains("token") && err.to_string().contains("1281"));
-        // Non-ASCII counts in UTF-16 units: 1280 two-unit emoji is 5120 bytes.
-        assert!(check_windows_limits(SERVICE, &key, &"\u{1F600}".repeat(641)).is_err());
-        let long = SecretKey::new("s", Some(&"e".repeat(300)), "n".repeat(300));
-        assert!(matches!(
-            check_windows_limits(SERVICE, &long, "v"),
-            Err(SecretError::TooLarge(_))
-        ));
-    }
-
-    #[test]
     fn resolve_fills_only_blank_secrets() {
         let s = MemoryStore::new();
         s.set(&SecretKey::new("c", Some("e"), "tok"), "sek")
@@ -472,16 +366,5 @@ mod tests {
         let ctx = rigel_model::project::context_for(&c).unwrap();
         assert_eq!(scope_for_project(&meta), meta.id);
         assert_eq!(ctx.id, meta.id);
-    }
-
-    #[test]
-    #[ignore = "touches the real OS keychain"]
-    fn real_keychain_roundtrip() {
-        let s = KeychainStore::with_service("dev.rigel.Rigel.test");
-        let k = SecretKey::new("test-scope", Some("env"), "rigel-test-secret");
-        s.set(&k, "hunter2").unwrap();
-        assert_eq!(s.get(&k).unwrap().as_deref(), Some("hunter2"));
-        s.delete(&k).unwrap();
-        assert_eq!(s.get(&k).unwrap(), None);
     }
 }
