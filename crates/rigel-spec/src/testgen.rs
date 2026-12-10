@@ -185,7 +185,10 @@ pub fn write(
         mfs::save_collection_meta(target, &meta).map_err(fs_err)?;
         written.push(manifest);
         if rigel_model::project::find_project(target).is_none() {
-            rigel_model::project::create_project(target, &meta.name).map_err(fs_err)?;
+            // The new project's `local` points at the spec's server (ADR 0033).
+            let url = (opts.base_url_var == rigel_model::project::BASE_URL_KEY).then_some(&base);
+            rigel_model::project::create_project_with(target, &meta.name, url.map(String::as_str))
+                .map_err(fs_err)?;
         }
         let ctx = rigel_model::project::context_for(target).map_err(fs_err)?;
         let var = rigel_model::Variable {
