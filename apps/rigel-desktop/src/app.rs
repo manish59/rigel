@@ -997,6 +997,7 @@ impl AppView {
         self.restore_session(session, window, cx);
         self.after_open_new_collection(&root, window, cx);
         self.revalidate_with(true, cx);
+        self.sync_conns(false, cx);
         cx.notify();
     }
 
@@ -1226,6 +1227,8 @@ impl AppView {
         }
         self.env_open = false;
         self.follow_env(cx);
+        // Every connection is tested again in the new environment.
+        self.sync_conns(true, cx);
         cx.notify();
     }
 

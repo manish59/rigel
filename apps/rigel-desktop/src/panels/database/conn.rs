@@ -231,9 +231,6 @@ pub fn resolve(
             environment: ctx.env_name.as_deref(),
         });
     }
-    // The values of the active environment (its `[env.*]` section over Default).
-    let config = &config.for_env(ctx.env_name.as_deref())?;
-
     if let Some(v) = model::config_vars(config)
         .into_iter()
         .find(|v| ctx.scopes.resolve(v).is_none())
@@ -251,7 +248,7 @@ pub fn resolve(
         environment: ctx.env_name.as_deref(),
     };
     let mut spec = config.resolve(&rc)?;
-    // An optional setting left empty in one environment means "not set".
+    // An optional setting left empty (a variable that is empty here) means "not set".
     for o in [&mut spec.host, &mut spec.database, &mut spec.user] {
         if o.as_deref().is_some_and(|s| s.trim().is_empty()) {
             *o = None;

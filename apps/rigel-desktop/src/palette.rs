@@ -448,7 +448,7 @@ pub const COMMANDS: &[Cmd] = &[
     Cmd {
         title: "Connections: list and test every saved connection",
         keys: "",
-        run: |a, w, cx| a.toggle_tool(Tool::Connections, w, cx),
+        run: |a, _w, cx| a.show_section(crate::rail::Section::Connections, cx),
     },
     Cmd {
         title: "Database: manage connections",

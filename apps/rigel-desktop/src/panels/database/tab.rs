@@ -419,9 +419,6 @@ impl DatabaseView {
             target_text: match (self.missing_connection(), &self.active) {
                 (Some(name), _) => format!("{name} (missing)"),
                 (None, Some(a)) if self.conn_problem().is_some() => match self.env_name() {
-                    Some(e) if self.not_set_up_env().is_some() => {
-                        format!("{a} (not set up for {e})")
-                    }
                     Some(e) => format!("{a} (not in {e})"),
                     None => a.clone(),
                 },
@@ -473,7 +470,6 @@ impl DatabaseView {
             cx.defer_in(window, |t, w, cx| t.open_form(w, cx));
         }
         self.apply_pending_file(window, cx);
-        self.apply_pending_tab(window, cx);
         self.apply_pending_sign_in(window, cx);
         let p = pal(cx);
         match id {
@@ -625,7 +621,6 @@ impl DatabaseView {
         let in_collection = self.missing_connection().is_none();
         let name = self.active.clone().unwrap_or_default();
         let others = self.visible().next().is_some();
-        let not_set_up = self.not_set_up_env();
         Some(
             crate::ui::id_div("dbtab-missing")
                 .flex()
@@ -646,13 +641,7 @@ impl DatabaseView {
                         .child(problem),
                 )
                 .child(div().text_size(s(font::S)).text_color(p.c(p.muted)).child(
-                    if let Some(env) = &not_set_up {
-                        format!(
-                            "{name} has no values for {env}, so it is not used there (never \
-                             another environment's values). Add {env} values to it, or pick \
-                             another connection."
-                        )
-                    } else if in_collection {
+                    if in_collection {
                         format!(
                             "databases/{name}.toml lists the environments it exists in. Pick \
                                  a connection of this environment, or switch environments."
@@ -681,27 +670,11 @@ impl DatabaseView {
                                 .on_click(cx.listener(|t, _, w, cx| t.create_missing(w, cx))),
                             )
                         })
-                        .when_some(not_set_up.clone(), |d, env| {
-                            d.child(
-                                Self::btn(
-                                    "dbtab-add-env-values",
-                                    &format!("Add {env} values"),
-                                    "Open this connection's editor on the environment's tab",
-                                    true,
-                                    p,
-                                )
-                                .on_click(cx.listener(|t, _, w, cx| t.add_env_values(w, cx))),
-                            )
-                        })
-                        .when(others || not_set_up.is_some(), |d| {
+                        .when(others, |d| {
                             d.child(
                                 Self::btn(
                                     "dbtab-pick-other",
-                                    if not_set_up.is_some() {
-                                        "Pick another connection"
-                                    } else {
-                                        "Pick another"
-                                    },
+                                    "Pick another",
                                     "Choose another connection for this item",
                                     false,
                                     p,

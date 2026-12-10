@@ -18,11 +18,6 @@ impl DatabaseView {
             .map(|(_, i)| i.clone())
     }
 
-    /// The form's shown tab: `None` without a form, `Some(None)` on Default.
-    pub fn qa_form_tab(&self) -> Option<Option<String>> {
-        self.form.as_ref().map(|f| f.tabs.tab.clone())
-    }
-
     /// The status line and whether it is an error.
     pub fn qa_status(&self) -> Option<(String, bool)> {
         self.status

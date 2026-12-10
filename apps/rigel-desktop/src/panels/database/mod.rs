@@ -46,7 +46,7 @@ use crate::exec::runtime;
 use crate::theme::{Palette, font, pal, radius, s};
 use crate::ui::{empty_state, icon_btn, label, pill};
 use crate::widgets::editor::{CodeEditor, Edited};
-use crate::widgets::env_tabs::{self, EnvTab, EnvTabs};
+use crate::widgets::form_values::FormValues;
 
 const ROW_H: f32 = 24.0;
 const TREE_H: f32 = 24.0;
@@ -119,14 +119,10 @@ struct FormInputs {
     error: Option<FormError>,
     /// A file picked in the dialog, applied on the next frame.
     pending_file: Option<String>,
-    /// The collection's environments (loaded in the background when the form opens).
-    envs: Vec<model::EnvInfo>,
-    /// Legacy `environments = [..]` tag of an edited file (kept as it is; ADR 0027).
+    /// `environments = [..]` tag of an edited file (kept as it is).
     environments: Vec<String>,
-    /// Default and per-environment values (ADR 0027): the inputs show one tab at a time.
-    tabs: EnvTabs<Field>,
-    /// "+ environment": the name being typed for a new environment tab.
-    new_env: Option<Entity<InputState>>,
+    /// The values of the form's fields (one set: a connection is not per environment).
+    tabs: FormValues<Field>,
     /// "Edit connection…": the saved connection this form changes (`None`: a new one).
     edit: Option<edit::EditOf>,
     /// Copied from another collection: settings the form does not show (no credentials).
@@ -180,10 +176,8 @@ struct SavePlan {
     config: ConnectionConfig,
     /// Keychain entries: `(environment or None, variable, value)`.
     secrets: Vec<(Option<String>, String, String)>,
-    /// Environments to create (a tab added with "+ environment" the collection lacks).
-    new_envs: Vec<String>,
     /// SQLite files the connection points at (created on Save when asked).
-    sqlite_files: Vec<(Option<String>, String)>,
+    sqlite_files: Vec<String>,
 }
 
 impl FormInputs {
@@ -196,30 +190,25 @@ impl FormInputs {
 const NO_COLLECTION: &str = "Open a project first: connections are saved in its databases/ folder";
 
 /// Write a connection (blocking): SQLite files first (created when asked), then secrets to
-/// the keychain, then environment values, then `databases/<name>.toml`. The collection
+/// the keychain, then `databases/<name>.toml`. The collection
 /// files only ever hold variable and secret names.
 fn save_plan(root: &std::path::Path, plan: SavePlan, create: bool) -> Result<(), FormError> {
-    for (env, path) in plan
-        .sqlite_files
-        .iter()
-        .filter(|(_, p)| sqlite_file_path(p))
-    {
+    for path in plan.sqlite_files.iter().filter(|p| sqlite_file_path(p)) {
         if std::path::Path::new(path).exists() {
             continue;
         }
-        let at = env.as_deref().map_or(String::new(), |e| format!("{e}: "));
         if !create {
             return Err(FormError {
                 field: Some(Field::File),
                 msg: format!(
-                    "{at}No file at {path}. Choose an existing file, or turn on \
+                    "No file at {path}. Choose an existing file, or turn on \
                      \"Create the file\""
                 ),
             });
         }
         std::fs::File::create_new(path).map_err(|e| FormError {
             field: Some(Field::File),
-            msg: format!("{at}Cannot create {path}: {e}"),
+            msg: format!("Cannot create {path}: {e}"),
         })?;
     }
     let fail = |msg: String| FormError { field: None, msg };
@@ -228,9 +217,6 @@ fn save_plan(root: &std::path::Path, plan: SavePlan, create: bool) -> Result<(),
         conn::forget_secrets(root, &plan.secrets);
         fail(msg)
     };
-    for env in &plan.new_envs {
-        conn::create_env(root, env).map_err(undo)?;
-    }
     rigel_db::save_connection(&crate::project_ui::conns(root), &plan.name, &plan.config)
         .map_err(|e| undo(format!("Cannot save databases/{}.toml: {e}", plan.name)))?;
     Ok(())
@@ -268,12 +254,6 @@ fn saved_message(
         [init @ .., last] => {
             msg.push_str(&format!("; {} and {last} stored securely", init.join(", ")))
         }
-    }
-    if !config.env.is_empty() {
-        msg.push_str(&format!(
-            "; own values in {}",
-            crate::model::count_noun(config.env.len(), "environment", "environments")
-        ));
     }
     msg
 }
@@ -357,9 +337,6 @@ pub struct DatabaseView {
     reconnect_after_reload: Option<String>,
     /// "Copy from another collection…" picker.
     copy: Option<copy::Picker>,
-    /// Show this form tab on the next frame (a Save error on another tab; "Add <env>
-    /// values"). `Some(None)` is Default.
-    pending_tab: Option<Option<String>>,
     /// Hosted: the item's Params rows (`$1`, `?`, `@P1`), bound in order at run time.
     params: Vec<Entity<InputState>>,
     _param_subs: Vec<gpui::Subscription>,
@@ -379,35 +356,15 @@ pub struct DatabaseView {
     _subs: Vec<gpui::Subscription>,
 }
 
-/// Whether a new session starts with writes on: the connection's `allow_writes` for the
-/// environment (in production, a connection with sections is read-only unless that
-/// environment's own section allows writes; ADR 0027).
-fn writes_in(cfg: &ConnectionConfig, env: Option<&str>, production: bool) -> bool {
-    cfg.effective(env, production)
-        .map(|c| c.allow_writes)
-        .unwrap_or(false)
+/// Whether a new session starts with writes on: the connection's own `allow_writes`. In a
+/// production environment every write still asks first (ADR 0038).
+fn writes_in(cfg: &ConnectionConfig) -> bool {
+    cfg.allow_writes
 }
 
-/// The placeholder of a form field: on an environment tab, the inherited Default value
-/// (greyed, the input stays empty) or what leaving it empty means.
+/// The placeholder of a form field.
 fn tab_hint(fi: &FormInputs, f: Field) -> String {
-    match fi.tabs.tab.as_deref() {
-        None => edit::form_hint(fi, f, fi.existing_secret),
-        Some(env) if matches!(f, Field::User | Field::Password | Field::Url) => {
-            format!("Leave empty to use Default's (or type {env}'s own)")
-        }
-        Some(_) => {
-            let inherited = fi.tabs.default_of(f);
-            if inherited.trim().is_empty() {
-                format!(
-                    "{} (not set in Default)",
-                    model::field_hint(&fi.kind, f, false)
-                )
-            } else {
-                inherited
-            }
-        }
-    }
+    edit::form_hint(fi, f, fi.existing_secret)
 }
 
 impl DatabaseView {
@@ -474,7 +431,6 @@ impl DatabaseView {
             pending_save: None,
             reconnect_after_reload: None,
             copy: None,
-            pending_tab: None,
             params: Vec::new(),
             _param_subs: Vec::new(),
             host_scripts: false,
@@ -563,12 +519,10 @@ impl DatabaseView {
                     }
                     Err(_) => {}
                 }
-                let env = this.ctx.as_ref().and_then(|c| c.env_name.clone());
-                let prod = this.ctx.as_ref().is_some_and(|c| c.production);
                 for (name, cfg) in &this.conns {
                     this.sessions
                         .entry(name.clone())
-                        .or_insert_with(|| Session::new(writes_in(cfg, env.as_deref(), prod)));
+                        .or_insert_with(|| Session::new(writes_in(cfg)));
                 }
                 this.rebuild_tree();
                 if let Some(name) = this.select_after_reload.take()
@@ -694,28 +648,7 @@ impl DatabaseView {
             rigel_db::config::Availability::NotListed => {
                 Some(model::other_env_message(name, env, &c.environments))
             }
-            rigel_db::config::Availability::NotSetUp => Some(model::not_set_up_message(name, env)),
         }
-    }
-
-    /// The active connection exists but has no values for the active environment
-    /// (ADR 0027): offer "Add <env> values".
-    pub(crate) fn not_set_up_env(&self) -> Option<String> {
-        let name = self.active.as_deref()?;
-        let (_, c) = self.conns.iter().find(|(n, _)| n == name)?;
-        let env = self.env_name()?;
-        (c.availability(Some(env)) == rigel_db::config::Availability::NotSetUp)
-            .then(|| env.to_owned())
-    }
-
-    /// "Add <env> values": the connection's editor on that environment's tab.
-    pub(crate) fn add_env_values(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(name), Some(env)) = (self.active.clone(), self.not_set_up_env()) else {
-            return;
-        };
-        self.open_edit_in(&name, Some(env), window, cx);
-        self.goto = Some("connection");
-        cx.notify();
     }
 
     fn rebuild_tree(&mut self) {
@@ -1506,6 +1439,17 @@ impl DatabaseView {
         )
     }
 
+    /// Open the New connection form on `kind` (from the Connections sidebar).
+    pub(crate) fn open_new_of_kind(
+        &mut self,
+        kind: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_form(window, cx);
+        self.set_form_kind(kind, window, cx);
+    }
+
     pub(super) fn open_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         const ALL: [Field; 11] = [
             Field::Name,
@@ -1572,11 +1516,9 @@ impl DatabaseView {
             create_file: false,
             error: None,
             pending_file: None,
-            envs: Vec::new(),
-            // Offered wherever its values are complete (ADR 0027): no tag.
+            // Offered in every environment: no tag.
             environments: Vec::new(),
-            tabs: EnvTabs::default(),
-            new_env: None,
+            tabs: FormValues::default(),
             edit: None,
             base: None,
             copied_from: None,
@@ -1586,12 +1528,11 @@ impl DatabaseView {
         self.mode = Mode::NewConn;
         self.status = None;
         self.saved_note = None;
-        self.load_form_envs(cx);
         cx.notify();
     }
 
     /// Switch the form to `kind`: the port follows the kind unless the user changed it.
-    fn set_form_kind(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn set_form_kind(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(fi) = &mut self.form else {
             return;
         };
@@ -1715,7 +1656,7 @@ impl DatabaseView {
         }
     }
 
-    /// The Default tab's values as a [`Form`] (the inputs are committed first by callers).
+    /// The form's values as a [`Form`] (the inputs are committed first by callers).
     fn read_form(&self, cx: &Context<Self>) -> Option<Form> {
         let f = self.form.as_ref()?;
         let _ = cx;
@@ -1737,133 +1678,15 @@ impl DatabaseView {
             profile: v(Field::Profile),
             environments: f.environments.clone(),
             saved_secrets: edit::saved_secrets(f),
-            relaxed: false,
         })
     }
 
-    /// Keep what the inputs hold in the shown tab's values.
+    /// Keep what the inputs hold in the form's values.
     fn commit_form(&mut self, cx: &mut Context<Self>) {
         if let Some(fi) = &mut self.form {
             let inputs = fi.inputs.clone();
             fi.tabs.commit(&inputs, cx);
         }
-    }
-
-    /// Per environment: the fields it overrides (credentials as typed), for every
-    /// environment with a section.
-    fn form_sections(&self) -> Vec<(String, HashMap<Field, String>)> {
-        let Some(fi) = &self.form else {
-            return Vec::new();
-        };
-        fi.tabs
-            .section_names()
-            .into_iter()
-            .map(|e| {
-                let vals = fi.tabs.overrides.get(&e).cloned().unwrap_or_default();
-                (e, vals)
-            })
-            .collect()
-    }
-
-    /// Show tab `to` (`None`: Default) of the form.
-    pub(super) fn form_tab(
-        &mut self,
-        to: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(fi) = &mut self.form else {
-            return;
-        };
-        let inputs = fi.inputs.clone();
-        fi.tabs.switch(to, &inputs, &|_| String::new(), window, cx);
-        fi.error = None;
-        fi.new_env = None;
-        self.sync_form_hints(window, cx);
-        self.status = None;
-        cx.notify();
-    }
-
-    /// Apply a tab switch asked for without a window (see `pending_tab`).
-    fn apply_pending_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.form.is_some()
-            && let Some(to) = self.pending_tab.take()
-        {
-            let keep = self.form.as_ref().and_then(|f| f.error.clone());
-            self.form_tab(to, window, cx);
-            if let Some(fi) = &mut self.form {
-                fi.error = keep;
-            }
-        }
-    }
-
-    /// "Reset to default" for `field` on the shown environment tab.
-    fn form_reset(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(fi) = &mut self.form else {
-            return;
-        };
-        let input = fi.inputs.get(&field).cloned();
-        fi.tabs.reset(field, input.as_ref(), window, cx);
-        cx.notify();
-    }
-
-    /// "+ environment": ask for the name (or add the typed one).
-    fn form_add_env(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(fi) = &mut self.form else {
-            return;
-        };
-        let Some(input) = fi.new_env.clone() else {
-            let i = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. staging"));
-            i.update(cx, |i, cx| i.focus(window, cx));
-            fi.new_env = Some(i);
-            cx.notify();
-            return;
-        };
-        let name = input.read(cx).value().trim().to_owned();
-        let Some(env) = fi.tabs.add_env(&name) else {
-            self.set_status(
-                "Name the environment: letters, digits, dashes (no slashes)",
-                Level::Error,
-            );
-            cx.notify();
-            return;
-        };
-        fi.new_env = None;
-        self.form_tab(Some(env), window, cx);
-    }
-
-    /// Read the collection's environments: one tab each.
-    fn load_form_envs(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = self.ctx.as_ref().map(|c| c.root.clone()) else {
-            return;
-        };
-        let job = runtime().spawn_blocking(move || conn::load_envs(&root));
-        cx.spawn(async move |this, cx| {
-            if let Ok(envs) = job.await {
-                this.update(cx, |this, cx| {
-                    if let Some(fi) = &mut this.form {
-                        let mut tabs: Vec<EnvTab> = envs
-                            .iter()
-                            .map(|e| EnvTab {
-                                name: e.name.clone(),
-                                production: e.production,
-                            })
-                            .collect();
-                        // Sections of the file for environments the collection lacks.
-                        for t in std::mem::take(&mut fi.tabs.envs) {
-                            if !tabs.iter().any(|x| x.name == t.name) {
-                                tabs.push(t);
-                            }
-                        }
-                        fi.tabs.envs = tabs;
-                        fi.envs = envs;
-                    }
-                    cx.notify();
-                })
-                .ok();
-            }
-        })
-        .detach();
     }
 
     /// Show a validation problem at its field and in the status line.
@@ -1896,40 +1719,19 @@ impl DatabaseView {
             cx.notify();
             return None;
         };
-        let sections = self.form_sections();
-        let known: Vec<String> = self
-            .form
-            .as_ref()
-            .map(|f| f.envs.iter().map(|e| e.name.clone()).collect())
-            .unwrap_or_default();
-        let plan = model::build_with_sections(&form, &sections).map(|mut b| {
+        let plan = model::build_config(&form).map(|mut b| {
             let mut sqlite_files = Vec::new();
-            if b.config.kind == "sqlite" {
-                if let Some(p) = &b.config.database {
-                    b.config.database = Some(model::sqlite_path(&ctx.root, p));
-                    sqlite_files.extend(b.config.database.clone().map(|p| (None, p)));
-                }
-                for (env, t) in b.config.env.iter_mut() {
-                    if let Some(toml::Value::String(p)) = t.get_mut("database") {
-                        *p = model::sqlite_path(&ctx.root, p);
-                        sqlite_files.push((Some(env.clone()), p.clone()));
-                    }
-                }
+            if b.config.kind == "sqlite"
+                && let Some(p) = &b.config.database
+            {
+                b.config.database = Some(model::sqlite_path(&ctx.root, p));
+                sqlite_files.extend(b.config.database.clone());
             }
             SavePlan {
                 sqlite_files,
-                new_envs: sections
-                    .iter()
-                    .map(|(e, _)| e.clone())
-                    .filter(|e| {
-                        !known
-                            .iter()
-                            .any(|k| rigel_model::connection::same_env(k, e))
-                    })
-                    .collect(),
                 name: b.name,
                 config: b.config,
-                secrets: b.secrets,
+                secrets: b.secrets.into_iter().map(|(n, v)| (None, n, v)).collect(),
             }
         });
         match plan {
@@ -1941,28 +1743,13 @@ impl DatabaseView {
                 Some((ctx, p))
             }
             Err(e) => {
-                // Show the tab the problem is on.
-                let env = e
-                    .msg
-                    .split_once(": ")
-                    .map(|(env, _)| env.to_owned())
-                    .filter(|env| sections.iter().any(|(s, _)| s == env));
-                if self.form.as_ref().is_some_and(|f| f.tabs.tab != env) {
-                    self.pending_tab = Some(env);
-                }
                 self.form_error(e, &form.kind, form.existing_secret, cx);
                 None
             }
         }
     }
 
-    /// The environment of the shown form tab (`None`: Default).
-    fn form_env(&self) -> Option<String> {
-        self.form.as_ref().and_then(|f| f.tabs.tab.clone())
-    }
-
-    /// "Test connection": connect and ping with the shown tab's values (an environment tab:
-    /// its values over Default, its typed credentials), without saving.
+    /// "Test connection": connect and ping with the form's values, without saving.
     fn form_test(&mut self, cx: &mut Context<Self>) {
         let Some((ctx, mut plan)) = self.form_plan(cx) else {
             return;
@@ -1972,48 +1759,16 @@ impl DatabaseView {
         }
         // A test checks the values; where the connection is offered does not matter.
         plan.config.environments.clear();
-        let env = self.form_env();
-        let config = match plan.config.for_env(env.as_deref()) {
-            Ok(c) => c,
-            Err(e) => {
-                self.set_status(e.to_string(), Level::Error);
-                cx.notify();
-                return;
-            }
-        };
-        let missing = config.missing_required(None);
-        if !plan.config.env.is_empty() && !missing.is_empty() {
-            self.set_status(
-                format!(
-                    "{} has no {} yet: fill it in on this tab or on Default",
-                    env.as_deref().unwrap_or("Default"),
-                    missing.join(", ")
-                ),
-                Level::Error,
-            );
-            cx.notify();
-            return;
-        }
+        let config = plan.config.clone();
         let create = self.form.as_ref().is_some_and(|f| f.create_file);
         let sqlite = (config.kind == "sqlite").then_some(create);
-        // Typed secrets are tried from memory; nothing is stored until Save. On an
-        // environment tab its own typed secrets win over Default's.
-        let mut typed: Vec<(String, String)> = plan
+        // Typed secrets are tried from memory; nothing is stored until Save.
+        let typed: Vec<(String, String)> = plan
             .secrets
-            .iter()
-            .filter(|(e, _, _)| e.is_none())
-            .map(|(_, n, v)| (n.clone(), v.clone()))
+            .into_iter()
+            .map(|(_, n, v)| (n, v))
             .collect();
-        typed.extend(
-            plan.secrets
-                .into_iter()
-                .filter(|(e, _, _)| e.is_some() && *e == env)
-                .map(|(_, n, v)| (n, v)),
-        );
-        let mut ctx = conn::with_unsaved_secrets(&ctx, &typed);
-        if env.is_some() {
-            ctx.env_name = env;
-        }
+        let ctx = conn::with_unsaved_secrets(&ctx, &typed);
         self.test_config(ctx, config, sqlite, cx);
     }
 
@@ -3025,94 +2780,9 @@ impl DatabaseView {
                 )
                 .child(body)
         };
-        let env_tab = f.tabs.tab.clone();
-        let on_env = env_tab.is_some();
         let mut col = div().flex().flex_col().gap(s(10.)).max_w(px(640.));
-        // Default | <each environment> | + environment (ADR 0027).
-        let tabs_for = f.tabs.clone();
-        let kind_c = kind.clone();
-        let use_url_c = use_url;
-        let existing_c = existing;
-        let complete = move |env: Option<&str>| {
-            let mut t = tabs_for.clone();
-            t.tab = None;
-            let get = |x: Field| t.value_in(env, x);
-            model::fields_for(&kind_c, use_url_c)
-                .into_iter()
-                .filter(|x| matches!(x, Field::Host | Field::File | Field::Region | Field::Url))
-                .all(|x| {
-                    !get(x).trim().is_empty()
-                        || (x == Field::Url && (existing_c || t.default_of(Field::Name).is_empty()))
-                })
-        };
-        col = col.child(env_tabs::strip(
-            "db-env",
-            &f.tabs,
-            self.env_name(),
-            &complete,
-            p,
-            cx,
-            |t: &mut Self, to, w, cx| t.form_tab(to, w, cx),
-            |t: &mut Self, w, cx| t.form_add_env(w, cx),
-        ));
-        if let Some(input) = &f.new_env {
-            col = col.child(row(
-                "New environment",
-                div()
-                    .flex()
-                    .flex_1()
-                    .gap(s(6.))
-                    .child(
-                        crate::ui::field_box(p)
-                            .debug_selector(|| "db-new-env-name".into())
-                            .child(Input::new(input).appearance(false).bordered(false)),
-                    )
-                    .child(
-                        Self::btn(
-                            "db-new-env-add",
-                            "Add",
-                            "Add a tab with this environment's own values (the environment \
-                             is created on Save when the project lacks it)",
-                            true,
-                            p,
-                        )
-                        .on_click(cx.listener(|t, _, w, cx| t.form_add_env(w, cx))),
-                    )
-                    .into_any_element(),
-            ));
-        }
-        if let Some(env) = &env_tab {
-            let prod = f.tabs.tab_production();
-            col = col.child(
-                crate::ui::id_div("db-env-note")
-                    .p(s(8.))
-                    .rounded(s(radius::M))
-                    .border_1()
-                    .border_color(if prod {
-                        p.c(p.err).opacity(0.5)
-                    } else {
-                        p.c(p.border)
-                    })
-                    .text_size(s(font::S))
-                    .text_color(if prod { p.c(p.err) } else { p.c(p.muted) })
-                    .child(if prod {
-                        format!(
-                            "{env} is production: this connection is read-only there unless \
-                             you allow writes, and every write asks you to type its name. \
-                             Greyed values come from Default; type to override."
-                        )
-                    } else {
-                        format!(
-                            "Values in {env}. Greyed values come from Default; type to \
-                             override, or Reset to default."
-                        )
-                    }),
-            );
-        }
-        if !on_env {
-            col = col.child(row("Kind", kinds.into_any_element()));
-        }
-        if model::offers_url(&kind) && !on_env {
+        col = col.child(row("Kind", kinds.into_any_element()));
+        if model::offers_url(&kind) {
             let modes = div()
                 .flex()
                 .gap(s(4.))
@@ -3141,9 +2811,6 @@ impl DatabaseView {
             col = col.child(row("Connect with", modes.into_any_element()));
         }
         for field in model::fields_for(&kind, use_url) {
-            if on_env && field == Field::Name {
-                continue;
-            }
             let Some(input) = f.input(field) else {
                 continue;
             };
@@ -3184,7 +2851,7 @@ impl DatabaseView {
                     );
             }
             // An edited connection's credential that is stored: say where (BUG-005).
-            if !on_env && edit::keeps_saved(f, field, existing) {
+            if edit::keeps_saved(f, field, existing) {
                 body = body.child(
                     crate::ui::id_div(("db-in-keychain", field as usize))
                         .flex_none()
@@ -3194,16 +2861,12 @@ impl DatabaseView {
                 );
             }
             let text = model::field_label(&kind, field, existing);
-            // On an environment tab, a typed value is an override (empty inherits).
-            let overridden = on_env && !input.read(cx).value().is_empty();
-            let label = env_tabs::label(
-                text,
-                overridden,
-                format!("db-reset-{field:?}"),
-                p,
-                cx,
-                move |t: &mut Self, w, cx| t.form_reset(field, w, cx),
-            );
+            let label = div()
+                .w(s(130.))
+                .flex_none()
+                .text_size(s(font::S))
+                .text_color(p.c(p.muted))
+                .child(text.to_owned());
             col = col.child(
                 div()
                     .flex()
@@ -3222,7 +2885,7 @@ impl DatabaseView {
                         .child(e.msg.clone()),
                 );
             }
-            if field == Field::File && !on_env {
+            if field == Field::File {
                 let on = f.create_file;
                 col =
                     col.child(
@@ -3248,7 +2911,7 @@ impl DatabaseView {
                             ),
                     );
             }
-            if matches!(field, Field::Password | Field::Url) && !on_env {
+            if matches!(field, Field::Password | Field::Url) {
                 col = col.child(
                     div()
                         .pl(s(140.))
@@ -3285,11 +2948,6 @@ impl DatabaseView {
             }
         }
         let note = match kind.as_str() {
-            _ if on_env => {
-                "Only values that differ are saved, under [env.<name>] in the connection's \
-                 file; typed user names and passwords go to the OS keychain for this \
-                 environment. The title-bar environment picks which values a request uses."
-            }
             "sqlite" => {
                 "The file opens read-only until you allow writes. A relative path is taken \
                  from the folder."
@@ -3332,16 +2990,12 @@ impl DatabaseView {
                 d.cursor_pointer().hover(move |st| st.bg(p.c(p.raised)))
             })
             .when(testing, |d| d.opacity(0.8))
-            .tooltip(crate::ui::tip(if on_env {
-                "Connect and ping with this environment's values, without saving"
-            } else {
-                "Connect and ping without saving"
-            }))
+            .tooltip(crate::ui::tip("Connect and ping without saving"))
             .when(testing, |d| d.child(spinner(p.c(p.muted))))
-            .child(match (testing, &env_tab) {
-                (true, _) => "Testing…".to_owned(),
-                (false, Some(e)) => format!("Test in {e}"),
-                (false, None) => "Test connection".to_owned(),
+            .child(if testing {
+                "Testing…"
+            } else {
+                "Test connection"
             })
             .on_click(cx.listener(|t, _, _, cx| t.form_test(cx)));
         col = col.child(
@@ -3611,7 +3265,6 @@ impl Render for DatabaseView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.demo_tick(window, cx);
         self.apply_pending_file(window, cx);
-        self.apply_pending_tab(window, cx);
         self.apply_pending_sign_in(window, cx);
         self.log_status_error(cx);
         if std::mem::take(&mut self.focus_editor) {
@@ -3783,67 +3436,9 @@ impl DatabaseView {
                 });
                 self.run(true, cx);
             }
-            0 if scenario.starts_with("form-envs") && !self.conns.is_empty() => {
-                self.demo = Some((scenario.clone(), 1));
-                // Screenshot-only: give the throwaway demo collection a production environment.
-                if let Some(root) = self.ctx.as_ref().map(|c| c.root.clone()) {
-                    let env = rigel_model::Environment {
-                        name: "production".into(),
-                        color: Some("red".into()),
-                        variables: Vec::new(),
-                        hosts: Default::default(),
-                    };
-                    let _ = rigel_model::fs::save_environment(&root, &env);
-                }
-                let file = self
-                    .conns
-                    .first()
-                    .and_then(|c| c.1.database.clone())
-                    .unwrap_or_default();
-                cx.defer_in(window, move |this, window, cx| {
-                    this.open_form(window, cx);
-                    this.set_form_kind(&form_kind, window, cx);
-                    if let Some(f) = &this.form {
-                        for (field, v) in [
-                            (Field::Name, "orders"),
-                            (Field::File, file.as_str()),
-                            (Field::Database, "shop"),
-                            (Field::User, "app"),
-                        ] {
-                            if let Some(i) = f.input(field) {
-                                let v = v.to_owned();
-                                i.update(cx, |i, cx| i.set_value(v, window, cx));
-                            }
-                        }
-                    }
-                });
-            }
-            1 if scenario.starts_with("form-envs")
-                && self.form.as_ref().is_some_and(|f| f.envs.len() >= 3) =>
-            {
-                self.demo = Some((scenario.clone(), 2));
-                cx.defer_in(window, move |this, window, cx| {
-                    // Per-environment values (ADR 0027): staging and production hosts.
-                    for (env, host) in [
-                        ("staging", "db.staging.internal"),
-                        ("production", "db.prod.internal"),
-                    ] {
-                        this.form_tab(Some(env.into()), window, cx);
-                        if let Some(i) = this.form.as_ref().and_then(|f| f.input(Field::Host)) {
-                            i.update(cx, |i, cx| i.set_value(host, window, cx));
-                        }
-                    }
-                    let show = (scenario == "form-envs-prod").then(|| "production".to_owned());
-                    this.form_tab(show, window, cx);
-                    if scenario == "form-envs-test" {
-                        cx.defer_in(window, |this, _, cx| this.form_test(cx));
-                    }
-                });
-            }
             0 if self.ctx.is_some()
                 && scenario.starts_with("form")
-                && scenario != "form-saved"
-                && !scenario.starts_with("form-envs") =>
+                && scenario != "form-saved" =>
             {
                 self.demo = Some((scenario.clone(), 1));
                 // Outside render, the way a click opens it.

@@ -136,9 +136,8 @@ async fn coll_tabs(view: &WeakEntity<AppView>, step: &str, cx: &mut AsyncWindowC
     });
 }
 
-/// The Connections window: the demo collection (SQLite, a database on a closed port, a Redis
-/// waiting for sign-in) and a second, untrusted collection under the temp directory; Test all
-/// pressed. Everything is local; nothing touches the keychain.
+/// The Connections sidebar: the demo collection (SQLite, a database on a closed port, a Redis
+/// waiting for sign-in); Test all pressed. Everything is local; nothing touches the keychain.
 async fn conn_window(view: &WeakEntity<AppView>, cx: &mut AsyncWindowContext) {
     let Ok(Some(root)) = view.update(cx, |this, _| this.ws.as_ref().map(|w| w.root.clone())) else {
         return;
@@ -160,25 +159,9 @@ async fn conn_window(view: &WeakEntity<AppView>, cx: &mut AsyncWindowContext) {
         "connections/messaging/session-redis.toml",
         "kind = \"redis\"\nenvironments = [\"local\"]\nurl = \"redis://127.0.0.1:6379\"\npassword_var = \"SESSION_REDIS_PASSWORD\"\n",
     );
-    let other = std::env::temp_dir()
-        .join(format!("rigel-scene-{}", std::process::id()))
-        .join("billing");
-    write(&other, "rigel.toml", "name = \"Billing API\"\n");
-    write(&other, "rigel-project.toml", "name = \"Billing API\"\n");
-    write(
-        &other,
-        "connections/databases/ledger.toml",
-        "kind = \"mysql\"\nhost = \"ledger.internal\"\ndatabase = \"ledger\"\nuser_var = \"LEDGER_USER\"\npassword_var = \"LEDGER_PASSWORD\"\nenvironments = [\"staging\"]\n",
-    );
-    write(
-        &other,
-        "connections/storage/invoices.toml",
-        "kind = \"minio\"\nendpoint = \"http://127.0.0.1:9000\"\nregion = \"us-east-1\"\n",
-    );
-    let _ = view.update_in(cx, |this, window, cx| {
+    let _ = view.update_in(cx, |this, _window, cx| {
         this.set_env(Some(0), cx);
-        this.settings.recent = vec![other];
-        this.toggle_tool(crate::panels::host::Tool::Connections, window, cx);
+        this.show_section(crate::rail::Section::Connections, cx);
     });
     sleep(600).await;
     let _ = view.update(cx, |this, cx| {

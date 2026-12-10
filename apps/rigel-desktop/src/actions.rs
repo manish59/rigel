@@ -61,7 +61,6 @@ actions!(
         ToggleNetCheck,
         PreviewRequest,
         ToggleNetLog,
-        ToggleConnections,
         SaveExample,
         CopyAsCurl,
         GetOAuthToken,

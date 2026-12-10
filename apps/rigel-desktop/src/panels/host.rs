@@ -95,8 +95,9 @@ pub enum Tool {
     Preview,
     /// Network log: every exchange sent, with attempt history (sheet).
     NetLog,
-    /// Every saved connection of the open and recent collections, with Test (sheet).
-    Connections,
+    /// New / Edit connection dialog (sheet): the kind picker, then that kind's form. The list
+    /// of connections is the Connections section of the left sidebar.
+    ConnEdit,
     /// Test services: mail, SMS, webhooks, fake OIDC provider and mocks as one set (sheet).
     Services,
 }
@@ -129,7 +130,7 @@ impl Tool {
             Tool::Vcs => "Version control",
             Tool::Preview => "Preview request",
             Tool::NetLog => "Network log",
-            Tool::Connections => "Connections",
+            Tool::ConnEdit => "Connection",
             Tool::Services => "Test services",
         }
     }
@@ -169,7 +170,7 @@ impl Tool {
             Tool::Vcs => (1240.0, Some(0.9)),
             Tool::Preview => (1100.0, Some(0.86)),
             Tool::NetLog => (1280.0, Some(0.9)),
-            Tool::Connections => (1000.0, Some(0.86)),
+            Tool::ConnEdit => (760.0, Some(0.8)),
             Tool::Services => (1040.0, Some(0.88)),
         }
     }
@@ -195,7 +196,8 @@ pub struct Tools {
     pub database: Entity<DatabaseView>,
     /// Runs window; lives for the whole session so a run keeps going when it is closed.
     pub runs: Entity<RunsView>,
-    /// Connections window; kept for the session so test results survive closing.
+    /// The project's connections (sidebar list, tests) and their New / Edit dialog; kept for
+    /// the session so test results survive closing the dialog.
     pub conns: Entity<super::conn_window::ConnWindow>,
     _conns_sub: Subscription,
     /// Load test window; lives for the whole session so a run keeps going when it is closed.
@@ -279,18 +281,28 @@ impl Tools {
             &conns,
             window,
             |this: &mut AppView, _, ev: &super::conn_window::ConnWindowEvent, window, cx| match ev {
-                super::conn_window::ConnWindowEvent::Open(root) => {
-                    this.close_tool(cx);
-                    this.open_collection_root(root.clone(), window, cx);
+                super::conn_window::ConnWindowEvent::Editor(true) => {
+                    if this.tools.open != Some(Tool::ConnEdit) {
+                        this.close_tool(cx);
+                        this.tools.open = Some(Tool::ConnEdit);
+                    }
+                    cx.notify();
                 }
-                // New / Edit of a database in the Connections window: its own form.
+                super::conn_window::ConnWindowEvent::Editor(false) => {
+                    if this.tools.open == Some(Tool::ConnEdit) {
+                        this.close_tool(cx);
+                    }
+                }
+                // New / Edit of a database: the Database window's own form.
                 super::conn_window::ConnWindowEvent::Database { new, edit } => {
                     this.close_tool(cx);
                     this.toggle_tool(Tool::Database, window, cx);
-                    if *new && this.tools.open == Some(Tool::Database) {
+                    if let Some(kind) = new
+                        && this.tools.open == Some(Tool::Database)
+                    {
                         this.tools
                             .database
-                            .update(cx, |v, cx| v.open_form(window, cx));
+                            .update(cx, |v, cx| v.open_new_of_kind(kind, window, cx));
                     }
                     if let Some(name) = edit
                         && this.tools.open == Some(Tool::Database)
@@ -487,7 +499,7 @@ impl AppView {
             Tool::Spec => self.open_spec(super::spec::Tab::Editor, window, cx),
             Tool::Preview => self.open_preview(window, cx),
             Tool::NetLog => self.open_netlog(None, None, None, window, cx),
-            Tool::Connections => self.open_connections(cx),
+            Tool::ConnEdit => self.tools.open = Some(Tool::ConnEdit),
         }
         cx.notify();
     }
@@ -545,9 +557,10 @@ impl AppView {
         cx.notify();
     }
 
-    /// Open the Connections window: the open collection (with its active environment and
-    /// trust) and every collection in the title bar and the recents.
-    pub(crate) fn open_connections(&mut self, cx: &mut Context<Self>) {
+    /// Point the Connections section at the open project and its active environment and
+    /// read its connections again. With `test`, every connection is tested once read (the
+    /// environment changed).
+    pub(crate) fn sync_conns(&mut self, test: bool, cx: &mut Context<Self>) {
         let scopes = self.scopes();
         let here = self.ws.as_ref().map(|ws| super::conn_window::Here {
             root: ws.root.clone(),
@@ -558,11 +571,9 @@ impl AppView {
             scopes: scopes.clone(),
             trusted: ws.trust.level() == rigel_engine::Trust::Full,
         });
-        let others: Vec<std::path::PathBuf> = self.settings.recent.to_vec();
         self.tools
             .conns
-            .update(cx, |v, cx| v.open(here, others, scopes.local, cx));
-        self.tools.open = Some(Tool::Connections);
+            .update(cx, |v, cx| v.open(here, scopes.local, test, cx));
     }
 
     /// Open the Runs window on the active collection.
@@ -1270,7 +1281,7 @@ impl AppView {
             Tool::Spec => self.tools.spec.clone()?.into_any_element(),
             Tool::Preview => self.preview_body()?,
             Tool::NetLog => self.tools.netlog.clone()?.into_any_element(),
-            Tool::Connections => self.tools.conns.clone().into_any_element(),
+            Tool::ConnEdit => self.tools.conns.clone().into_any_element(),
         };
         // Import, Export and Codegen carry their own Close button.
         let own_close = matches!(
@@ -1311,7 +1322,7 @@ impl AppView {
                         Tool::Vcs => "git-branch",
                         Tool::Preview => "eye",
                         Tool::NetLog => "rows-2",
-                        Tool::Connections => "link",
+                        Tool::ConnEdit => "link",
                         Tool::Services => "cloud",
                         _ => "panel-top",
                     },

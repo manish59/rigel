@@ -141,7 +141,6 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Load Test", ToggleLoad),
                 MenuItem::action("Capture Inbox", ToggleInbox),
                 MenuItem::action("Database", ToggleDatabase),
-                MenuItem::action("Connections Window", ToggleConnections),
                 MenuItem::action("Realtime (WebSocket, SSE…)", ToggleRealtime),
                 MenuItem::action("gRPC", ToggleGrpc),
                 MenuItem::action("Kafka", ToggleKafka),

@@ -41,8 +41,6 @@ pub struct Source {
     pub name: String,
     /// Its file.
     pub config: ConnectionConfig,
-    /// The other collection's environments (plain variables only, never secrets).
-    pub envs: Vec<EnvInfo>,
 }
 
 /// What the picker shows.
@@ -96,13 +94,11 @@ pub fn load_sources(recent: &[PathBuf], current: &Path) -> Vec<Source> {
             continue;
         }
         let collection = collection_name(root);
-        let envs = super::conn::load_envs(root);
         for (name, config) in list {
             out.push(Source {
                 collection: collection.clone(),
                 name,
                 config,
-                envs: envs.clone(),
             });
         }
     }
@@ -205,15 +201,9 @@ impl DatabaseView {
         let taken: Vec<String> = self.conns.iter().map(|(n, _)| n.clone()).collect();
         let name = free_name(&src.name, &taken);
         // A renamed copy gets its own generated variable names (no clash with the
-        // connection that already has the name); `pairs` maps them back to the source's.
-        let (renamed_cfg, pairs) = super::carry::renamed(&src.config, &src.name, &name);
+        // connection that already has the name).
+        let (renamed_cfg, _) = super::carry::renamed(&src.config, &src.name, &name);
         let cfg = &renamed_cfg;
-        let source_var = |v: &str| {
-            pairs
-                .iter()
-                .find(|(_, n)| n == v)
-                .map_or_else(|| v.to_owned(), |(o, _)| o.clone())
-        };
         let sqlite = cfg.kind == "sqlite";
         let opt = |k: &str| cfg.options.get(k).cloned().unwrap_or_default();
         let port = match &cfg.port {
@@ -221,7 +211,7 @@ impl DatabaseView {
             Some(rigel_db::config::PortValue::Text(t)) => t.clone(),
             None => String::new(),
         };
-        let mut values = [
+        let values = [
             (Field::Name, name.clone()),
             (Field::Host, cfg.host.clone().unwrap_or_default()),
             (Field::Port, port),
@@ -257,66 +247,13 @@ impl DatabaseView {
         fi.use_url = cfg.url_var.is_some() && model::offers_url(&cfg.kind);
         fi.existing_secret = false;
         fi.error = None;
-        fi.envs = p.here_envs.clone();
         fi.environments = environments;
         fi.base = Some(base_config(cfg));
         fi.copied_from = Some(src.collection.clone());
-        // Default values and the source's per-environment sections (ADR 0027); never
-        // credentials.
-        let mut tabs: crate::widgets::env_tabs::EnvTabs<Field> =
-            crate::widgets::env_tabs::EnvTabs::new(
-                p.here_envs
-                    .iter()
-                    .map(|e| crate::widgets::env_tabs::EnvTab {
-                        name: e.name.clone(),
-                        production: e.production,
-                    })
-                    .collect(),
-            );
+        // The values as they are (a `{{variable}}` stays one); never credentials.
         for (f, v) in &values {
-            tabs.defaults.insert(*f, v.clone());
+            fi.tabs.defaults.insert(*f, v.clone());
         }
-        // A legacy `{{variable}}` value becomes per-environment values: the source's
-        // environment of the same name (plain variables only: secrets are never read).
-        let mut legacy = Vec::new();
-        for (f, v) in values.iter_mut() {
-            let Some(var) = model::whole_ref(v).map(str::to_owned) else {
-                continue;
-            };
-            let o = source_var(&var);
-            for here in &p.here_envs {
-                let found = src
-                    .envs
-                    .iter()
-                    .find(|e| rigel_model::connection::same_env(&e.name, &here.name))
-                    .and_then(|e| e.vars.iter().find(|(k, _)| *k == o))
-                    .map(|(_, val)| val.clone());
-                if let Some(val) = found {
-                    legacy.push((here.name.clone(), *f, val));
-                }
-            }
-            v.clear();
-            tabs.defaults.insert(*f, String::new());
-        }
-        for (env, f, val) in legacy {
-            if let Some(key) = tabs.add_env(&env) {
-                tabs.overrides.entry(key).or_default().insert(f, val);
-            }
-        }
-        // Only environments this collection has (like the legacy tag).
-        for env in cfg.env.keys().filter(|e| {
-            p.here_envs
-                .iter()
-                .any(|h| rigel_model::connection::same_env(&h.name, e))
-        }) {
-            if let Some(key) = tabs.add_env(env) {
-                tabs.overrides
-                    .entry(key)
-                    .or_default()
-                    .extend(model::section_values(cfg, env));
-            }
-        }
-        fi.tabs = tabs;
         for (f, v) in values {
             if let Some(i) = fi.input(f).cloned() {
                 i.update(cx, |i, cx| i.set_value(v, window, cx));
