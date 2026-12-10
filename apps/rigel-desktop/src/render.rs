@@ -16,6 +16,9 @@ use crate::ui::{empty_state, kbd, mod_key};
 
 impl AppView {
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_hidden_folders(cx) {
+            return;
+        }
         if self.dismiss_opening(window, cx)
             || self.close_bulk_import(cx)
             || self.close_export_dialog(cx)

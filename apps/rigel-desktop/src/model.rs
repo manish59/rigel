@@ -86,6 +86,8 @@ pub struct Settings {
     pub default_script_lang: rigel_model::ScriptLang,
     /// The main window's last bounds (restored, clamped to the screen, at startup).
     pub window: Option<crate::window_size::WinRect>,
+    /// The display (its stable id) the main window was on; the bounds are relative to it.
+    pub window_display: Option<String>,
     /// The main window was maximized when it closed.
     pub window_maximized: bool,
     /// Each tool window's last size in px (before UI scale), by window title.
@@ -134,6 +136,7 @@ impl Default for Settings {
             projects: Vec::new(),
             default_script_lang: rigel_model::ScriptLang::Python,
             window: None,
+            window_display: None,
             window_maximized: false,
             tool_sizes: Default::default(),
         }

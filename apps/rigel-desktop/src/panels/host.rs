@@ -134,6 +134,11 @@ impl Tool {
         }
     }
 
+    /// Stable key of this window in the settings (not its display title).
+    pub fn key(self) -> String {
+        format!("{self:?}")
+    }
+
     /// Sheets are centered and modal; drawers hug the right edge.
     fn is_sheet(self) -> bool {
         !matches!(self, Tool::History | Tool::Console | Tool::Examples)
@@ -225,19 +230,27 @@ pub struct Tools {
     pub(crate) netlog_sub: Option<Subscription>,
     /// The response pane's attempts list is expanded.
     pub(crate) attempts_open: bool,
-    /// An edge of the open sheet or drawer is being dragged (BUG-015).
-    pub(crate) resize: Option<Resize>,
-    /// A drag just ended: the click that follows must not close the sheet.
-    just_resized: bool,
 }
 
-/// A resize drag of the open tool window.
+/// The payload of a drag on an edge of a tool window (BUG-015). gpui delivers the moves to
+/// `on_drag_move` wherever the pointer is and ends the drag on mouse-up anywhere.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Resize {
+pub(crate) struct ResizeDrag {
+    /// The window being resized.
+    pub(crate) tool: Tool,
     /// Axes the pointer moves (width, height).
-    grab: (bool, bool),
+    pub(crate) grab: (bool, bool),
     /// A side drawer (its left edge) instead of a centered sheet.
-    drawer: bool,
+    pub(crate) drawer: bool,
+}
+
+/// The empty drag ghost of a resize (the cursor shows the resize).
+struct NoGhost;
+
+impl gpui::Render for NoGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
 }
 
 impl Tools {
@@ -345,8 +358,6 @@ impl Tools {
             netlog: None,
             netlog_sub: None,
             attempts_open: false,
-            resize: None,
-            just_resized: false,
         }
     }
 }
@@ -1186,59 +1197,39 @@ impl AppView {
 
     // ---- rendering -------------------------------------------------------------
 
-    /// Follow the pointer while an edge of the open tool window is dragged; the new size
-    /// is remembered for this kind of window.
+    /// Follow the pointer while an edge of a tool window is dragged; the new size is
+    /// remembered for this kind of window.
     fn drag_tool_edge(
         &mut self,
-        e: &gpui::MouseMoveEvent,
+        e: &gpui::DragMoveEvent<ResizeDrag>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(r), Some(tool)) = (self.tools.resize, self.tools.open) else {
-            return;
-        };
-        if e.pressed_button != Some(gpui::MouseButton::Left) {
-            self.end_tool_resize(cx);
-            return;
-        }
+        let r = *e.drag(cx);
         let win = window.viewport_size();
-        let win = (win.width.as_f32(), win.height.as_f32());
-        let scale = crate::theme::ui_scale();
-        let (dw, dh) = tool.size();
-        let cur = self
-            .settings
-            .tool_sizes
-            .get(tool.title())
-            .copied()
-            .unwrap_or((dw, dh.map_or(0.0, |f| f * win.1 / scale)));
-        let new = if r.drawer {
-            let w = crate::window_size::fit_drawer(
-                (win.0 - e.position.x.as_f32()) / scale,
-                win.0 / scale,
-            );
-            (w, cur.1)
-        } else {
-            crate::window_size::drag_sheet(
-                (e.position.x.as_f32(), e.position.y.as_f32()),
-                win,
-                r.grab,
-                cur,
-                scale,
-            )
-        };
-        self.settings
-            .tool_sizes
-            .insert(tool.title().to_owned(), new);
+        let pointer = (e.event.position.x.as_f32(), e.event.position.y.as_f32());
+        self.resize_tool_to(r, pointer, (win.width.as_f32(), win.height.as_f32()));
+        self.save_settings_soon(cx);
         cx.notify();
     }
 
-    /// The edge drag ended: keep the size.
-    fn end_tool_resize(&mut self, cx: &mut Context<Self>) {
-        if self.tools.resize.take().is_some() {
-            self.tools.just_resized = true;
-            self.save_settings();
-            cx.notify();
-        }
+    /// Set the remembered size of `r.tool` for a pointer at `pointer` in a window of `win` px.
+    pub(crate) fn resize_tool_to(&mut self, r: ResizeDrag, pointer: (f32, f32), win: (f32, f32)) {
+        let scale = crate::theme::ui_scale();
+        let (dw, dh) = r.tool.size();
+        let cur = self
+            .settings
+            .tool_sizes
+            .get(&r.tool.key())
+            .copied()
+            .unwrap_or((dw, dh.map_or(0.0, |f| f * win.1 / scale)));
+        let new = if r.drawer {
+            let w = crate::window_size::fit_drawer((win.0 - pointer.0) / scale, win.0 / scale);
+            (w, cur.1)
+        } else {
+            crate::window_size::drag_sheet(pointer, win, r.grab, cur, scale)
+        };
+        self.settings.tool_sizes.insert(r.tool.key(), new);
     }
 
     /// The open tool window (with a scrim for sheets).
@@ -1347,47 +1338,73 @@ impl AppView {
         let win = window.viewport_size();
         let scale = crate::theme::ui_scale();
         let avail = (win.width.as_f32() / scale, win.height.as_f32() / scale);
-        let saved = self.settings.tool_sizes.get(tool.title()).copied();
-        let grip = |grab: (bool, bool), drawer: bool, cx: &mut Context<Self>| {
-            let d = div().absolute().occlude().on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| {
-                    this.tools.resize = Some(Resize { grab, drawer });
-                    cx.stop_propagation();
-                }),
-            );
-            match grab {
-                (true, false) => d.top(s(14.)).bottom(s(14.)).w(s(6.)).cursor_col_resize(),
-                (false, true) => d.left(s(14.)).right(s(14.)).h(s(6.)).cursor_row_resize(),
-                _ => d.size(s(14.)).cursor_nwse_resize(),
+        let saved = self.settings.tool_sizes.get(&tool.key()).copied();
+        // Grips sit just outside the panel (the scrollbar and the close button stay
+        // clickable) and let the wheel through.
+        let grip = |name: &'static str, grab: (bool, bool), drawer: bool| {
+            let d = crate::qa::idiv(name)
+                .absolute()
+                .block_mouse_except_scroll()
+                .on_drag(
+                    ResizeDrag { tool, grab, drawer },
+                    |_: &ResizeDrag, _, _, cx| cx.new(|_| NoGhost),
+                );
+            let e = gpui::px(-5.);
+            let d = match grab {
+                (true, false) => d.top_0().bottom_0().w(gpui::px(5.)).cursor_col_resize(),
+                (false, true) => d.left_0().right_0().h(gpui::px(5.)).cursor_row_resize(),
+                _ => d.size(gpui::px(10.)).cursor_nwse_resize(),
+            };
+            match name {
+                "tool-grip-r" => d.right(e),
+                "tool-grip-l" => d.left(e),
+                "tool-grip-t" => d.top(e),
+                "tool-grip-b" => d.bottom(e),
+                "tool-grip-rb" => d.right(e).bottom(e),
+                "tool-grip-lb" => d.left(e).bottom(e),
+                "tool-grip-rt" => d.right(e).top(e),
+                _ => d.left(e).top(e),
             }
         };
-        let mut panel = div()
-            .relative()
+        let panel = div()
             .flex()
             .flex_col()
             .overflow_hidden()
+            .w_full()
+            .flex_1()
+            .min_h_0()
             .bg(p.c(p.panel))
             .border_1()
             .border_color(p.c(p.border))
             .shadow_lg()
             .children(bar)
             .child(div().flex_1().min_h_0().child(body));
-        if tool.is_sheet() {
-            // Every edge and corner resizes the centered sheet.
-            panel = panel
-                .child(grip((true, false), false, cx).right_0())
-                .child(grip((true, false), false, cx).left_0())
-                .child(grip((false, true), false, cx).top_0())
-                .child(grip((false, true), false, cx).bottom_0())
-                .child(grip((true, true), false, cx).right_0().bottom_0())
-                .child(grip((true, true), false, cx).left_0().bottom_0())
-                .child(grip((true, true), false, cx).right_0().top_0())
-                .child(grip((true, true), false, cx).left_0().top_0());
-        } else {
-            panel = panel.child(grip((true, false), true, cx).top_0().bottom_0().left_0());
-        }
         let el = if tool.is_sheet() {
+            let sheet = crate::qa::idiv("tool-sheet")
+                .relative()
+                .flex()
+                .flex_col()
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .max_w(gpui::relative(0.96))
+                .max_h(gpui::relative(0.92))
+                .child(panel.rounded(s(radius::L)))
+                // Every edge and corner resizes the centered sheet.
+                .child(grip("tool-grip-r", (true, false), false))
+                .child(grip("tool-grip-l", (true, false), false))
+                .child(grip("tool-grip-t", (false, true), false))
+                .child(grip("tool-grip-b", (false, true), false))
+                .child(grip("tool-grip-rb", (true, true), false))
+                .child(grip("tool-grip-lb", (true, true), false))
+                .child(grip("tool-grip-rt", (true, true), false))
+                .child(grip("tool-grip-lt", (true, true), false));
+            let sheet = match saved {
+                // A remembered size (height 0: it fits its content).
+                Some((sw, sh)) => {
+                    let (fw, fh) = crate::window_size::fit_sheet((sw, sh.max(1.0)), avail);
+                    sheet.w(s(fw)).when(sh > 0.0, |d| d.h(s(fh)))
+                }
+                None => sheet.w(s(w)).when_some(h, |d, h| d.h(gpui::relative(h))),
+            };
             div()
                 .id("tool-scrim")
                 .absolute()
@@ -1400,56 +1417,34 @@ impl AppView {
                 .items_center()
                 .justify_center()
                 .on_click(cx.listener(|this, _, _, cx| {
-                    if std::mem::take(&mut this.tools.just_resized) {
-                        return;
-                    }
                     this.close_tool(cx);
                 }))
-                .on_mouse_move(
-                    cx.listener(move |this, e: &gpui::MouseMoveEvent, window, cx| {
+                .on_drag_move(cx.listener(
+                    |this, e: &gpui::DragMoveEvent<ResizeDrag>, window, cx| {
                         this.drag_tool_edge(e, window, cx)
-                    }),
-                )
-                .on_mouse_up(
-                    gpui::MouseButton::Left,
-                    cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| this.end_tool_resize(cx)),
-                )
-                .child({
-                    let sheet = panel
-                        .id("tool-sheet")
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .rounded(s(radius::L))
-                        .max_w(gpui::relative(0.96))
-                        .max_h(gpui::relative(0.92));
-                    match saved {
-                        // A remembered size (height 0: it fits its content).
-                        Some((sw, sh)) => {
-                            let (fw, fh) = crate::window_size::fit_sheet((sw, sh.max(1.0)), avail);
-                            sheet.w(s(fw)).when(sh > 0.0, |d| d.h(s(fh)))
-                        }
-                        None => sheet.w(s(w)).when_some(h, |d, h| d.h(gpui::relative(h))),
-                    }
-                })
+                    },
+                ))
+                .child(sheet)
                 .into_any_element()
         } else {
             let dw = crate::window_size::fit_drawer(saved.map_or(w, |(sw, _)| sw), avail.0);
-            panel
+            div()
                 .id("tool-drawer")
                 .absolute()
                 .top(s(40.))
                 .right_0()
                 .bottom(s(26.))
                 .w(s(dw))
+                .flex()
+                .flex_col()
                 .occlude()
-                .on_mouse_move(
-                    cx.listener(move |this, e: &gpui::MouseMoveEvent, window, cx| {
+                .on_drag_move(cx.listener(
+                    |this, e: &gpui::DragMoveEvent<ResizeDrag>, window, cx| {
                         this.drag_tool_edge(e, window, cx)
-                    }),
-                )
-                .on_mouse_up(
-                    gpui::MouseButton::Left,
-                    cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| this.end_tool_resize(cx)),
-                )
+                    },
+                ))
+                .child(panel)
+                .child(grip("tool-grip-l", (true, false), true))
                 .into_any_element()
         };
         Some(deferred(el).into_any_element())

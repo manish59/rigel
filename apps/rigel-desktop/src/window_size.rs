@@ -31,14 +31,6 @@ pub struct WinRect {
 }
 
 impl WinRect {
-    fn center(&self) -> (f32, f32) {
-        (self.x + self.w / 2.0, self.y + self.h / 2.0)
-    }
-
-    fn contains(&self, p: (f32, f32)) -> bool {
-        p.0 >= self.x && p.0 < self.x + self.w && p.1 >= self.y && p.1 < self.y + self.h
-    }
-
     fn finite(&self) -> bool {
         [self.x, self.y, self.w, self.h]
             .iter()
@@ -46,15 +38,11 @@ impl WinRect {
     }
 }
 
-/// The remembered main window bounds, fitted to the current screens: the screen holding the
-/// window's center (else the first one), a size between the minimum and that screen, and a
-/// position that keeps the whole window on it. `None` when nothing usable was saved.
-pub fn fit_main(saved: Option<WinRect>, screens: &[WinRect]) -> Option<WinRect> {
+/// The remembered main window bounds fitted to `screen`: a size between the minimum and the
+/// screen, and a position that keeps the whole window on it. `None` when nothing usable was
+/// saved. `screen` must be the screen the window opens on, never another one.
+pub fn fit_main(saved: Option<WinRect>, screen: &WinRect) -> Option<WinRect> {
     let saved = saved.filter(WinRect::finite)?;
-    let screen = screens
-        .iter()
-        .find(|s| s.contains(saved.center()))
-        .or_else(|| screens.first())?;
     let w = saved.w.clamp(MIN_MAIN.0.min(screen.w), screen.w);
     let h = saved.h.clamp(MIN_MAIN.1.min(screen.h), screen.h);
     let x = saved
@@ -64,6 +52,24 @@ pub fn fit_main(saved: Option<WinRect>, screens: &[WinRect]) -> Option<WinRect> 
         .y
         .clamp(screen.y, (screen.y + screen.h - h).max(screen.y));
     Some(WinRect { x, y, w, h })
+}
+
+/// The screen the main window opens on: the saved display when it is still connected (its index
+/// in `screens`, each `(stable id, bounds)`), else the primary screen with no display request.
+pub fn choose_screen(
+    saved: Option<&str>,
+    screens: &[(Option<String>, WinRect)],
+    primary: WinRect,
+) -> (WinRect, Option<usize>) {
+    let found = saved.and_then(|id| {
+        screens
+            .iter()
+            .position(|(sid, _)| sid.as_deref() == Some(id))
+    });
+    match found {
+        Some(i) => (screens[i].1, Some(i)),
+        None => (primary, None),
+    }
 }
 
 /// A tool sheet's size kept inside the window: at least [`MIN_SHEET`] (or the window, when it
@@ -131,6 +137,29 @@ impl AppView {
             this.remember_window(window, cx);
         })
         .detach();
+        // The last moves (still inside the debounce) are written when the app quits.
+        cx.on_app_quit(|this, _| {
+            this.save_settings();
+            async {}
+        })
+        .detach();
+    }
+
+    /// Write the settings once changes (a drag, a resize) have stopped for a moment.
+    pub fn save_settings_soon(&mut self, cx: &mut Context<Self>) {
+        let n = SAVE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(600))
+                .await;
+            this.update(cx, |this, _| {
+                if SAVE_GEN.load(std::sync::atomic::Ordering::Relaxed) == n {
+                    this.save_settings();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn remember_window(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -149,24 +178,20 @@ impl AppView {
         if !r.finite() || r.w < 200.0 || r.h < 200.0 {
             return;
         }
-        if self.settings.window == Some(r) && self.settings.window_maximized == maximized {
+        let display = window
+            .display(cx)
+            .and_then(|d| d.uuid().ok())
+            .map(|u| u.to_string());
+        if self.settings.window == Some(r)
+            && self.settings.window_maximized == maximized
+            && self.settings.window_display == display
+        {
             return;
         }
         self.settings.window = Some(r);
+        self.settings.window_display = display;
         self.settings.window_maximized = maximized;
-        let n = SAVE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        cx.spawn(async move |this, cx| {
-            let _ = crate::exec::runtime()
-                .spawn(async { tokio::time::sleep(std::time::Duration::from_millis(600)).await })
-                .await;
-            this.update(cx, |this, _| {
-                if SAVE_GEN.load(std::sync::atomic::Ordering::Relaxed) == n {
-                    this.save_settings();
-                }
-            })
-            .ok();
-        })
-        .detach();
+        self.save_settings_soon(cx);
     }
 }
 
@@ -192,7 +217,8 @@ mod tests {
         };
         s.window = Some(r);
         s.window_maximized = true;
-        s.tool_sizes.insert("Kafka".into(), (900.0, 600.0));
+        s.tool_sizes
+            .insert(crate::panels::host::Tool::Kafka.key(), (900.0, 600.0));
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
         s.save(&path);
@@ -200,19 +226,19 @@ mod tests {
         assert_eq!(back.window, Some(r));
         assert!(back.window_maximized);
         assert_eq!(back.tool_sizes.get("Kafka"), Some(&(900.0, 600.0)));
-        assert_eq!(fit_main(back.window, &[SCREEN]), Some(r));
+        assert_eq!(fit_main(back.window, &SCREEN), Some(r));
     }
 
     #[test]
-    fn a_saved_window_is_clamped_to_the_screen() {
-        // Saved on a bigger, other screen: shrinks and moves back on.
+    fn a_saved_window_is_clamped_to_its_screen() {
+        // Saved on a bigger screen: shrinks and moves back on.
         let big = WinRect {
             x: 3000.0,
             y: -200.0,
             w: 4000.0,
             h: 2400.0,
         };
-        let r = fit_main(Some(big), &[SCREEN]).unwrap();
+        let r = fit_main(Some(big), &SCREEN).unwrap();
         assert!(r.x >= 0.0 && r.x + r.w <= 1920.0);
         assert!(r.y >= 0.0 && r.y + r.h <= 1080.0);
         // Too small: raised to the minimum.
@@ -222,33 +248,46 @@ mod tests {
             w: 100.0,
             h: 100.0,
         };
-        let r = fit_main(Some(tiny), &[SCREEN]).unwrap();
+        let r = fit_main(Some(tiny), &SCREEN).unwrap();
         assert_eq!((r.w, r.h), MIN_MAIN);
-        // Nothing saved, or no screen: the default placement applies.
-        assert_eq!(fit_main(None, &[SCREEN]), None);
-        assert_eq!(fit_main(Some(tiny), &[]), None);
+        assert_eq!(fit_main(None, &SCREEN), None);
         let nan = WinRect {
             x: f32::NAN,
             ..tiny
         };
-        assert_eq!(fit_main(Some(nan), &[SCREEN]), None);
+        assert_eq!(fit_main(Some(nan), &SCREEN), None);
     }
 
     #[test]
-    fn the_screen_holding_the_window_wins() {
-        let right = WinRect {
-            x: 1920.0,
+    fn the_saved_display_is_used_only_while_it_is_connected() {
+        // macOS: every display's bounds start at (0, 0) and window bounds are relative to it.
+        let external = WinRect {
+            x: 0.0,
             y: 0.0,
-            w: 1280.0,
-            h: 800.0,
+            w: 2560.0,
+            h: 1440.0,
         };
+        let screens = [
+            (Some("laptop".to_owned()), SCREEN),
+            (Some("external".to_owned()), external),
+        ];
+        let (s, ix) = choose_screen(Some("external"), &screens, SCREEN);
+        assert_eq!((s, ix), (external, Some(1)));
+        // A window saved on the external screen fits there, not the laptop screen.
         let saved = WinRect {
-            x: 2000.0,
-            y: 50.0,
-            w: 1000.0,
-            h: 700.0,
+            x: 100.0,
+            y: 100.0,
+            w: 2400.0,
+            h: 1300.0,
         };
-        assert_eq!(fit_main(Some(saved), &[SCREEN, right]), Some(saved));
+        assert_eq!(fit_main(Some(saved), &s), Some(saved));
+        // Unplugged: the primary screen, no display request, and the window is clamped to it.
+        let (s, ix) = choose_screen(Some("external"), &screens[..1], SCREEN);
+        assert_eq!((s, ix), (SCREEN, None));
+        let r = fit_main(Some(saved), &s).unwrap();
+        assert!(r.x + r.w <= 1920.0 && r.y + r.h <= 1080.0);
+        // Nothing saved: the primary screen.
+        assert_eq!(choose_screen(None, &screens, SCREEN), (SCREEN, None));
     }
 
     #[test]

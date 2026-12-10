@@ -166,6 +166,17 @@ impl WsAct {
     }
 }
 
+/// The folder just hidden, with the project it was hidden from and the toast that offers Undo.
+#[derive(Clone)]
+pub(crate) struct UndoHide {
+    /// The project root.
+    pub project: PathBuf,
+    /// The hidden top-level folder.
+    pub folder: PathBuf,
+    /// The toast text (Undo shows only while this toast is up).
+    pub msg: String,
+}
+
 /// The filter over the other top-level folders.
 #[derive(Default)]
 pub(crate) struct WsFilter {
@@ -202,7 +213,7 @@ pub struct WsHost {
     /// The project settings dialog (`project_settings.rs`).
     pub(crate) project_settings: Option<crate::project_settings::ProjectSettings>,
     /// The folder just hidden and the toast text that offers Undo for it.
-    pub(crate) undo_hide: Option<(PathBuf, String)>,
+    pub(crate) undo_hide: Option<UndoHide>,
     /// The "Hidden folders" list is open.
     pub(crate) hidden_list: bool,
     next_gen: u64,
@@ -614,6 +625,15 @@ impl AppView {
             .ws_pref(&folder)
             .map(|p| p.hidden.clone())
             .unwrap_or_default();
+        // An Undo offered for another project is void.
+        if self
+            .wsh
+            .undo_hide
+            .as_ref()
+            .is_some_and(|u| u.project != folder)
+        {
+            self.wsh.undo_hide = None;
+        }
         let mut old: HashMap<PathBuf, Member> = HashMap::new();
         let mut open = HashSet::new();
         if let Some(v) = self.wsh.view.take()
@@ -1019,7 +1039,11 @@ impl AppView {
         self.save_settings();
         self.rebuild_rows(cx);
         let msg = format!("{name} hidden from the tree");
-        self.wsh.undo_hide = Some((root, msg.clone()));
+        self.wsh.undo_hide = Some(UndoHide {
+            project: folder.clone(),
+            folder: root,
+            msg: msg.clone(),
+        });
         self.toast(msg, cx);
         cx.notify();
     }
@@ -1061,18 +1085,22 @@ impl AppView {
     }
 
     /// Close the "Hidden folders" list.
-    pub fn close_hidden_folders(&mut self, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.wsh.hidden_list) {
+    pub fn close_hidden_folders(&mut self, cx: &mut Context<Self>) -> bool {
+        let was = std::mem::take(&mut self.wsh.hidden_list);
+        if was {
             cx.notify();
         }
+        was
     }
 
     /// The Undo link of the "hidden from the tree" toast (`None` for other toasts).
     pub fn hide_undo_link(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let (root, msg) = self.wsh.undo_hide.clone()?;
-        if self.toast.as_deref() != Some(msg.as_str()) {
+        let u = self.wsh.undo_hide.clone()?;
+        let same_project = self.wsh.view.as_ref().is_some_and(|v| v.root == u.project);
+        if !same_project || self.toast.as_deref() != Some(u.msg.as_str()) {
             return None;
         }
+        let root = u.folder;
         let p = pal(cx);
         Some(
             crate::qa::idiv("toast-undo-hide")
@@ -1153,7 +1181,9 @@ impl AppView {
                     .justify_center()
                     .on_mouse_down(
                         gpui::MouseButton::Left,
-                        cx.listener(|this, _, _, cx| this.close_hidden_folders(cx)),
+                        cx.listener(|this, _, _, cx| {
+                            this.close_hidden_folders(cx);
+                        }),
                     )
                     .child(
                         crate::qa::idiv("hidden-folders")
@@ -1217,7 +1247,7 @@ impl AppView {
                                         )
                                         .on_click(
                                             cx.listener(|this, _, _, cx| {
-                                                this.close_hidden_folders(cx)
+                                                this.close_hidden_folders(cx);
                                             }),
                                         ),
                                     ),

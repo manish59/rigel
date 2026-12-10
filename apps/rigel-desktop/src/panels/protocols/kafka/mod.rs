@@ -799,8 +799,8 @@ impl KafkaView {
         );
         if named {
             return col.child(help(
-                "Connect uses the top bar's Connect button. The saved connection's values \
-                 are read-only here.",
+                "To change these values, edit the saved connection. Connect with the \
+                 Connect button in the top bar.",
             ));
         }
         col = col

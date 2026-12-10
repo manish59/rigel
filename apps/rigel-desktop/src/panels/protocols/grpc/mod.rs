@@ -398,10 +398,10 @@ impl GrpcView {
             ));
         if self.security != Security::Plaintext {
             col = col
-                .child(field("CA certificate", boxed(&self.ca, p), p))
-                .child(field("Client certificate", boxed(&self.cert, p), p))
-                .child(field("Client key", boxed(&self.key, p), p))
-                .child(field("Server name override", boxed(&self.domain, p), p));
+                .child(boxed(&self.ca, p))
+                .child(boxed(&self.cert, p))
+                .child(boxed(&self.key, p))
+                .child(boxed(&self.domain, p));
         }
         if self.security == Security::TlsInsecure {
             col = col.child(
@@ -432,12 +432,12 @@ impl GrpcView {
         ));
         if self.source == SchemaSource::Proto {
             col = col
-                .child(div().debug_selector(|| "grpc-protos".into()).child(field(
-                    ".proto files",
-                    boxed(&self.protos, p),
-                    p,
-                )))
-                .child(field("Include paths", boxed(&self.includes, p), p));
+                .child(
+                    div()
+                        .debug_selector(|| "grpc-protos".into())
+                        .child(boxed(&self.protos, p)),
+                )
+                .child(boxed(&self.includes, p));
         }
         col.child(
             div()
