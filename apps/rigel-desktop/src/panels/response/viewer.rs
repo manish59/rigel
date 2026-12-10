@@ -47,9 +47,32 @@ struct Find {
     _sub: Subscription,
 }
 
+/// A first page shown while the whole document is indexed in the background.
+#[derive(Clone)]
+pub struct Pending {
+    /// Estimated line count of the whole document (sizes the scrollbar).
+    pub lines: usize,
+    /// Work done so far, in the units of `total`.
+    pub done: Arc<std::sync::atomic::AtomicU64>,
+    /// Work in all (0: unknown).
+    pub total: u64,
+}
+
+impl Pending {
+    /// Percent done (0-99 while running).
+    pub fn percent(&self) -> u64 {
+        if self.total == 0 {
+            return 0;
+        }
+        (self.done.load(std::sync::atomic::Ordering::Relaxed) * 100 / self.total).min(99)
+    }
+}
+
 /// A read-only, selectable, searchable text viewer over a [`Doc`].
 pub struct Viewer {
     doc: Arc<Doc>,
+    /// Showing a first page; the whole document replaces it when indexed.
+    pending: Option<Pending>,
     /// Vertical scroll state of the line list.
     pub scroll: UniformListScrollHandle,
     h_off: f32,
@@ -78,6 +101,7 @@ impl Viewer {
     pub fn new(doc: Arc<Doc>, cx: &mut Context<Self>) -> Self {
         Self {
             doc,
+            pending: None,
             scroll: UniformListScrollHandle::new(),
             h_off: 0.0,
             sel: None,
@@ -97,11 +121,17 @@ impl Viewer {
     }
 
     /// Start indexing the document's folds in the background.
-    fn with_folds(self, cx: &mut Context<Self>) -> Self {
+    fn with_folds(mut self, cx: &mut Context<Self>) -> Self {
+        self.start_folds(cx);
+        self
+    }
+
+    /// Start indexing the folds of the current document.
+    fn start_folds(&mut self, cx: &mut Context<Self>) {
         let doc = self.doc.clone();
         let n = doc.line_count();
         if !(3..=FOLD_MAX_LINES).contains(&n) {
-            return self;
+            return;
         }
         let head: String = doc.text.chars().take(2048).collect();
         let lang = if doc.is_json {
@@ -110,15 +140,20 @@ impl Viewer {
             Language::sniff(&head)
         };
         if lang == Language::Text {
-            return self;
+            return;
         }
+        let for_doc = Arc::downgrade(&doc);
         let job = runtime().spawn_blocking(move || {
             FoldIndex::from_lines((0..doc.line_count()).map(|i| doc.line(i)), lang)
         });
         cx.spawn(async move |this, cx| {
             if let Ok(idx) = job.await {
                 this.update(cx, |this, cx| {
-                    if !idx.all().is_empty() {
+                    // Folds of a first page that was replaced meanwhile are stale.
+                    let same = for_doc
+                        .upgrade()
+                        .is_some_and(|d| Arc::ptr_eq(&d, &this.doc));
+                    if same && !idx.all().is_empty() {
                         this.folds = Some(Arc::new(idx));
                         cx.notify();
                     }
@@ -127,7 +162,6 @@ impl Viewer {
             }
         })
         .detach();
-        self
     }
 
     /// Fold ranges of the document, once indexed.
@@ -142,9 +176,39 @@ impl Viewer {
         &self.fold
     }
 
-    /// Visible rows (lines minus folded ones).
-    fn rows(&self) -> usize {
-        self.fold.visible_rows(self.doc.line_count())
+    /// Visible rows (lines minus folded ones; a first page is padded to the
+    /// estimated size of the whole document).
+    pub(crate) fn rows(&self) -> usize {
+        let rows = self.fold.visible_rows(self.doc.line_count());
+        match &self.pending {
+            Some(p) => rows.max(p.lines),
+            None => rows,
+        }
+    }
+
+    /// Show the document as a first page of a larger one being indexed.
+    pub fn set_pending(&mut self, pending: Option<Pending>, cx: &mut Context<Self>) {
+        self.pending = pending;
+        cx.notify();
+    }
+
+    /// The first page is showing; Find and Copy all wait for the full index.
+    pub fn pending(&self) -> Option<&Pending> {
+        self.pending.as_ref()
+    }
+
+    /// Swap in the whole document (keeps the scroll position and selection,
+    /// reruns Find, re-indexes folds).
+    pub fn replace_doc(&mut self, doc: Arc<Doc>, cx: &mut Context<Self>) {
+        self.doc = doc;
+        self.pending = None;
+        self.folds = None;
+        self.fold = FoldState::new();
+        self.start_folds(cx);
+        if let Some(q) = self.find.as_ref().map(|f| f.query.clone()) {
+            self.run_find(q, cx);
+        }
+        cx.notify();
     }
 
     /// Fold or unfold the range starting on `line`.
@@ -203,8 +267,13 @@ impl Viewer {
     pub fn copy_text(&self) -> String {
         match self.sel {
             Some((a, b)) if a != b => self.doc.slice(a, b),
-            _ => self.doc.text.clone(),
+            _ => self.doc.text.to_string(),
         }
+    }
+
+    /// Some text is selected.
+    pub fn has_selection(&self) -> bool {
+        self.sel.is_some_and(|(a, b)| a != b)
     }
 
     fn select_all(&mut self, cx: &mut Context<Self>) {
@@ -277,7 +346,9 @@ impl Viewer {
         let Some(f) = &mut self.find else { return };
         f.query = query.clone();
         f.error = None;
-        if query.is_empty() {
+        if query.is_empty() || self.pending.is_some() {
+            // While indexing, the search box says so; the query runs on the
+            // whole document once it is ready (`replace_doc`).
             f.matches = Arc::new(Vec::new());
             f.cur = 0;
             cx.notify();
@@ -654,6 +725,18 @@ impl Render for Viewer {
                     range
                         .map(|row| {
                             let line = ctx.fold.row_to_line(row);
+                            if line >= ctx.doc.line_count() {
+                                // Past the first page: the rest is being indexed.
+                                return div()
+                                    .h(px(ctx.line_h))
+                                    .w_full()
+                                    .pl(px(ctx.gutter))
+                                    .text_size(px(ctx.size))
+                                    .text_color(ctx.p.c(ctx.p.faint))
+                                    .when(line == ctx.doc.line_count(), |d| {
+                                        d.child("\u{2026} loading")
+                                    });
+                            }
                             let arrow = ctx
                                 .folds
                                 .as_ref()
@@ -712,6 +795,8 @@ impl Render for Viewer {
             let total = f.matches.len();
             let status = if let Some(e) = &f.error {
                 e.clone()
+            } else if let Some(pd) = &self.pending {
+                format!("Indexing\u{2026} {}%", pd.percent())
             } else if f.query.is_empty() {
                 String::new()
             } else if total == 0 {

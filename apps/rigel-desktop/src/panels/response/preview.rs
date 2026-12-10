@@ -260,12 +260,7 @@ pub struct PreviewView {
 impl PreviewView {
     /// Build the preview for `r` (`kind` from [`kind_of`]).
     pub fn new(r: &Resp, kind: PreviewKind, cx: &mut Context<Self>) -> Self {
-        // Cached restores keep no raw body: fall back to the stored text.
-        let bytes: &[u8] = if r.body.is_empty() {
-            r.doc.text.as_bytes()
-        } else {
-            &r.body
-        };
+        let bytes: &[u8] = &r.body;
         let mut v = Self {
             kind,
             image: None,

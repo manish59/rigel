@@ -1,13 +1,100 @@
 //! JSON helpers: streaming pretty-printer, line index, token highlighter and
 //! the deterministic 50 MB benchmark document generator.
+//!
+//! A [`Doc`] holds its text in memory ([`DocText::Owned`]) or shares bytes it
+//! does not own ([`DocText::Shared`]): a memory-mapped response body, or a
+//! pretty-printed copy written to a scratch file and mapped. Large responses
+//! (BUG-012) never have their whole pretty text in memory.
 
 use std::fmt::Write as _;
 use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+
+/// Bytes a [`Doc`] can share without copying (a mapped file, a cached body).
+pub trait ByteSource: Send + Sync {
+    /// The bytes.
+    fn bytes(&self) -> &[u8];
+}
+
+impl ByteSource for bytes::Bytes {
+    fn bytes(&self) -> &[u8] {
+        self
+    }
+}
+
+impl ByteSource for memmap2::Mmap {
+    fn bytes(&self) -> &[u8] {
+        self
+    }
+}
+
+/// The text of a [`Doc`]; always valid UTF-8, read as `&str`.
+pub enum DocText {
+    /// Owned text.
+    Owned(String),
+    /// Shared bytes, checked to be UTF-8 when the document was built.
+    Shared(Arc<dyn ByteSource>),
+}
+
+impl std::ops::Deref for DocText {
+    type Target = str;
+    fn deref(&self) -> &str {
+        match self {
+            DocText::Owned(s) => s,
+            DocText::Shared(b) => {
+                // SAFETY: built only from bytes `std::str::from_utf8` accepted
+                // (`Doc::build_shared`); the sources are immutable (app-owned
+                // cache files mapped read-only, or `Bytes`).
+                #[allow(unsafe_code)]
+                unsafe {
+                    std::str::from_utf8_unchecked(b.bytes())
+                }
+            }
+        }
+    }
+}
+
+impl DocText {
+    /// The text is shared (mapped), not held in memory.
+    #[allow(dead_code)] // tests and the memory budget test
+    pub fn is_shared(&self) -> bool {
+        matches!(self, DocText::Shared(_))
+    }
+}
+
+/// A scratch file mapped read-only, deleted when dropped.
+struct Scratch {
+    map: memmap2::Mmap,
+    path: PathBuf,
+}
+
+impl ByteSource for Scratch {
+    fn bytes(&self) -> &[u8] {
+        &self.map
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Map `file` read-only.
+pub fn map_file(file: &std::fs::File) -> std::io::Result<memmap2::Mmap> {
+    // SAFETY: only app-owned files (spooled bodies, scratch copies) are mapped,
+    // and nothing writes them once they are complete.
+    #[allow(unsafe_code)]
+    unsafe {
+        memmap2::Mmap::map(file)
+    }
+}
 
 /// A response body prepared for display: pretty text plus a line index.
 pub struct Doc {
-    pub text: String,
+    pub text: DocText,
     /// Byte offset of the start of each line.
     pub starts: Vec<u32>,
     pub is_json: bool,
@@ -120,24 +207,38 @@ impl Doc {
             }
             text.truncate(cut);
         }
+        Self::index(DocText::Owned(text), is_json, None)
+    }
+
+    /// Index `text` (one pass for the line count, one for the starts).
+    fn index(text: DocText, is_json: bool, done: Option<(&AtomicU64, u64)>) -> Arc<Doc> {
         // Exact capacity (one fast extra pass): a guess that is too small
         // doubles the index, ~70 MB instead of ~40 MB for a 200 MB body.
-        let newlines = memchr::memchr_iter(b'\n', text.as_bytes()).count();
+        let len = text.len().min(u32::MAX as usize);
+        let bytes = &text.as_bytes()[..len];
+        let newlines = memchr::memchr_iter(b'\n', bytes).count();
         let mut starts = Vec::with_capacity(newlines + 2);
         starts.push(0u32);
         let mut max_line = 0usize;
         let mut prev = 0usize;
-        for i in memchr::memchr_iter(b'\n', text.as_bytes()) {
+        let mut report = 1usize << 20;
+        for i in memchr::memchr_iter(b'\n', bytes) {
             max_line = max_line.max(i + 1 - prev);
             prev = i + 1;
             starts.push(prev as u32);
+            if let Some((d, base)) = done
+                && i >= report
+            {
+                report = i + (1 << 20);
+                d.store(base + i as u64, Ordering::Relaxed);
+            }
         }
-        if starts.len() > 1 && prev == text.len() {
+        if starts.len() > 1 && prev == len {
             starts.pop();
         } else {
-            max_line = max_line.max(text.len() - prev);
+            max_line = max_line.max(len - prev);
         }
-        let is_ascii = text.is_ascii();
+        let is_ascii = bytes.is_ascii();
         Arc::new(Doc {
             text,
             starts,
@@ -146,6 +247,104 @@ impl Doc {
             max_line,
             lower: OnceLock::new(),
         })
+    }
+
+    /// Index a large body without copying it into memory: raw text shares
+    /// `src`; JSON that needs indenting is pretty-printed into a scratch file
+    /// in `scratch` (deleted with the document) and that file is mapped.
+    /// `done` counts work in source bytes (twice the body size when it is
+    /// pretty-printed, else once), for an "indexing… 45%" display.
+    /// `Ok(None)`: the body is not UTF-8 text (show it as binary).
+    pub fn build_shared(
+        src: Arc<dyn ByteSource>,
+        mode: Mode,
+        scratch: &Path,
+        done: &AtomicU64,
+    ) -> std::io::Result<Option<Arc<Doc>>> {
+        let bytes = src.bytes();
+        if std::str::from_utf8(bytes).is_err() {
+            return Ok(None);
+        }
+        let first = bytes.iter().find(|b| !b.is_ascii_whitespace()).copied();
+        let try_json = match mode {
+            Mode::Raw => false,
+            Mode::Json => true,
+            Mode::Auto => matches!(first, Some(b'{') | Some(b'[')),
+        };
+        let is_json = try_json && validate_json(bytes);
+        if !is_json || is_pretty(bytes) {
+            return Ok(Some(Self::index(
+                DocText::Shared(src),
+                is_json,
+                Some((done, 0)),
+            )));
+        }
+        std::fs::create_dir_all(scratch)?;
+        static N: AtomicU64 = AtomicU64::new(0);
+        let path = scratch.join(format!(
+            "{}-{}.pretty",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let file = std::fs::File::create(&path)?;
+        let mut out = FileOut {
+            w: std::io::BufWriter::with_capacity(256 * 1024, file),
+            n: 0,
+            err: None,
+        };
+        let ok = prettify_into(bytes, &mut out, false, Some(done)).is_some();
+        let flushed = {
+            use std::io::Write as _;
+            out.w.flush()
+        };
+        let res = match (ok, out.err.take(), flushed) {
+            (_, Some(e), _) | (_, None, Err(e)) => Err(e),
+            (false, None, Ok(())) => {
+                let _ = std::fs::remove_file(&path);
+                return Ok(Some(Self::index(
+                    DocText::Shared(src),
+                    false,
+                    Some((done, 0)),
+                )));
+            }
+            (true, None, Ok(())) => std::fs::File::open(&path).and_then(|f| map_file(&f)),
+        };
+        let map = match res {
+            Ok(m) => m,
+            Err(e) => {
+                let _ = std::fs::remove_file(&path);
+                return Err(e);
+            }
+        };
+        let text = DocText::Shared(Arc::new(Scratch { map, path }));
+        Ok(Some(Self::index(
+            text,
+            true,
+            Some((done, bytes.len() as u64)),
+        )))
+    }
+
+    /// The first page of a body that is still arriving or not indexed yet:
+    /// cut at the last whole character, JSON indented leniently.
+    pub fn build_preview(first: &[u8], looks_json: bool) -> Arc<Doc> {
+        let valid = match std::str::from_utf8(first) {
+            Ok(_) => first.len(),
+            Err(e) => e.valid_up_to(),
+        };
+        let first = &first[..valid];
+        let lead = first.iter().find(|b| !b.is_ascii_whitespace()).copied();
+        let json = matches!(lead, Some(b'{') | Some(b'[')) || (looks_json && lead.is_some());
+        if json && !is_pretty(first) {
+            let p = prettify_prefix(first);
+            if let Ok(t) = String::from_utf8(p) {
+                return Self::index(DocText::Owned(t), true, None);
+            }
+        }
+        Self::index(
+            DocText::Owned(String::from_utf8_lossy(first).into_owned()),
+            json,
+            None,
+        )
     }
 
     /// Byte offset of char column `col` in line `ix` (clamped to the line end).
@@ -366,6 +565,13 @@ fn fold_lower(s: &str) -> String {
         .collect()
 }
 
+/// The body already has line breaks early on (pretty JSON, NDJSON, logs):
+/// indexing it as is beats re-indenting.
+fn is_pretty(src: &[u8]) -> bool {
+    let head = &src[..src.len().min(64 * 1024)];
+    memchr::memchr_iter(b'\n', head).count() >= 4 || head.len() < 2
+}
+
 /// Cheap structural JSON check (no DOM, no recursion).
 pub fn validate_json(src: &[u8]) -> bool {
     #[derive(PartialEq)]
@@ -490,26 +696,118 @@ pub fn validate_json(src: &[u8]) -> bool {
     stack.is_empty() && e == E::After
 }
 
+/// Where [`prettify_into`] writes.
+trait Out {
+    fn push(&mut self, b: u8);
+    fn extend(&mut self, s: &[u8]);
+    fn pad(&mut self, n: usize);
+    fn len(&self) -> usize;
+}
+
+impl Out for Vec<u8> {
+    fn push(&mut self, b: u8) {
+        Vec::push(self, b);
+    }
+    fn extend(&mut self, s: &[u8]) {
+        self.extend_from_slice(s);
+    }
+    fn pad(&mut self, n: usize) {
+        self.resize(Vec::len(self) + n, b' ');
+    }
+    fn len(&self) -> usize {
+        Vec::len(self)
+    }
+}
+
+/// A buffered file sink that remembers the first write error.
+struct FileOut {
+    w: std::io::BufWriter<std::fs::File>,
+    n: usize,
+    err: Option<std::io::Error>,
+}
+
+impl FileOut {
+    fn write(&mut self, s: &[u8]) {
+        use std::io::Write as _;
+        if self.err.is_none()
+            && let Err(e) = self.w.write_all(s)
+        {
+            self.err = Some(e);
+        }
+        self.n += s.len();
+    }
+}
+
+impl Out for FileOut {
+    fn push(&mut self, b: u8) {
+        self.write(&[b]);
+    }
+    fn extend(&mut self, s: &[u8]) {
+        self.write(s);
+    }
+    fn pad(&mut self, n: usize) {
+        const SP: [u8; 2 * MAX_INDENT] = [b' '; 2 * MAX_INDENT];
+        self.write(&SP[..n.min(SP.len())]);
+    }
+    fn len(&self) -> usize {
+        self.n
+    }
+}
+
 /// Re-indent JSON with two spaces without building a DOM. `None` if the
 /// structure is unbalanced (then the caller shows the raw text).
 pub fn prettify(src: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(src.len() + src.len() / 4);
+    prettify_into(src, &mut out, false, None)?;
+    Some(out)
+}
+
+/// Re-indent the first page of a JSON body that may be cut anywhere: what is
+/// there is indented, an unfinished string or value is kept as is.
+pub fn prettify_prefix(src: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(src.len() + src.len() / 2);
+    let _ = prettify_into(src, &mut out, true, None);
+    out
+}
+
+fn nl(out: &mut impl Out, d: usize) {
+    out.push(b'\n');
+    out.pad(d.min(MAX_INDENT) * 2);
+}
+
+/// The pretty-printer behind [`prettify`] and [`prettify_prefix`], writing to
+/// `out`; `done` gets the source bytes processed so far (every ~1 MB).
+fn prettify_into(
+    src: &[u8],
+    out: &mut impl Out,
+    lenient: bool,
+    done: Option<&AtomicU64>,
+) -> Option<()> {
     let mut depth: usize = 0;
     let mut i = 0;
     let n = src.len();
     let budget = src.len().saturating_mul(4).saturating_add(1 << 20);
-    let indent = |out: &mut Vec<u8>, d: usize| {
-        out.push(b'\n');
-        out.resize(out.len() + d.min(MAX_INDENT) * 2, b' ');
-    };
+    let mut report = 1usize << 20;
     while i < n {
+        if i >= report {
+            report = i + (1 << 20);
+            if let Some(d) = done {
+                d.store(i as u64, Ordering::Relaxed);
+            }
+        }
         let c = src[i];
         match c {
             b'"' => {
                 let start = i;
                 i += 1;
                 loop {
-                    let p = memchr::memchr2(b'"', b'\\', src.get(i..)?)?;
+                    let Some(p) = src.get(i..).and_then(|r| memchr::memchr2(b'"', b'\\', r)) else {
+                        if lenient {
+                            out.extend(&src[start..]);
+                            return Some(());
+                        }
+                        return None;
+                    };
                     i += p;
                     if src[i] == b'\\' {
                         i += 2;
@@ -518,7 +816,14 @@ pub fn prettify(src: &[u8]) -> Option<Vec<u8>> {
                         break;
                     }
                 }
-                out.extend_from_slice(src.get(start..i)?);
+                let Some(s) = src.get(start..i) else {
+                    if lenient {
+                        out.extend(&src[start..]);
+                        return Some(());
+                    }
+                    return None;
+                };
+                out.extend(s);
                 continue;
             }
             b'{' | b'[' => {
@@ -537,14 +842,18 @@ pub fn prettify(src: &[u8]) -> Option<Vec<u8>> {
                     continue;
                 }
                 depth += 1;
-                indent(&mut out, depth);
+                nl(out, depth);
             }
             b'}' | b']' => {
                 if out.len() > budget {
                     return None;
                 }
-                depth = depth.checked_sub(1)?;
-                indent(&mut out, depth);
+                depth = match depth.checked_sub(1) {
+                    Some(d) => d,
+                    None if lenient => 0,
+                    None => return None,
+                };
+                nl(out, depth);
                 out.push(c);
             }
             b',' => {
@@ -552,15 +861,15 @@ pub fn prettify(src: &[u8]) -> Option<Vec<u8>> {
                     return None;
                 }
                 out.push(b',');
-                indent(&mut out, depth);
+                nl(out, depth);
             }
-            b':' => out.extend_from_slice(b": "),
+            b':' => out.extend(b": "),
             c if c.is_ascii_whitespace() => {}
             c => out.push(c),
         }
         i += 1;
     }
-    (depth == 0).then_some(out)
+    (depth == 0 || lenient).then_some(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -781,7 +1090,7 @@ mod tests {
     fn deep_nesting_is_bounded() {
         for depth in [5_000usize, 100_000] {
             let mut src = vec![b'['; depth];
-            src.extend(std::iter::repeat_n(b']', depth));
+            Extend::extend(&mut src, std::iter::repeat_n(b']', depth));
             let d = Doc::build(src.clone(), true);
             assert!(
                 d.text.len() <= 4 * src.len() + (1 << 20) + 1024,

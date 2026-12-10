@@ -20,6 +20,9 @@ pub struct Sent {
     pub request: PreparedRequest,
     /// Values of secret variables seen during the send.
     pub secrets: Vec<String>,
+    /// Size of the sent body when `request` keeps only its first page
+    /// (`rigel_engine::single::SENT_BODY_CAP`).
+    pub body_size: Option<u64>,
 }
 
 impl Sent {
@@ -70,13 +73,14 @@ impl Sent {
             PreparedBody::None => return String::new(),
             PreparedBody::Bytes(b) => {
                 let cut = &b[..b.len().min(MAX_BODY)];
-                let pretty = (b.len() <= MAX_BODY)
+                let total = self.body_size.unwrap_or(b.len() as u64);
+                let pretty = (total <= MAX_BODY as u64)
                     .then(|| serde_json::from_slice::<serde_json::Value>(cut).ok())
                     .flatten()
                     .and_then(|v| serde_json::to_string_pretty(&v).ok());
                 let mut t = pretty.unwrap_or_else(|| String::from_utf8_lossy(cut).into_owned());
-                if b.len() > MAX_BODY {
-                    t.push_str(&format!("\n… {} more bytes", b.len() - MAX_BODY));
+                if total > cut.len() as u64 {
+                    t.push_str(&format!("\n… {} more bytes", total - cut.len() as u64));
                 }
                 t
             }
@@ -116,11 +120,19 @@ impl Sent {
 
     /// A `curl` command for the request exactly as sent (secrets included).
     pub fn curl(&self) -> String {
-        rigel_codegen::generate(
+        let cmd = rigel_codegen::generate(
             &self.request,
             rigel_codegen::Target::CurlBash,
             &rigel_codegen::CodegenOptions::default(),
-        )
+        );
+        match self.body_size {
+            // A large in-memory body is not kept whole after the send.
+            Some(n) => format!(
+                "# The body below is cut to its first {} bytes of {n} (large bodies are not kept).\n{cmd}",
+                rigel_engine::single::SENT_BODY_CAP
+            ),
+            None => cmd,
+        }
     }
 }
 
@@ -259,6 +271,7 @@ mod tests {
 
     fn sent() -> Sent {
         Sent {
+            body_size: None,
             request: PreparedRequest {
                 method: "POST".into(),
                 url: "https://api.example.com/users?key=s3cret-key".into(),

@@ -212,6 +212,8 @@ fn main() {
         );
     }
     panels::netlog::service::install();
+    // Large response bodies of earlier runs (spooled, pretty copies): gone at startup.
+    std::thread::spawn(exec::clean_spool);
 
     let scene: Option<String> = args
         .iter()

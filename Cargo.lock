@@ -8851,6 +8851,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "memchr",
+ "memmap2",
  "regex",
  "reqwest 0.13.5",
  "rigel-app-core",

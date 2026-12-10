@@ -92,7 +92,14 @@ impl SettingsPanel {
         let mut specs: Vec<(TextTarget, &'static str, String, bool)> = vec![
             (
                 TextTarget::Timeout,
-                "No limit",
+                if crate::panels::app_settings::prefs::current()
+                    .timeout_ms
+                    .is_some()
+                {
+                    "App default"
+                } else {
+                    "No limit"
+                },
                 st.timeout_ms.map(|t| t.to_string()).unwrap_or_default(),
                 false,
             ),
@@ -376,10 +383,9 @@ impl Render for SettingsPanel {
                 .child(switch("set-verify", st.verify_tls, p).on_click(
                     cx.listener(|this, _, _, cx| this.edit(|s| s.verify_tls = !s.verify_tls, cx)),
                 ));
-        let timeout_help = self
-            .timeout_err
-            .clone()
-            .unwrap_or_else(|| "Empty means no limit.".to_owned());
+        let timeout_help = self.timeout_err.clone().unwrap_or_else(|| {
+            default_timeout_help(crate::panels::app_settings::prefs::current().timeout_ms)
+        });
         let general = settings_group("Request", "Behaviour of this request when it is sent.", p)
             .child(
                 settings_card(p)
@@ -808,5 +814,19 @@ impl SettingsPanel {
             Some(i) => well(i, p, true).into_any_element(),
             None => div().flex_1().into_any_element(),
         }
+    }
+}
+
+/// What an empty Timeout field means: the app default from Settings, which is
+/// no limit unless set (a 30-minute download is never cut off silently).
+fn default_timeout_help(app_default: Option<u64>) -> String {
+    match app_default {
+        Some(ms) => format!(
+            "In milliseconds. Empty uses the app default ({ms} ms, Settings > Requests). \
+             Only the connection has its own 30 s limit."
+        ),
+        None => "In milliseconds. Empty means no limit: long downloads run until they \
+                 finish or you cancel. Only the connection has its own 30 s limit."
+            .to_owned(),
     }
 }
