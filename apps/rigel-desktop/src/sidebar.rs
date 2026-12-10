@@ -72,7 +72,9 @@ impl AppView {
         let empty_hint = if self.is_scratch() {
             Some(crate::scratch::scratch_sidebar_hint(cx))
         } else {
-            (!filtering && count == 0 && self.ws.is_some())
+            // Only for a collection with nothing in it: the hint is laid over the list, so with
+            // empty folders it covered their rows.
+            (!filtering && count == 0 && self.rows.is_empty() && self.ws.is_some())
                 .then(|| crate::new_collection::empty_sidebar_hint(cx))
         };
         let list = uniform_list(

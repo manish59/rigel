@@ -431,3 +431,32 @@ fn rename_moves_files_and_the_open_tab_follows(cx: &mut TestAppContext) {
     let rc = rigel_model::run_config::load_run_config(&c.dir.join("runs/smoke.run.toml")).unwrap();
     assert_eq!(rc.selection, ["people/fetch-user.req.toml"]);
 }
+
+/// The "No requests yet" hint is laid over the list: it shows for an empty collection only,
+/// never over empty folders (it covered their rows).
+#[gpui::test]
+fn the_empty_hint_never_covers_empty_folders(cx: &mut TestAppContext) {
+    let empty = Collection::new();
+    let (_view, cx1) = open_app(cx, &empty.dir);
+    wait_until(cx1, "the empty hint", |c| {
+        c.debug_bounds("sb-empty-new").is_some()
+    });
+
+    let folders = Collection::new();
+    folders.file("a/folder.toml", "name = \"A\"\n");
+    folders.file("b/folder.toml", "name = \"B\"\n");
+    let (view, cx2) = open_app(cx, &folders.dir);
+    wait_until(cx2, "the folders", |c| {
+        view.read_with(c, |v, _| {
+            v.rows
+                .iter()
+                .filter(|r| matches!(r.kind, RowKind::Folder { .. }))
+                .count()
+                == 2
+        })
+    });
+    assert!(
+        cx2.debug_bounds("sb-empty-new").is_none(),
+        "no hint over folders"
+    );
+}
