@@ -284,6 +284,35 @@ pub struct RunArgs {
     pub vars: Option<BTreeMap<String, String>>,
 }
 
+/// Arguments for `summarize`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct SummarizeArgs {
+    /// Collection name or path (optional when only one is served).
+    pub collection: Option<String>,
+    /// Folder or item path inside the collection (default: the whole collection).
+    pub path: Option<String>,
+}
+
+/// Arguments for `prove`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct ProveArgs {
+    /// Collection name or path.
+    pub collection: Option<String>,
+    /// Folder or item path inside the collection (default: the whole collection).
+    pub path: Option<String>,
+    /// Environment name (default: the project's selected one). Production is refused.
+    pub env: Option<String>,
+    /// Faults tried at most (default 40, at most 100); each is one run.
+    pub max_faults: Option<usize>,
+}
+
+/// Arguments for `coverage`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct CoverageArgs {
+    /// Collection whose project to report on (optional when only one is served).
+    pub collection: Option<String>,
+}
+
 /// Human confirmation prompt shape.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Approval {
@@ -1466,9 +1495,105 @@ impl RigelMcp {
             iterations: Some(1),
             vars: a.vars,
         };
+        let scope = args.folder.clone().unwrap_or_default();
         let r = async {
             let ex = self.execute(&peer, &mut call, &args).await?;
-            Ok(run_view(&ex))
+            let mut out = run_view(&ex);
+            // What the run checked, in plain English (when `path` names a folder or item).
+            if let Ok(root) = self.resolve_root(args.collection.as_deref())
+                && let Ok(c) = self.load(&root).await
+                && let Ok(s) = rigel_assure::summarize(&c, &scope)
+            {
+                out["what_this_tests"] = json!(s.lines());
+            }
+            Ok(out)
+        }
+        .await;
+        self.finish(&peer, started, call, r).await
+    }
+
+    /// "What this tests" in plain English.
+    #[tool(
+        description = "Summarize what a folder, item or collection tests, in plain English and without running it: one line per check (HTTP status/body assertions, database rows and columns, message waits, Redis keys, pm.test names), the values each step saves, steps that check nothing (flagged) and custom code to review. Use it to check tests you wrote."
+    )]
+    async fn summarize(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<SummarizeArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let mut call = Call::new("summarize");
+        call.request = a.path.clone();
+        let r = async {
+            let (root, scope) = self.scope_of(a.collection.as_deref(), a.path.as_deref())?;
+            let project = authoring::project_root(&root);
+            let (out, red) = tokio::task::spawn_blocking(move || {
+                let red = project_redactor(&project);
+                let out = load_collection(&root)
+                    .map_err(|e| fs_error_text(&e))
+                    .and_then(|c| rigel_assure::summarize(&c, &scope))
+                    .map(|s| {
+                        json!({
+                            "title": s.title,
+                            "summary": s.lines(),
+                            "checks": s.checks,
+                            "to_review": s.custom,
+                            "steps_without_check": s.unchecked_steps,
+                        })
+                    });
+                (out, red)
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            call.redactor = red;
+            out
+        }
+        .await;
+        self.finish(&peer, started, call, r).await
+    }
+
+    /// Prove the tests can fail.
+    #[tool(
+        description = "Check that a folder's tests can fail: run it once (it must pass), then once per deliberate fault (the response its checks see replaced, each expected value changed, a step that saves a value skipped) and report every fault no test noticed as 'this test cannot fail: <why>'. Each fault is a full run of the folder (policy applies; production environments are refused; needs a trusted project). Use it after writing tests."
+    )]
+    async fn prove(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<ProveArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let mut call = Call::new("prove");
+        call.request = a.path.clone();
+        call.env = a.env.clone();
+        let r = self.do_prove(&peer, &mut call, a).await;
+        self.finish(&peer, started, call, r).await
+    }
+
+    /// Coverage by service.
+    #[tool(
+        description = "Coverage by service for the project: endpoints (from an OpenAPI file in the project, else from the requests), database tables, message topics and Redis keys, each marked checked (a step with a check uses it), called only (no check), or never touched (spec endpoints no request hits)."
+    )]
+    async fn coverage(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<CoverageArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let mut call = Call::new("coverage");
+        let r = async {
+            let root = self.resolve_write_root(a.collection.as_deref())?;
+            let project = authoring::project_root(&root);
+            let (out, red) = tokio::task::spawn_blocking(move || {
+                let cov = rigel_assure::coverage(&project, None);
+                (
+                    serde_json::to_value(&cov).map_err(|e| e.to_string()),
+                    project_redactor(&project),
+                )
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            call.redactor = red;
+            out
         }
         .await;
         self.finish(&peer, started, call, r).await
@@ -1926,26 +2051,94 @@ impl RigelMcp {
         let project = authoring::project_root(&root);
         let r = tokio::task::spawn_blocking(move || {
             let red = project_redactor(&project);
-            let name = a.name.clone().unwrap_or_else(|| a.folder.clone());
-            let (files, folder_file) =
-                authoring::cross_test_files(&root, &a.folder, &name, &a.steps)?;
-            let unset = authoring::unset_before_use(&root, &a.steps);
-            let mut out = authoring::write_items(&root, &files, Some(folder_file));
-            if let Ok(v) = &mut out
-                && !unset.is_empty()
-            {
-                v["unset_variables"] = json!(unset
-                    .iter()
-                    .map(|(step, var)| json!({"step": step, "variable": var,
-                        "hint": format!("add `{var}` to every environment, or `save` it in an earlier step")}))
-                    .collect::<Vec<_>>());
-            }
-            Ok::<_, String>((out, red))
+            let spec = authoring::CrossTestSpec {
+                folder: a.folder,
+                name: a.name,
+                steps: a.steps,
+            };
+            (authoring::create_cross_test(&root, &spec), red)
         })
         .await
-        .map_err(|e| e.to_string())??;
+        .map_err(|e| e.to_string())?;
         call.redactor = r.1;
-        r.0.map_err(|v| v.to_string())
+        r.0.map_err(|v| match v.get("error").and_then(Value::as_str) {
+            Some(e) if v.get("problems").is_none() => e.to_owned(),
+            _ => v.to_string(),
+        })
+    }
+
+    /// `prove`: a passing run, then one run per fault, all through [`Self::execute_with`]
+    /// (policy, guards and masking as for `run`).
+    async fn do_prove(
+        &self,
+        peer: &Peer<RoleServer>,
+        call: &mut Call,
+        a: ProveArgs,
+    ) -> Result<Value, String> {
+        let root = self.resolve_root(a.collection.as_deref())?;
+        if self.inner.cfg.trust_for(&root) != Trust::Full {
+            return Err("prove runs the test scripts: serve this project with --trust".into());
+        }
+        let c = self.load(&root).await?;
+        if let Some(n) = env_for(&root, a.env.as_deref())
+            && let Some(e) = c.environment(&n)
+        {
+            rigel_assure::prove::refuse_production(Some(e))?;
+        }
+        let scope = a
+            .path
+            .as_deref()
+            .map(|p| p.trim().trim_matches(['/', '\\']).replace('\\', "/"))
+            .unwrap_or_default();
+        let args = RunCollectionArgs {
+            collection: a.collection.clone(),
+            folder: (!scope.is_empty()).then(|| scope.clone()),
+            env: a.env.clone(),
+            iterations: Some(1),
+            vars: None,
+        };
+        let base = self.execute(peer, call, &args).await?;
+        if let Err(report) = rigel_assure::prove::check_baseline(&base.summary) {
+            return serde_json::to_value(&report).map_err(|e| e.to_string());
+        }
+        let mutants = rigel_assure::prove::plan(&c, &scope);
+        let max = a.max_faults.unwrap_or(40).clamp(1, 100);
+        let not_tried = mutants.len().saturating_sub(max);
+        let mut judge = rigel_assure::prove::Judge::default();
+        judge.unchecked(&c, &scope);
+        for m in mutants.into_iter().take(max) {
+            let ex = self
+                .execute_with(
+                    peer,
+                    call,
+                    &args,
+                    Some((m.collection, m.response_fault)),
+                    true,
+                )
+                .await?;
+            judge.record(m.info, &ex.summary);
+        }
+        let report = judge.finish(not_tried);
+        let mut out = serde_json::to_value(&report).map_err(|e| e.to_string())?;
+        out["ok"] = json!(report.ok());
+        Ok(out)
+    }
+
+    /// The collection root and path inside it for a `path` given relative to the
+    /// collection (or empty for the whole collection).
+    fn scope_of(
+        &self,
+        collection: Option<&str>,
+        path: Option<&str>,
+    ) -> Result<(PathBuf, String), String> {
+        let root = self.resolve_write_root(collection)?;
+        let scope = path
+            .map(|p| p.trim().trim_matches(['/', '\\']).replace('\\', "/"))
+            .unwrap_or_default();
+        if scope.split('/').any(|s| s == "..") {
+            return Err("`path` must stay inside the collection".into());
+        }
+        Ok((root, scope))
     }
 
     /// Run a folder, an item or the collection with policy checks, the run's `pm.db` /
@@ -1956,8 +2149,24 @@ impl RigelMcp {
         call: &mut Call,
         a: &RunCollectionArgs,
     ) -> Result<Executed, String> {
+        self.execute_with(peer, call, a, None, false).await
+    }
+
+    /// [`Self::execute`] with a collection given in memory and a response hook (`prove`'s
+    /// faults); `confirmed`: a human already approved this run's confirmation prompt.
+    async fn execute_with(
+        &self,
+        peer: &Peer<RoleServer>,
+        call: &mut Call,
+        a: &RunCollectionArgs,
+        over: Option<(Collection, Option<Arc<dyn rigel_engine::ResponseFault>>)>,
+        confirmed: bool,
+    ) -> Result<Executed, String> {
         let root = self.resolve_root(a.collection.as_deref())?;
-        let c = self.load(&root).await?;
+        let (c, response_fault) = match over {
+            Some((c, f)) => (c, f),
+            None => (self.load(&root).await?, None),
+        };
         let agent_vars = a.vars.clone().unwrap_or_default();
         check_agent_vars(&agent_vars)?;
         let mut scopes = build_scopes(
@@ -2027,7 +2236,9 @@ impl RigelMcp {
                 }
             }
         }
-        if let Some(p) = confirm {
+        if let Some(p) = confirm
+            && !confirmed
+        {
             let n = selected.len();
             self.enforce(
                 peer,
@@ -2058,6 +2269,7 @@ impl RigelMcp {
             interactive: false,
             trust: self.inner.cfg.trust_for(&root),
             secret_resolver: resolver.map(|r| r as Arc<dyn rigel_engine::SecretResolver>),
+            response_fault,
             ..Default::default()
         };
         let runner = Runner::new(self.inner.http.clone(), Engines::default());
