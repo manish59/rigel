@@ -279,3 +279,19 @@ auth errors; a load test with an unset variable is stopped at preflight with a c
 (`::1:29092` refused, `127.0.0.1:29092` fine, Docker binds IPv4 only); the example now
 advertises and uses `127.0.0.1:29092`. Rigel could try every resolved address (or prefer IPv4
 for `localhost`) and say which address failed instead of a bare transport failure.
+
+## BUG-021: saving a connection moves a plain `user` into the keychain and drops comments
+
+- **Reported:** 2026-12-09, found while running `examples/cross-service-e2e` after the owner
+  used the desktop Connections window on `connections/databases/identity-db.toml`.
+- **What happened:** at 22:12 the desktop rewrote the file: `user = "shop"` became
+  `user_var = "DB_IDENTITY_DB_USER"` with the value stored in the keychain
+  (`<project id>|-|DB_IDENTITY_DB_USER`), and the file's comment line was lost. Effects: the
+  CLI and the Docker runner (which only get `RIGEL_SECRET_*`) cannot connect; a CLI run on the
+  Mac blocked on a keychain prompt for the new item (seen as a hang, BUG-016); a teammate who
+  pulls the file has no username.
+- **Area:** `apps/rigel-desktop/src/panels/database/edit.rs` (save plan, `merge_into`,
+  `user_var` carry), `model::secret_var_name`.
+- **Done when:** a username written in the file stays in the file on save (only fields the user
+  marked secret, or passwords, go to the keychain); saving keeps comments and key order
+  (`toml_edit`); a test edits only the host of a hand-written connection and diffs the file.
