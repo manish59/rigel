@@ -48,7 +48,7 @@ impl Tab {
             Tab::Scripts => "Scripts",
             Tab::Hooks => "Setup / teardown",
             Tab::Fixtures => "Fixtures",
-            Tab::Integrations => "Integrations",
+            Tab::Integrations => "Connections",
             Tab::Network => "Network",
         }
     }
