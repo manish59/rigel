@@ -21,6 +21,9 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
     RT.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)
+            // A send nests many async layers (net log, spool, run context, auth, redirects,
+            // scripts); in debug builds that outgrew tokio's 2 MiB default thread stack.
+            .thread_stack_size(8 * 1024 * 1024)
             .enable_all()
             .build()
             .unwrap_or_else(|e| {
@@ -380,7 +383,8 @@ pub async fn execute_with(
         spool: Some(spool_config()),
         progress,
     };
-    let out = rigel_engine::netlog::scope(
+    // Boxed: the whole send future is large; keep it on the heap, not the thread's stack.
+    let out = Box::pin(rigel_engine::netlog::scope(
         scope,
         rigel_engine::spool::scope(
             transfer,
@@ -393,7 +397,7 @@ pub async fn execute_with(
                 &opts,
             ),
         ),
-    )
+    ))
     .await;
     hubs.close().await;
     let out = out.map_err(|e| e.to_string())?;
