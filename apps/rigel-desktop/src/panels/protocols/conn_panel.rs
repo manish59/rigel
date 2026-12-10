@@ -308,7 +308,7 @@ impl ConnPanel {
         );
         self.form = Some(FormState {
             kind,
-            name: form::input(window, cx, "orders-rabbit", ""),
+            name: form::input(window, cx, example_name(kind), ""),
             addr: form::input(window, cx, labels[0], ""),
             user: form::input(window, cx, labels[1], ""),
             password: form::secret(window, cx, "Stored in the OS keychain"),
@@ -1301,5 +1301,19 @@ pub(crate) async fn test_table(
             f.apply_connection(&t)?;
             super::messaging::session::test_connect(f).await
         }
+    }
+}
+
+/// A placeholder name that fits the kind of connection being created.
+fn example_name(kind: &str) -> &'static str {
+    match kind {
+        "s3" | "minio" | "r2" | "gcs" => "orders-files",
+        "kafka" => "orders-kafka",
+        "amqp" => "orders-rabbit",
+        "redis" => "orders-cache",
+        "nats" | "mqtt" => "orders-events",
+        "loki" | "elasticsearch" | "opensearch" => "orders-logs",
+        "jaeger" | "tempo" => "orders-traces",
+        _ => "orders",
     }
 }

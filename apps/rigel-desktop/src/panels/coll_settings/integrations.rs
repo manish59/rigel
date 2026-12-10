@@ -17,7 +17,7 @@ use rigel_script::{VarMap, VariableScopes};
 use crate::panels::protocols::conn_panel::{ConnEvent, ConnPanel};
 use crate::panels::protocols::connections::Scope;
 use crate::theme::{font, pal, radius, s};
-use crate::ui::{BtnKind, BtnSize, button, empty_state, label};
+use crate::ui::{BtnKind, BtnSize, button, empty_state};
 
 /// One connection file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -182,6 +182,13 @@ pub struct IntegrationsView {
 
 impl IntegrationsView {
     /// The tab for the collection at `root`.
+    /// Open the New storage connection form (tests).
+    #[cfg(test)]
+    pub fn open_storage_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.storage_form
+            .update(cx, |f, cx| f.open_form("s3", window, cx));
+    }
+
     pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let editor = cx.new(|cx| {
             InputState::new(window, cx)
@@ -423,6 +430,7 @@ impl Render for IntegrationsView {
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap(s(8.))
                         .child(
@@ -504,10 +512,15 @@ impl Render for IntegrationsView {
                 p,
             )),
         };
-        div()
+        // A form being filled takes the page: the list and editor below it were squeezed to
+        // nothing and drawn over each other (owner report).
+        let form_open =
+            self.storage_form.read(cx).form_open() || self.obs_form.read(cx).form_open();
+        crate::qa::idiv("int-page")
             .flex()
             .flex_col()
             .size_full()
+            .overflow_y_scroll()
             .p(s(14.))
             .gap(s(10.))
             .child(
@@ -519,10 +532,11 @@ impl Render for IntegrationsView {
             )
             .child(div().flex_none().child(self.storage_form.clone()))
             .child(div().flex_none().child(self.obs_form.clone()))
-            .child(
+            .when(!form_open, |d| d.child(
                 div()
                     .flex()
                     .flex_none()
+                    .flex_wrap()
                     .items_center()
                     .gap(s(8.))
                     .child(
@@ -562,12 +576,28 @@ impl Render for IntegrationsView {
                                 cx.notify();
                             })),
                     ),
-            )
-            .child(div().flex().flex_1().min_h_0().gap(s(14.)).child(list).child(editor))
-            .child(label(
-                "Scripts: pm.storage.get(...), pm.logs.expectLine(...), pm.traces.expectSpan(...), pm.browser.open(...)",
-                p,
             ))
+            .when(!form_open, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h(s(320.))
+                        .gap(s(14.))
+                        .child(list)
+                        .child(editor),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(s(font::XS))
+                        .text_color(p.c(p.faint))
+                        .child(
+                            "Scripts: pm.storage.get(…), pm.logs.expectLine(…), \
+                             pm.traces.expectSpan(…), pm.browser.open(…)",
+                        ),
+                )
+            })
     }
 }
 

@@ -13,6 +13,7 @@ mod disk_conflict;
 mod http;
 mod import_curl;
 mod import_export;
+mod integrations_layout;
 mod oauth;
 mod open_folder;
 mod projects;
