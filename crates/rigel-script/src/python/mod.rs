@@ -15,7 +15,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use rustpython_vm::builtins::{PyBaseExceptionRef, PyDict, PyStrRef};
@@ -187,6 +187,21 @@ fn fmt_exc(vm: &VirtualMachine, exc: &PyBaseExceptionRef) -> String {
     s.trim().to_owned()
 }
 
+/// The prelude's bytecode, compiled once per process. Every script runs in a fresh
+/// interpreter on its own thread, and compiling the 2,600-line prelude each time cost
+/// more than running the script (about 20 ms in a release build, 150 ms in a debug one).
+fn prelude_code(vm: &VirtualMachine) -> PyResult<rustpython_vm::bytecode::CodeObject> {
+    static CODE: OnceLock<Result<rustpython_vm::bytecode::CodeObject, String>> = OnceLock::new();
+    let cached = CODE.get_or_init(|| {
+        rustpython_vm::compiler::compile(PRELUDE, Mode::Exec, "<rigel>", vm.compile_opts())
+            .map_err(|e| e.to_string())
+    });
+    match cached {
+        Ok(code) => Ok(code.clone()),
+        Err(e) => Err(vm.new_runtime_error(format!("cannot compile the prelude: {e}"))),
+    }
+}
+
 /// Runs the whole script on the current (dedicated) thread; returns the output JSON.
 #[allow(clippy::too_many_arguments)]
 fn run_interpreter(
@@ -290,9 +305,7 @@ fn run_interpreter(
             globals.set_item("_input_json", vm.ctx.new_str(input_json).into(), vm)?;
             globals.set_item("_source", vm.ctx.new_str(code).into(), vm)?;
             let scope = Scope::with_builtins(None, globals.clone(), vm);
-            let prelude = vm
-                .compile(PRELUDE, Mode::Exec, "<rigel>".to_owned())
-                .map_err(|e| e.into_pyexception(vm, Some(PRELUDE)))?;
+            let prelude = vm.ctx.new_code(prelude_code(vm)?);
             vm.run_code_obj(prelude, scope)?;
             globals.get_item("_exports", vm)
         };
