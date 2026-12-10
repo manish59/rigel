@@ -158,17 +158,31 @@ fn an_empty_window_offers_every_kind(cx: &mut TestAppContext) {
             "conn-new-{key} inside the window: {b:?} {scroll:?}"
         );
     }
-    // The raw file is the secondary path of storage and logs.
+    // The raw file is one quiet link under the cards, not a button on them.
     assert!(shown(vcx, "conn-file-s").is_some());
     assert!(shown(vcx, "conn-file-o").is_some());
-    assert!(
-        shown(vcx, "conn-new").is_some(),
-        "New connection in the header"
-    );
+    // The picker is the page: no Cancel to go back to. (The header buttons that would do
+    // nothing are checked in `qa_i11_empty_state`; the first loading frame leaves stale
+    // bounds here.)
     assert!(
         shown(vcx, "conn-new-cancel").is_none(),
         "nothing to go back to"
     );
+}
+
+/// With connections, New connection opens the picker (compact, with Cancel) and Cancel goes
+/// back to the list.
+#[gpui::test]
+fn new_connection_shows_the_picker_over_a_list(cx: &mut TestAppContext) {
+    let (win, _, vcx) = open(cx, project(&ALL_FILES[..1]));
+    assert!(shown(vcx, "conn-kind-s").is_none(), "the list first");
+    click(vcx, "conn-new");
+    assert!(win.read_with(vcx, |w, _| w.picking()));
+    for key in ["db", "msg", "s", "o", "b"] {
+        assert!(shown(vcx, &format!("conn-kind-{key}")).is_some(), "{key}");
+    }
+    click(vcx, "conn-new-cancel");
+    assert!(!win.read_with(vcx, |w, _| w.picking()));
 }
 
 /// Rows sit under their group's title, in order; storage, logs & traces and browser each

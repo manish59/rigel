@@ -62,14 +62,25 @@ impl Group {
         }
     }
 
-    /// The kind as the New connection picker names it.
-    pub fn kind_name(self) -> &'static str {
+    /// The icon of the kind's card.
+    pub fn icon(self) -> &'static str {
         match self {
-            Group::Databases => "Database",
-            Group::Messaging => "Messaging",
-            Group::Storage => "Storage",
-            Group::Logs => "Logs & traces",
-            Group::Browser => "Browser",
+            Group::Databases => "database",
+            Group::Messaging => "radio",
+            Group::Storage => "package",
+            Group::Logs => "list-tree",
+            Group::Browser => "globe",
+        }
+    }
+
+    /// One short line for the compact picker.
+    pub fn short(self) -> &'static str {
+        match self {
+            Group::Databases => "Query what your app saved",
+            Group::Messaging => "Send or wait for messages",
+            Group::Storage => "Check the files your app uploads",
+            Group::Logs => "Check logs and traces from a test",
+            Group::Browser => "Drive a browser as a test step",
         }
     }
 

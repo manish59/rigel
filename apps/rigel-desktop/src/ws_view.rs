@@ -1167,7 +1167,7 @@ impl AppView {
                 continue;
             }
             if active {
-                if live == 0 {
+                if live == 0 && v.members.len() != 1 {
                     items.push(WsItem::Note("No requests yet".into()));
                 }
                 items.extend((0..live).map(WsItem::Live));
@@ -1175,7 +1175,7 @@ impl AppView {
             }
             match (&m.tree, &m.error) {
                 (Some(t), _) => {
-                    if t.len() == 0 {
+                    if t.len() == 0 && v.members.len() != 1 {
                         items.push(WsItem::Note("No requests yet".into()));
                     }
                     items.extend(
@@ -1323,8 +1323,14 @@ impl AppView {
         // Laid over the list, below its rows (the one folder's node), so it never pushes past
         // the sidebar into the footer.
         let hint_top = if colls == 0 { 0 } else { self.wsh.items.len() };
-        let empty_hint =
-            ((colls == 0 || one_empty) && !filtering).then(|| empty_project_hint(hint_top, cx));
+        let empty_hint = ((colls == 0 || one_empty) && !filtering).then(|| {
+            let lead = if colls == 0 {
+                "Nothing here yet."
+            } else {
+                "No requests yet."
+            };
+            empty_project_hint(hint_top, lead, cx)
+        });
         div()
             .flex()
             .flex_col()
@@ -1813,20 +1819,19 @@ fn rename_collection(root: &Path, name: &str) -> Result<(), String> {
     rigel_model::fs::save_collection_meta(root, &meta).map_err(|e| e.to_string())
 }
 
-/// The hint over the empty tree of a project without requests (ADR 0035), laid over the list
-/// below its first `rows` rows.
-fn empty_project_hint(rows: usize, cx: &mut Context<AppView>) -> AnyElement {
+/// The one quiet line over the empty tree of a project without requests (ADR 0035), laid
+/// over the list below its first `rows` rows: "<lead> New request (\u{2318}N) \u{b7} Import", the
+/// two actions as small inline links (the header has New folder).
+fn empty_project_hint(rows: usize, lead: &'static str, cx: &mut Context<AppView>) -> AnyElement {
     let p = pal(cx);
-    let btn = |id: &'static str, text: &'static str, ic: &'static str| {
-        crate::ui::button(
-            id,
-            text,
-            Some(ic),
-            crate::ui::BtnKind::Secondary,
-            crate::ui::BtnSize::Sm,
-            false,
-            p,
-        )
+    let link = |id: &'static str, text: String| {
+        crate::qa::idiv(id)
+            .cursor_pointer()
+            .text_color(p.c(p.accent))
+            .hover(|d| d.underline())
+            .tab_index(0)
+            .focus(|d| d.underline())
+            .child(text)
     };
     crate::qa::idiv("ws-empty")
         .absolute()
@@ -1834,23 +1839,24 @@ fn empty_project_hint(rows: usize, cx: &mut Context<AppView>) -> AnyElement {
         .left_0()
         .right_0()
         .flex()
-        .flex_col()
+        .flex_wrap()
         .items_center()
-        .gap(s(8.))
-        .p(s(16.))
+        .gap_x(s(4.))
+        .px(s(28.))
+        .py(s(4.))
         .text_size(s(font::S))
         .text_color(p.c(p.muted))
-        .child("Nothing here yet. Start with a request, a folder, or an import.")
+        .child(lead)
         .child(
-            btn("ws-empty-request", "New request", "file-plus")
-                .on_click(cx.listener(|this, _, window, cx| this.new_request_in("", window, cx))),
+            link(
+                "ws-empty-request",
+                crate::ui::plat("New request (\u{2318}N)"),
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.new_request_in("", window, cx))),
         )
+        .child("\u{b7}")
         .child(
-            btn("ws-empty-folder", "New folder", "folder-plus")
-                .on_click(cx.listener(|this, _, window, cx| this.new_top_folder(window, cx))),
-        )
-        .child(
-            btn("ws-empty-import", "Import…", "import").on_click(cx.listener(
+            link("ws-empty-import", "Import".into()).on_click(cx.listener(
                 |this, _, window, cx| {
                     this.toggle_tool(crate::panels::host::Tool::Import, window, cx)
                 },

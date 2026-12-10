@@ -93,8 +93,8 @@ src/
   scripts, variables: `coll_settings`), Export folder…, Rename, Reveal, Hide from the tree.
   The header ⚙ opens **Project settings** (`project_settings.rs`: name, location, counts,
   Edit environments…).
-- **An empty project** opens on an empty tree with "Nothing here yet" and New request,
-  New folder, Import…. New request with no folder makes the first one,
+- **An empty project** opens on an empty tree with one muted line, "Nothing here yet. New request (⌘N) · Import"
+  (inline links; the header has New folder). New request with no folder makes the first one,
   `collections/api` (`ws_view::FIRST_FOLDER`); New folder at the project level and an
   import each add one top-level folder.
 - **Runs** (`panels/runner`) target the whole project (each top-level folder in turn, one
