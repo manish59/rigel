@@ -240,3 +240,9 @@ auth errors; a load test with an unset variable is stopped at preflight with a c
   reports keep a summary + file, not the body; long requests show live bytes/time progress,
   have no silent default timeout cutting them off, cancel always works; memory budget test in
   CI (5 × 30 MB responses under ~150 MB footprint).
+- **Update 2026-12-09 (main cause for repeated sends):** the Network log keeps full bodies of
+  every exchange in memory up to `Limits::memory_bytes` = **256 MB**
+  (`crates/rigel-engine/src/netlog/store.rs`), so re-sending 30 MB requests fills it. History
+  keeps only `ResponseMeta` (no body). Fix: the in-memory budget becomes small (e.g. 16–32 MB);
+  bodies above a few hundred KB live only on disk (`body_cap` already 1 MB on disk) and are read
+  back when an entry is opened; the budget is shown and settable in Settings.
