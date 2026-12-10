@@ -91,6 +91,8 @@ struct Cache {
     /// The file at `stamp` is known not to open; not asked again until it changes or
     /// [`SecretStore::retry_key`].
     bad: Option<Bad>,
+    /// The store's `retry_gen` this cache last caught up with.
+    seen_retry: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -115,7 +117,15 @@ impl Bad {
     }
 }
 
-type Slot = Arc<Mutex<Cache>>;
+/// One project's cache, plus an `invalidate` that found it busy (a load may sit in a keychain
+/// call holding the lock): the load's user clears it as soon as it lets go.
+#[derive(Default)]
+struct SlotInner {
+    cache: Mutex<Cache>,
+    pending: std::sync::atomic::AtomicBool,
+}
+
+type Slot = Arc<SlotInner>;
 
 /// The master key as this process knows it: loaded once, or the reason it could not be (kept
 /// so a locked keychain is not asked again on every read; [`SecretStore::retry_key`] clears it).
@@ -123,6 +133,8 @@ type Slot = Arc<Mutex<Cache>>;
 struct KeyState {
     key: Option<MasterKey>,
     failed: Option<SecretError>,
+    /// The store's `retry_gen` this state last caught up with.
+    seen_retry: u64,
 }
 
 /// Why a vault file did not open.
@@ -139,6 +151,8 @@ pub struct VaultStore {
     backend: Arc<dyn KeyBackend>,
     key: Mutex<KeyState>,
     projects: Mutex<HashMap<String, Slot>>,
+    /// Bumped by `retry_key`, which never waits: the next key or cache use catches up.
+    retry_gen: AtomicU64,
     #[cfg(test)]
     fail_write: std::sync::atomic::AtomicBool,
 }
@@ -167,6 +181,7 @@ impl VaultStore {
             backend,
             key: Mutex::new(KeyState::default()),
             projects: Mutex::new(HashMap::new()),
+            retry_gen: AtomicU64::new(0),
             #[cfg(test)]
             fail_write: std::sync::atomic::AtomicBool::new(false),
         }
@@ -193,6 +208,11 @@ impl VaultStore {
     /// new prompt on every call) until [`SecretStore::retry_key`].
     fn master_key(&self) -> Result<MasterKey> {
         let mut g = lock(&self.key)?;
+        let rg = self.retry_gen.load(Ordering::SeqCst);
+        if g.seen_retry != rg {
+            g.seen_retry = rg;
+            g.failed = None;
+        }
         if let Some(k) = g.key {
             return Ok(k);
         }
@@ -227,6 +247,41 @@ impl VaultStore {
         Ok(Some(fresh))
     }
 
+    /// Apply the `invalidate` / `retry_key` calls made while this cache was busy.
+    fn catch_up(&self, slot: &SlotInner, c: &mut Cache) {
+        if slot.pending.swap(false, Ordering::SeqCst) {
+            *c = Cache::default();
+        }
+        let rg = self.retry_gen.load(Ordering::SeqCst);
+        if c.seen_retry != rg {
+            c.bad = None;
+            c.seen_retry = rg;
+        }
+    }
+
+    /// Clear a cache whose `invalidate` found it busy, now that its user has let go. Never
+    /// waits: if another user holds it, that user flushes in turn.
+    fn flush(&self, scope: &str) {
+        let Ok(slot) = self.slot(scope) else {
+            return;
+        };
+        if slot.pending.load(Ordering::SeqCst)
+            && let Ok(mut c) = slot.cache.try_lock()
+            && slot.pending.swap(false, Ordering::SeqCst)
+        {
+            *c = Cache::default();
+        }
+    }
+
+    /// Whether a project's decrypted map is held in memory (tests).
+    #[cfg(test)]
+    fn is_cached(&self, scope: &str) -> bool {
+        self.slot(scope)
+            .ok()
+            .and_then(|s| s.cache.lock().ok().map(|c| c.map.is_some()))
+            .unwrap_or(false)
+    }
+
     fn read_disk(&self, scope: &str) -> Result<BTreeMap<String, String>> {
         let bytes = match std::fs::read(self.path_for(scope)) {
             Ok(b) => b,
@@ -255,8 +310,19 @@ impl VaultStore {
         scope: &str,
         f: impl FnOnce(&BTreeMap<String, String>) -> R,
     ) -> Result<R> {
+        let out = self.with_map_in(scope, f);
+        self.flush(scope);
+        out
+    }
+
+    fn with_map_in<R>(
+        &self,
+        scope: &str,
+        f: impl FnOnce(&BTreeMap<String, String>) -> R,
+    ) -> Result<R> {
         let slot = self.slot(scope)?;
-        let mut c = lock(&slot)?;
+        let mut c = lock(&slot.cache)?;
+        self.catch_up(&slot, &mut c);
         let path = self.path_for(scope);
         let now = stamp_of(&path);
         if c.stamp == now
@@ -294,8 +360,19 @@ impl VaultStore {
         scope: &str,
         change: impl FnOnce(&mut BTreeMap<String, String>) -> bool,
     ) -> Result<()> {
+        let out = self.modify_in(scope, change);
+        self.flush(scope);
+        out
+    }
+
+    fn modify_in(
+        &self,
+        scope: &str,
+        change: impl FnOnce(&mut BTreeMap<String, String>) -> bool,
+    ) -> Result<()> {
         let slot = self.slot(scope)?;
-        let mut c = lock(&slot)?;
+        let mut c = lock(&slot.cache)?;
+        self.catch_up(&slot, &mut c);
         if c.stamp == stamp_of(&self.path_for(scope))
             && let Some(b) = c.bad
         {
@@ -364,25 +441,20 @@ impl SecretStore for VaultStore {
         self.modify(&key.scope, |m| m.remove(&account).is_some())
     }
 
+    /// Never waits: callers are on the UI thread, and a load may sit in a keychain call
+    /// holding the lock. A busy cache is marked and cleared by the load's user as soon as it
+    /// lets go ([`Self::flush`]), so nothing stays in memory after a project closes.
     fn invalidate(&self, scope: &str) {
-        if let Ok(slot) = self.slot(scope)
-            && let Ok(mut c) = slot.lock()
-        {
-            *c = Cache::default();
-        }
+        let Ok(slot) = self.slot(scope) else {
+            return;
+        };
+        slot.pending.store(true, Ordering::SeqCst);
+        self.flush(scope);
     }
 
+    /// Never waits (see [`Self::invalidate`]).
     fn retry_key(&self) {
-        if let Ok(mut g) = self.key.lock() {
-            g.failed = None;
-        }
-        if let Ok(projects) = self.projects.lock() {
-            for slot in projects.values() {
-                if let Ok(mut c) = slot.lock() {
-                    c.bad = None;
-                }
-            }
-        }
+        self.retry_gen.fetch_add(1, Ordering::SeqCst);
     }
 
     fn reset(&self, scope: &str, force: bool) -> Result<Option<String>> {
@@ -486,7 +558,7 @@ impl VaultStore {
     /// everything (`all_ok`). With `dry` nothing is changed.
     fn reset_one(&self, scope: &str, force: bool, all_ok: bool, dry: bool) -> Result<Reset> {
         let slot = self.slot(scope)?;
-        let mut c = lock(&slot)?;
+        let mut c = lock(&slot.cache)?;
         std::fs::create_dir_all(&self.dir)
             .map_err(|e| io_err("could not create the vault folder", &e))?;
         let lock_path = self.dir.join(format!("{}.lock", file_stem(scope)));

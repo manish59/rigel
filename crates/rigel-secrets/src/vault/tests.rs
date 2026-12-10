@@ -524,3 +524,143 @@ fn reset_all_reports_newer_vaults_and_keeps_going() {
     assert_eq!(r.newer, vec!["p.vault".to_owned()], "{r:?}");
     assert!(p.exists());
 }
+
+/// A backend that blocks inside the key call until released (a keychain waiting on a prompt).
+struct Stuck {
+    entered: std::sync::mpsc::Sender<()>,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl KeyBackend for Stuck {
+    fn load_or_create(&self) -> Result<MasterKey> {
+        let _ = self.entered.send(());
+        let _ = self.release.lock().unwrap().recv();
+        Ok([7; 32])
+    }
+}
+
+#[test]
+fn invalidate_and_retry_key_never_wait_for_a_stuck_keychain() {
+    use std::sync::mpsc::channel;
+    let dir = tempfile::tempdir().unwrap();
+    let (entered_tx, entered_rx) = channel();
+    let (release_tx, release_rx) = channel();
+    // A vault file must exist so the read reaches the key.
+    let seed = VaultStore::new(
+        dir.path(),
+        Arc::new(Fake {
+            key: [7; 32],
+            reads: Arc::new(AtomicUsize::new(0)),
+        }),
+    );
+    let k = SecretKey::new("proj", None, "a");
+    seed.set(&k, "v").unwrap();
+    let store = Arc::new(VaultStore::new(
+        dir.path(),
+        Arc::new(Stuck {
+            entered: entered_tx,
+            release: std::sync::Mutex::new(release_rx),
+        }),
+    ));
+    let s2 = store.clone();
+    let k2 = k.clone();
+    let loader = std::thread::spawn(move || s2.get(&k2));
+    entered_rx.recv().unwrap();
+    // The "UI thread": must return at once while the loader holds the locks.
+    let (done_tx, done_rx) = channel();
+    let s3 = store.clone();
+    std::thread::spawn(move || {
+        s3.invalidate("proj");
+        s3.retry_key();
+        let _ = done_tx.send(());
+    });
+    done_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("invalidate/retry_key blocked on a stuck keychain");
+    release_tx.send(()).unwrap();
+    assert_eq!(loader.join().unwrap().unwrap().as_deref(), Some("v"));
+}
+
+/// Blocks its first key call until released, then fails as a locked keychain; counts calls.
+struct Gate {
+    entered: std::sync::mpsc::Sender<()>,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    calls: Arc<AtomicUsize>,
+}
+
+impl KeyBackend for Gate {
+    fn load_or_create(&self) -> Result<MasterKey> {
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            let _ = self.entered.send(());
+            let _ = self.release.lock().unwrap().recv();
+        }
+        Err(SecretError::KeyUnavailable("locked".into()))
+    }
+}
+
+fn seeded(dir: &Path) {
+    let seed = VaultStore::new(
+        dir,
+        Arc::new(Fake {
+            key: [7; 32],
+            reads: Arc::new(AtomicUsize::new(0)),
+        }),
+    );
+    seed.set(&SecretKey::new("proj", None, "a"), "v").unwrap();
+}
+
+#[test]
+fn an_invalidate_during_a_stuck_load_still_drops_the_decrypted_map() {
+    use std::sync::mpsc::channel;
+    let dir = tempfile::tempdir().unwrap();
+    seeded(dir.path());
+    let (entered_tx, entered_rx) = channel();
+    let (release_tx, release_rx) = channel();
+    let store = Arc::new(VaultStore::new(
+        dir.path(),
+        Arc::new(Stuck {
+            entered: entered_tx,
+            release: std::sync::Mutex::new(release_rx),
+        }),
+    ));
+    let s2 = store.clone();
+    let loader = std::thread::spawn(move || s2.get(&SecretKey::new("proj", None, "a")));
+    entered_rx.recv().unwrap();
+    store.invalidate("proj");
+    release_tx.send(()).unwrap();
+    // The load still answers its caller...
+    assert_eq!(loader.join().unwrap().unwrap().as_deref(), Some("v"));
+    // ...but nothing stays in memory, and no later use of the scope was needed.
+    assert!(!store.is_cached("proj"));
+}
+
+#[test]
+fn a_retry_key_during_a_stuck_call_makes_the_next_read_ask_again() {
+    use std::sync::mpsc::channel;
+    let dir = tempfile::tempdir().unwrap();
+    seeded(dir.path());
+    let (entered_tx, entered_rx) = channel();
+    let (release_tx, release_rx) = channel();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let store = Arc::new(VaultStore::new(
+        dir.path(),
+        Arc::new(Gate {
+            entered: entered_tx,
+            release: std::sync::Mutex::new(release_rx),
+            calls: calls.clone(),
+        }),
+    ));
+    let s2 = store.clone();
+    let loader = std::thread::spawn(move || s2.get(&SecretKey::new("proj", None, "a")));
+    entered_rx.recv().unwrap();
+    store.retry_key();
+    release_tx.send(()).unwrap();
+    assert!(matches!(
+        loader.join().unwrap(),
+        Err(SecretError::KeyUnavailable(_))
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    // Without the retry the remembered failure would answer; with it the backend is asked.
+    assert!(store.get(&SecretKey::new("proj", None, "a")).is_err());
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
