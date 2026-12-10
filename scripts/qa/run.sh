@@ -138,8 +138,11 @@ for id in "${CASES[@]}"; do
   fi
   printf '%s\t%s\n' "$id" "$verdict" | tee -a "$SUMMARY"
   if [[ $verdict == FAIL ]]; then
-    for f in "$OUT/$id"/result*.txt; do [[ -f "$f" ]] && grep '^fail' "$f" | sed 's/^/    /'; done
-    tail -5 "$case_dir/app.log" | sed 's/^/    log: /'
+    # A restarted case writes one result file per launch; one with no failures is fine.
+    for f in "$OUT/$id"/result*.txt; do
+      [[ -f "$f" ]] && { grep '^fail' "$f" | sed 's/^/    /' || true; }
+    done
+    { tail -5 "$case_dir/app.log" | sed 's/^/    log: /'; } || true
   fi
 done
 cp "$SUMMARY" "$OUT/last-run.tsv"
