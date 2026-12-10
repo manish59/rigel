@@ -71,15 +71,15 @@ fn list_has_every_family_one_row_each() {
         .map(|r| (r.name.as_str(), r.kind.as_str(), r.endpoint.as_str()))
         .collect();
     assert_eq!(
-        rows[..4],
+        rows[..5],
         [
             ("broken", "", ""),
             ("orders", "postgres", "{{db_host}}:5432"),
             ("tagged", "sqlite", ":memory:"),
+            ("cache", "redis", "cache.local:6380"),
             ("events", "kafka", "b1:9092, b2:9092"),
         ]
     );
-    assert_eq!(rows[4], ("cache", "redis", "cache.local:6380"));
     assert!(g.rows[0].problem.is_some());
     // A file with the removed `[env.<name>]` sections is listed with the reason, not hidden.
     let old = g.rows.iter().find(|r| r.name == "old").unwrap();
@@ -90,7 +90,7 @@ fn list_has_every_family_one_row_each() {
         "{:?}",
         old.problem
     );
-    assert_eq!(g.rows[3].folder, Folder::Service(Family::Messaging));
+    assert_eq!(g.rows[4].folder, Folder::Service(Family::Messaging));
     // Nothing that names a credential reaches the list.
     let all = format!("{g:?}");
     assert!(!all.contains("app:") && !all.contains("{{pw}}"), "{all}");

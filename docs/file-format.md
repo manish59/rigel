@@ -103,8 +103,8 @@ password_var = "ORDERS_DB_PASSWORD"
 # allow_writes = true             # read-only by default
 # environments = ["local", "staging"]   # where it exists (absent: everywhere)
 
-[env.staging]                     # per-environment overrides of the values above
-host = "orders-db.staging.internal"
+# One set of values per connection (ADR 0038). What differs per environment is a
+# {{variable}} (above); `[env.<name>]` sections are refused.
 ```
 
 ```toml

@@ -761,6 +761,32 @@ username = "k"
         assert_eq!(p.registry.unwrap().url, "http://r:8081");
     }
 
+    /// ADR 0038: a named Kafka profile uses `{{variables}}` from the active environment.
+    #[test]
+    fn named_profile_fills_variables_from_the_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.toml");
+        std::fs::write(
+            &path,
+            "kind = \"kafka\"\nbrokers = \"{{kafka_host}}:9092\"\n\n[sasl]\nmechanism = \"PLAIN\"\nusername = \"{{kafka_user}}\"\n",
+        )
+        .unwrap();
+        for (env, host) in [("dev", "localhost"), ("staging", "kafka.staging")] {
+            let interp = |s: &str| {
+                s.replace("{{kafka_host}}", host)
+                    .replace("{{kafka_user}}", "svc")
+            };
+            let p = KafkaProfile::load_in(&path, Some(env), &interp).unwrap();
+            assert_eq!(p.brokers, format!("{host}:9092"));
+            assert_eq!(p.sasl.unwrap().username.as_deref(), Some("svc"));
+        }
+        // Without an interpolator the references stay as written.
+        assert_eq!(
+            KafkaProfile::load(&path).unwrap().brokers,
+            "{{kafka_host}}:9092"
+        );
+    }
+
     #[test]
     fn protocol_matrix() {
         let mut p = KafkaProfile {

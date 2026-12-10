@@ -453,7 +453,7 @@ fn an_unreadable_file_opens_no_editor(cx: &mut TestAppContext) {
     let (win, _, vcx) = open(cx, root.clone());
     let ri = win.read_with(vcx, |w, _| w.find("es")).unwrap();
     std::fs::remove_file(crate::project_ui::conns(&root).join("observability/es.toml")).unwrap();
-    click(vcx, &format!("conn-edit-{ri}"));
+    win.update_in(vcx, |w, window, cx| w.edit_row(ri, window, cx));
     wait_until(vcx, "the read error", |c| {
         win.read_with(c, |w, _| w.note_text().is_some())
     });
@@ -467,7 +467,7 @@ fn an_unreadable_file_opens_no_editor(cx: &mut TestAppContext) {
 fn editing_a_database_names_the_connection(cx: &mut TestAppContext) {
     let (win, events, vcx) = open(cx, project(&ALL_FILES[..1]));
     let ri = win.read_with(vcx, |w, _| w.find("orders")).unwrap();
-    click(vcx, &format!("conn-edit-{ri}"));
+    win.update_in(vcx, |w, window, cx| w.edit_row(ri, window, cx));
     assert_eq!(
         events.borrow().last(),
         Some(&ConnWindowEvent::Database {

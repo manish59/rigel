@@ -1073,9 +1073,8 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn environments_and_variables_decide_which_connection_is_reused() {
-        let rig =
-            Rig::new("kind = \"postgres\"\nhost = \"{{h}}\"\n[env.staging]\nhost = \"other\"\n");
+    async fn variables_decide_which_connection_is_reused() {
+        let rig = Rig::new("kind = \"postgres\"\nhost = \"{{h}}\"\n");
         let mut v1 = VariableScopes::default();
         v1.environment.insert("h".into(), "one".into());
         let a = rig.hub(Some("dev"), v1.clone());
@@ -1084,11 +1083,10 @@ mod tests {
         // Same environment and values: reused.
         rig.hub(Some("dev"), v1.clone()).open("d").await.unwrap();
         assert_eq!(rig.connects(), 1);
-        // Another environment's own host: a new connection.
-        rig.hub(Some("staging"), v1.clone())
-            .open("d")
-            .await
-            .unwrap();
+        // Another environment whose variable has another value: a new connection.
+        let mut v3 = VariableScopes::default();
+        v3.environment.insert("h".into(), "other".into());
+        rig.hub(Some("staging"), v3).open("d").await.unwrap();
         assert_eq!(rig.connects(), 2);
         // A run with an override of the variable: another connection, and the first
         // run's variables are untouched (no shared state).

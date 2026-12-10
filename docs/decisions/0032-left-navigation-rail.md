@@ -37,9 +37,9 @@ mocks, the other tools) was only in the View menu, the palette or a shortcut.
   - *Environments*: the project's environments with their colour; a click selects one for
     every collection of the project (the title-bar picker stays); "Edit environments…"
     opens the editor.
-  - *Connections*: the project's saved connections by folder (databases, messaging,
-    storage, observability), listed off the UI thread, never credentials; a click opens the
-    Connections window.
+  - *Connections*: the project's saved connections in groups by kind (ADR 0038), listed off
+    the UI thread, never credentials, each with a status dot and icon buttons to test and
+    edit. (Earlier this item opened a window, ADR 0036; superseded by 0038.)
   - *History*: requests sent this session, newest first, virtualized; a click reopens one in
     a new tab; a button opens the full History drawer.
 - **One live collection, switched transparently.** The single live `Workspace` stays (0026).

@@ -499,11 +499,10 @@ async fn copy_from_another_collection_fills_the_form(cx: &mut TestAppContext) {
     let src = collection(
         &[(
             "orders",
-            "kind = \"postgres\"\nport = 5432\n\
+            "kind = \"postgres\"\nhost = \"{{shop_host}}\"\nport = 5432\n\
              database = \"shop\"\nuser_var = \"DB_ORDERS_USER\"\n\
              password_var = \"DB_ORDERS_PASSWORD\"\nenvironments = [\"dev\", \"prod\"]\n\
-             max_rows = 500\n\n[options]\napplication_name = \"rigel\"\n\n\
-             host = \"{{shop_host}}\"\n",
+             max_rows = 500\n\n[options]\napplication_name = \"rigel\"\n",
         )],
         &[],
     );

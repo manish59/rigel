@@ -168,6 +168,7 @@ impl ConnWindow {
         self.close_editors(cx);
         self.note = None;
         self.picking = true;
+        self.pick_tab = Group::Databases;
         cx.emit(ConnWindowEvent::Editor(true));
         cx.notify();
     }
@@ -822,6 +823,11 @@ impl ConnWindow {
     /// The kind picker is shown.
     pub fn picking(&self) -> bool {
         self.picking
+    }
+
+    /// The picker's tab.
+    pub fn pick_tab(&self) -> Group {
+        self.pick_tab
     }
 }
 

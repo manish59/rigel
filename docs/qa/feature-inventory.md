@@ -90,7 +90,7 @@ NATS, S3/RustFS, Loki, Jaeger).
 - [x] **I8 (P3)** DynamoDB Local
 - [x] **I9 (P2)** Prod connection: write needs confirmation; row caps, timeouts, export results; SSH tunnel and TLS options
 - [x] **I10 (P2)** pm.db.query / pm.db.find in scripts and runner
-- [x] **I11 (P1)** NEW Connections window: every connection across collections, Test / Test all, open collection (in progress)
+- [x] **I11 (P1)** Connections in the sidebar (ADR 0038): groups by kind, status dots, Test / Test all, New connection picker
 
 ## J. Messaging and streaming (each: connect, publish, live subscribe, assertion, wrong credentials)
 - [x] **J1 (P1)** RabbitMQ / AMQP (exchange, queue, routing key)

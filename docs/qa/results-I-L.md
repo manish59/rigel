@@ -91,10 +91,10 @@ The screenshot folder is "pending" for every row.
 | I9.1–I9.2 | Paging, export, SSH command | existing unit tests | pass | |
 | I9.3–I9.4 | SSH tunnel, TLS to a real server | manual | manual | |
 | I10.1–I10.2 | `pm.db` in a desktop send | `qa_i10_*` | pass | decision 1 done: `rigel-hubs` wired into sends, item stages and Runs |
-| I11.1 | List grouped; Test a working row | `qa_i11_list_and_test_each_row` | fixed | 9420d69 |
+| I11.1 | List grouped; Test a working row | `qa_i11_list_and_test_each_row` | fixed | 9420d69; sidebar since ADR 0038 |
 | I11.2–I11.5 | Test each row's failure kinds | `qa_i11_list_and_test_each_row` | pass | |
-| I11.6–I11.7 | Test all, Refresh | `qa_i11_test_all_and_refresh` | pass | |
-| I11.8 | Open collection | `qa_i11_open_collection_button` | pass | |
+| I11.6–I11.7 | Group test, Test all, fold, environment switch | `qa_i11_test_all_group_and_fold`, `qa_i11_environment_switch_tests_again` | not run yet | rewritten for the sidebar (ADR 0038) |
+| I11.8 | New connection picker | `qa_i11_new_connection_picker` | not run yet | rewritten for the sidebar (ADR 0038) |
 | I11.9 | Empty state | `qa_i11_empty_state` | pass | |
 | I11.10 | Live Test all | `qa_i11_live_test_all_services` | pass | |
 | J1.1 | AMQP queue round trip | `qa_j1_live_amqp_queue` | fixed | a6839ee |
