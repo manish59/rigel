@@ -3,43 +3,47 @@
 //! gpui panics with "cannot call defer_draw during deferred drawing" when a deferred element
 //! is prepainted while deferred draws are being prepainted: a dropdown, context menu or popover
 //! opened inside another deferred overlay (a dialog, sheet or tool window). [`deferred`] works
-//! like gpui's at the top level and draws its child in place when it is already inside a
-//! deferred layer, where it is on top of the page anyway.
+//! like gpui's at the top level. Inside a deferred layer it cannot defer again, so it queues its
+//! child on the enclosing layer, which lays it out and paints it after its own content: the
+//! nested popup is drawn on top of the layer (and takes the mouse) the way gpui would draw it.
 
-use std::cell::Cell;
+use std::cell::RefCell;
 
 use gpui::{
     AnyElement, App, Bounds, Element, GlobalElementId, InspectorElementId, IntoElement, LayoutId,
-    Pixels, Window,
+    Pixels, Point, Window,
 };
 
-thread_local! {
-    /// How many deferred layers are being prepainted or painted right now.
-    static DEPTH: Cell<usize> = const { Cell::new(0) };
+/// A nested layer waiting for its enclosing layer to finish.
+struct Pending {
+    child: AnyElement,
+    offset: Point<Pixels>,
+    priority: usize,
 }
 
-/// Runs `f` with the layer depth raised by one.
-fn nested<R>(f: impl FnOnce() -> R) -> R {
-    DEPTH.with(|d| d.set(d.get() + 1));
-    let out = f();
-    DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
-    out
+thread_local! {
+    /// One queue per deferred layer being prepainted, innermost last.
+    static QUEUES: RefCell<Vec<Vec<Pending>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Draws `child` on top of the page; safe to nest inside another deferred layer.
 pub fn deferred(child: impl IntoElement) -> Layer {
     Layer {
-        child: Some(Guard { child: child.into_any_element() }.into_any_element()),
+        child: Some(
+            Guard {
+                child: child.into_any_element(),
+                overlays: Vec::new(),
+            }
+            .into_any_element(),
+        ),
         priority: 0,
-        inline: false,
     }
 }
 
-/// A deferred layer that draws in place when nested (see the module docs).
+/// A deferred layer that queues itself on its enclosing layer when nested.
 pub struct Layer {
     child: Option<AnyElement>,
     priority: usize,
-    inline: bool,
 }
 
 impl Layer {
@@ -85,16 +89,26 @@ impl Element for Layer {
         _bounds: Bounds<Pixels>,
         _request_layout: &mut (),
         window: &mut Window,
-        cx: &mut App,
+        _cx: &mut App,
     ) {
-        if DEPTH.with(Cell::get) > 0 {
-            self.inline = true;
-            if let Some(child) = self.child.as_mut() {
-                child.prepaint(window, cx);
+        let Some(child) = self.child.take() else {
+            return;
+        };
+        let offset = window.element_offset();
+        let pending = Pending {
+            child,
+            offset,
+            priority: self.priority,
+        };
+        let queued = QUEUES.with(|q| match q.borrow_mut().last_mut() {
+            Some(queue) => {
+                queue.push(pending);
+                None
             }
-        } else if let Some(child) = self.child.take() {
-            let offset = window.element_offset();
-            window.defer_draw(child, offset, self.priority);
+            None => Some(pending),
+        });
+        if let Some(p) = queued {
+            window.defer_draw(p.child, p.offset, p.priority);
         }
     }
 
@@ -105,14 +119,9 @@ impl Element for Layer {
         _bounds: Bounds<Pixels>,
         _request_layout: &mut (),
         _prepaint: &mut (),
-        window: &mut Window,
-        cx: &mut App,
+        _window: &mut Window,
+        _cx: &mut App,
     ) {
-        if self.inline
-            && let Some(child) = self.child.as_mut()
-        {
-            child.paint(window, cx);
-        }
     }
 }
 
@@ -124,9 +133,10 @@ impl IntoElement for Layer {
     }
 }
 
-/// Marks its child's prepaint and paint as "inside a deferred layer".
+/// A deferred layer's content: collects the layers nested in it and draws them last.
 struct Guard {
     child: AnyElement,
+    overlays: Vec<AnyElement>,
 }
 
 impl Element for Guard {
@@ -160,9 +170,17 @@ impl Element for Guard {
         window: &mut Window,
         cx: &mut App,
     ) {
-        nested(|| {
-            self.child.prepaint(window, cx);
-        });
+        QUEUES.with(|q| q.borrow_mut().push(Vec::new()));
+        self.child.prepaint(window, cx);
+        let mut nested = QUEUES.with(|q| q.borrow_mut().pop()).unwrap_or_default();
+        nested.sort_by_key(|p| p.priority);
+        self.overlays.clear();
+        for mut p in nested {
+            window.with_absolute_element_offset(p.offset, |window| {
+                p.child.prepaint(window, cx);
+            });
+            self.overlays.push(p.child);
+        }
     }
 
     fn paint(
@@ -175,7 +193,10 @@ impl Element for Guard {
         window: &mut Window,
         cx: &mut App,
     ) {
-        nested(|| self.child.paint(window, cx));
+        self.child.paint(window, cx);
+        for overlay in &mut self.overlays {
+            overlay.paint(window, cx);
+        }
     }
 }
 

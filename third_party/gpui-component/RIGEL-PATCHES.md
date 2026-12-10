@@ -31,5 +31,6 @@ Vendored from crates.io (Apache-2.0) and wired in through `[patch.crates-io]` in
    a nesting-safe `deferred`. gpui panics with "cannot call defer_draw during deferred
    drawing" when a deferred element (a dropdown, context menu, popover) is drawn inside
    another deferred overlay (GitHub issue #13: Rigel crashed). `layer::deferred` defers at the
-   top level and draws in place when already inside a deferred layer. Rigel's own overlays use
+   top level; inside a deferred layer it queues its child on the enclosing layer, which lays it out
+   and paints it after its own content (on top, and it takes the mouse). Rigel's own overlays use
    it too (`gpui_component::layer::deferred`).
