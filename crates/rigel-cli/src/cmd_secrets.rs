@@ -461,7 +461,7 @@ impl EchoOff {
             if SetConsoleMode(handle, mode & !ENABLE_ECHO_INPUT) == 0 {
                 bail!("cannot hide the input (pipe the value on stdin instead)");
             }
-            Ok(Self(handle as isize, mode))
+            Ok(Self((handle as isize, mode)))
         }
     }
 }
@@ -471,7 +471,7 @@ impl Drop for EchoOff {
     fn drop(&mut self) {
         // SAFETY: restores the mode read in `new` on the same stdin handle.
         unsafe {
-            windows_sys::Win32::System::Console::SetConsoleMode(self.0 as _, self.1);
+            windows_sys::Win32::System::Console::SetConsoleMode(self.0.0 as _, self.0.1);
         }
     }
 }
