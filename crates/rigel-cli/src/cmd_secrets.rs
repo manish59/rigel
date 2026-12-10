@@ -33,6 +33,30 @@ enum SecretsCommand {
         #[arg(long)]
         reveal: bool,
     },
+    /// Save a secret in the project's encrypted vault, the same place the desktop app uses.
+    /// The value is read from stdin (a pipe) or a hidden prompt, never from the command line.
+    Set {
+        /// Secret variable name, e.g. `DB_IDENTITY_DB_PASSWORD`.
+        name: String,
+        /// Environment the secret belongs to; without it the secret is shared by every
+        /// environment of the project.
+        #[arg(long = "env")]
+        environment: Option<String>,
+        /// Project folder (or any folder inside it).
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+    },
+    /// Remove a secret from the project's vault (a missing one is not an error).
+    Delete {
+        /// Secret variable name.
+        name: String,
+        /// Environment the secret belongs to.
+        #[arg(long = "env")]
+        environment: Option<String>,
+        /// Project folder (or any folder inside it).
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+    },
     /// Verify that every secret variable holding a reference resolves.
     Check {
         /// Collection directory.
@@ -135,11 +159,157 @@ pub fn redactor(resolver: Option<&SecretsResolver>, extra: &[String]) -> Redacto
 pub async fn run(args: SecretsArgs, json: bool) -> Result<bool> {
     match args.command {
         SecretsCommand::Get { reference, reveal } => get(&reference, reveal, json).await,
+        SecretsCommand::Set {
+            name,
+            environment,
+            project,
+        } => {
+            let value = read_value(&name)?;
+            let store = rigel_secrets::default_store();
+            set_secret(
+                &*store,
+                &project,
+                environment.as_deref(),
+                &name,
+                &value,
+                json,
+            )
+        }
+        SecretsCommand::Delete {
+            name,
+            environment,
+            project,
+        } => {
+            let store = rigel_secrets::default_store();
+            delete_secret(&*store, &project, environment.as_deref(), &name, json)
+        }
         SecretsCommand::Check {
             collection,
             environment,
         } => check(&collection, environment.as_deref(), json).await,
     }
+}
+
+fn scope_of(project: &Path) -> Result<String> {
+    let root = std::fs::canonicalize(project)
+        .with_context(|| format!("cannot open {}", project.display()))?;
+    Ok(rigel_model::project::context_for(&root)
+        .with_context(|| format!("{} is not inside a Rigel project", project.display()))?
+        .id)
+}
+
+/// Save `value` as secret `name` of the project at `project`.
+pub fn set_secret(
+    store: &dyn rigel_secrets::SecretStore,
+    project: &Path,
+    env: Option<&str>,
+    name: &str,
+    value: &str,
+    json: bool,
+) -> Result<bool> {
+    if name.trim().is_empty() {
+        bail!("the secret name is empty");
+    }
+    let scope = scope_of(project)?;
+    store
+        .set(&rigel_secrets::SecretKey::new(scope, env, name), value)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    report("set", name, env, json);
+    Ok(true)
+}
+
+/// Remove secret `name` of the project at `project`.
+pub fn delete_secret(
+    store: &dyn rigel_secrets::SecretStore,
+    project: &Path,
+    env: Option<&str>,
+    name: &str,
+    json: bool,
+) -> Result<bool> {
+    let scope = scope_of(project)?;
+    store
+        .delete(&rigel_secrets::SecretKey::new(scope, env, name))
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    report("deleted", name, env, json);
+    Ok(true)
+}
+
+fn report(what: &str, name: &str, env: Option<&str>, json: bool) {
+    if json {
+        crate::json_out::emit(
+            "secrets",
+            true,
+            &serde_json::json!({"secret": name, "environment": env, "result": what}),
+            &[],
+        );
+    } else {
+        println!(
+            "Secret {name} {what} ({}).",
+            env.map_or("all environments".to_owned(), |e| format!(
+                "environment {e}"
+            ))
+        );
+    }
+}
+
+/// Strip the one trailing newline a pipe adds (it is not part of the secret).
+fn trim_pipe_newline(mut s: String) -> String {
+    if let Some(t) = s.strip_suffix('\n') {
+        s = t.strip_suffix('\r').unwrap_or(t).to_owned();
+    }
+    s
+}
+
+/// The value for `rigel secrets set`: a pipe on stdin, or a hidden prompt on a terminal.
+fn read_value(name: &str) -> Result<String> {
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        let v = prompt_hidden(name)?;
+        if v.is_empty() {
+            bail!("no value given");
+        }
+        return Ok(v);
+    }
+    read_piped(stdin)
+}
+
+/// Read a secret value from a pipe.
+fn read_piped(mut r: impl std::io::Read) -> Result<String> {
+    let mut s = String::new();
+    r.read_to_string(&mut s)?;
+    let value = trim_pipe_newline(s);
+    if value.is_empty() {
+        bail!("no value given (pipe it on stdin or type it at the prompt)");
+    }
+    Ok(value)
+}
+
+#[cfg(unix)]
+fn prompt_hidden(name: &str) -> Result<String> {
+    use std::io::{BufRead, Write};
+    let stty = |arg: &str| {
+        std::process::Command::new("stty")
+            .arg(arg)
+            .stdin(std::process::Stdio::inherit())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    eprint!("Value for {name} (hidden): ");
+    let _ = std::io::stderr().flush();
+    let hidden = stty("-echo");
+    let mut line = String::new();
+    let r = std::io::stdin().lock().read_line(&mut line);
+    if hidden {
+        stty("echo");
+    }
+    eprintln!();
+    r?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_owned())
+}
+
+#[cfg(not(unix))]
+fn prompt_hidden(_name: &str) -> Result<String> {
+    bail!("no hidden prompt on this platform: pipe the value on stdin")
 }
 
 async fn get(reference: &str, reveal: bool, json: bool) -> Result<bool> {
@@ -225,6 +395,45 @@ async fn check(dir: &Path, env: Option<&str>, json: bool) -> Result<bool> {
 mod tests {
     use super::*;
     use rigel_model::Variable;
+    use rigel_secrets::{MemoryStore, SecretKey, SecretStore};
+
+    #[test]
+    fn set_and_delete_write_the_project_scope_like_the_app() {
+        let t = tempfile::tempdir().unwrap();
+        let meta = rigel_model::project::create_project(t.path(), "Shop").unwrap();
+        let s = MemoryStore::new();
+        set_secret(&s, t.path(), Some("local"), "DB_PW", "pw1", false).unwrap();
+        set_secret(&s, t.path(), None, "DB_PW", "pw0", true).unwrap();
+        let key = |e| SecretKey::new(meta.id.clone(), e, "DB_PW");
+        assert_eq!(s.get(&key(Some("local"))).unwrap().as_deref(), Some("pw1"));
+        assert_eq!(s.get(&key(None)).unwrap().as_deref(), Some("pw0"));
+        delete_secret(&s, t.path(), Some("local"), "DB_PW", false).unwrap();
+        delete_secret(&s, t.path(), Some("local"), "DB_PW", false).unwrap();
+        assert_eq!(s.get(&key(Some("local"))).unwrap(), None);
+        assert!(set_secret(&s, t.path(), None, " ", "x", false).is_err());
+    }
+
+    #[test]
+    fn a_folder_outside_a_project_is_refused() {
+        let t = tempfile::tempdir().unwrap();
+        let s = MemoryStore::new();
+        let e = set_secret(&s, t.path(), None, "A", "x", false).unwrap_err();
+        assert!(e.to_string().contains("not inside a Rigel project"));
+    }
+
+    #[test]
+    fn set_reads_the_value_from_stdin_not_argv() {
+        assert_eq!(read_piped(&b"s3cret\n"[..]).unwrap(), "s3cret");
+        assert!(read_piped(&b"\n"[..]).is_err());
+    }
+
+    #[test]
+    fn piped_values_lose_only_the_final_newline() {
+        assert_eq!(trim_pipe_newline("pw\n".into()), "pw");
+        assert_eq!(trim_pipe_newline("pw\r\n".into()), "pw");
+        assert_eq!(trim_pipe_newline("p\nw\n\n".into()), "p\nw\n");
+        assert_eq!(trim_pipe_newline("pw".into()), "pw");
+    }
 
     fn var(key: &str, value: &str, secret: bool) -> Variable {
         Variable {

@@ -230,10 +230,10 @@ async fn open(
 
     let root = std::fs::canonicalize(&c.collection)?;
     let scope = rigel_model::project::context_for(&root)?.id;
-    let keychain = rigel_secrets::KeychainStore::new();
+    let keychain = rigel_secrets::default_store();
     let ctx = ResolveContext {
         vars: &vars,
-        store: Some(&keychain),
+        store: Some(&*keychain),
         scope: &scope,
         environment: env_name.as_deref(),
     };

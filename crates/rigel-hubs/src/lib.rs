@@ -62,7 +62,7 @@ impl HubInputs<'_> {
     fn store(&self) -> Arc<dyn rigel_secrets::SecretStore> {
         self.store
             .clone()
-            .unwrap_or_else(|| Arc::new(rigel_secrets::KeychainStore::new()))
+            .unwrap_or_else(|| rigel_secrets::default_store())
     }
 }
 

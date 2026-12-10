@@ -210,9 +210,9 @@ fn profile_from(c: &ConnArgs) -> Result<KafkaProfile> {
             let conns = ctx.connections_root.clone();
             let mut p = KafkaProfile::resolve(name, &conns)?;
             // `*_var` secrets: the keychain (project scope), then RIGEL_SECRET_<NAME>.
-            let store = rigel_secrets::KeychainStore::new();
+            let store = rigel_secrets::default_store();
             p.fill_named_secrets(&|n| {
-                rigel_secrets::lookup_named(&|_| None, Some(&store), &ctx.id, None, n)
+                rigel_secrets::lookup_named(&|_| None, Some(&*store), &ctx.id, None, n)
             })?;
             p
         }

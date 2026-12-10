@@ -23,7 +23,7 @@ pub fn default_store() -> Arc<dyn SecretStore> {
             if cfg!(test) || crate::qa::active() {
                 Arc::new(rigel_secrets::MemoryStore::new())
             } else {
-                Arc::new(rigel_secrets::KeychainStore::new())
+                rigel_secrets::default_store()
             }
         })
         .clone()

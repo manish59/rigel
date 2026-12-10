@@ -417,7 +417,7 @@ pub(crate) fn load_connection(root: &Path, kind: &str, name: &str) -> Result<(Co
                 .is_some_and(|v| v.as_str().is_none_or(|s| !is_reference(s)))
             {
                 bail!(
-                    "{}: `{at}{k}` is not allowed: secrets are never stored in the collection. Use `{k}_var` naming a secret (a secret variable, the OS keychain or RIGEL_SECRET_<NAME>)",
+                    "{}: `{at}{k}` is not allowed: secrets are never stored in the collection. Use `{k}_var` naming a secret (a secret variable, the secrets store or RIGEL_SECRET_<NAME>)",
                     path.display()
                 );
             }
@@ -443,7 +443,7 @@ pub(crate) fn load_connection(root: &Path, kind: &str, name: &str) -> Result<(Co
     for k in table.keys().filter(|k| k.ends_with("_env")) {
         warnings.push(format!(
             "warning: {}: `{k}` reads a process variable by name; prefer `{}_var` (a secret \
-             variable, the OS keychain or RIGEL_SECRET_<NAME>)",
+             variable, the secrets store or RIGEL_SECRET_<NAME>)",
             info.path.display(),
             k.trim_end_matches("_env")
         ));
