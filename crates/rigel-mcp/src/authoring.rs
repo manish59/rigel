@@ -160,6 +160,12 @@ fn item_summary(path: &str, r: &Request, mask: &impl Fn(&str) -> String) -> Valu
                 v["topic"] = json!(k.topic);
             }
         }
+        RequestKind::Mail => {
+            if let Some(m) = &r.mail {
+                v["to"] = json!(m.to);
+                v["subject"] = json!(m.subject);
+            }
+        }
         _ => {
             v["method"] = json!(r.method.to_uppercase());
             v["url"] = json!(mask(&r.url));

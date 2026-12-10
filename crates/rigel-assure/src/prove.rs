@@ -337,6 +337,7 @@ pub fn plan(c: &Collection, scope: &str) -> Vec<Mutant> {
         let what = match item.request.kind {
             RequestKind::Db => "query result replaced (no rows)",
             RequestKind::Message => "message result replaced (no messages)",
+            RequestKind::Mail => "send result replaced (no recipients accepted)",
             _ => "response replaced (status 599, every value changed)",
         };
         out.push(Mutant {

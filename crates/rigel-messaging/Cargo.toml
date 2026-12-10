@@ -17,6 +17,7 @@ toml.workspace = true
 base64.workspace = true
 tokio = { workspace = true, features = ["sync", "rt", "net", "io-util", "time"] }
 rustls.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
 rustls-native-certs.workspace = true
 rumqttc.workspace = true
 lapin.workspace = true
@@ -25,4 +26,7 @@ futures-util.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+rigel-capture.workspace = true
+rigel-testkit = { path = "../rigel-testkit" }
+regex.workspace = true
 tokio = { workspace = true, features = ["sync", "rt", "net", "io-util", "time", "macros"] }

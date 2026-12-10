@@ -9,8 +9,8 @@ use rigel_engine::{RunOptions, Runner};
 use rigel_model::fs::{save_collection_meta, save_request};
 use rigel_model::{
     Auth, CollectionMeta, ConsumeSpec, DbSpec, Environment, GrpcSpec, KafkaSpec, KeyValue,
-    MessageMatch, MessageSpec, PublishSpec, Request, RequestKind, SavedMessage, Script, ScriptLang,
-    Scripts, Variable, WaitSpec, WebsocketSpec,
+    MailSpec, MessageMatch, MessageSpec, PublishSpec, Request, RequestKind, SavedMessage, Script,
+    ScriptLang, Scripts, Variable, WaitSpec, WebsocketSpec,
 };
 use rigel_script::{DbService, MessageService, TestStatus};
 use serde_json::{Value, json};
@@ -36,6 +36,10 @@ impl MessageService for FakeMsg {
         self.0.lock().unwrap().push(arg.clone());
         match arg["op"].as_str() {
             Some("publish") => Ok(json!({"published": true})),
+            Some("mail") => Ok(json!({
+                "accepted": ["qa@h.test"], "rejected": [],
+                "messageId": "abc@h.test", "reply": "250 queued", "size": 10,
+            })),
             _ => Ok(json!({"key": "k1", "body": "{\"ok\":true}", "json": {"ok": true}})),
         }
     }
@@ -460,4 +464,80 @@ async fn an_expect_none_that_attached_late_is_a_run_warning() {
     let (_, runtime) = Runner::default().run_full(&collection, &o, |_| {}).await;
     assert_eq!(runtime.warnings.len(), 1, "{:?}", runtime.warnings);
     assert!(runtime.warnings[0].contains("attached when its step began"));
+}
+
+#[tokio::test]
+async fn mail_item_sends_resolved_fields_and_exposes_the_receipt() {
+    let dir = project_dir();
+    std::fs::create_dir_all(dir.path().join("fixtures")).unwrap();
+    std::fs::write(dir.path().join("fixtures/a.txt"), b"attached").unwrap();
+    let mut mail = Request::of_kind("mail", RequestKind::Mail);
+    mail.seq = 1;
+    mail.mail = Some(MailSpec {
+        from: "T <t@h.test>".into(),
+        to: vec!["{{who}}@h.test".into()],
+        subject: "Hi {{who}}".into(),
+        body: "<b>{{who}}</b>".into(),
+        html: true,
+        headers: vec![KeyValue::new("X-Who", "{{who}}")],
+        attachments: vec!["fixtures/a.txt".into()],
+        ..Default::default()
+    });
+    mail.scripts = tests(
+        r#"pm.test("receipt", () => {
+            pm.expect(pm.response.json().accepted[0]).to.equal("qa@h.test");
+            pm.expect(pm.response.json().messageId).to.equal("abc@h.test");
+        });"#,
+    );
+    let mut escape = Request::of_kind("escape", RequestKind::Mail);
+    escape.seq = 2;
+    escape.mail = Some(MailSpec {
+        to: vec!["a@h.test".into()],
+        attachments: vec!["../outside.txt".into()],
+        ..Default::default()
+    });
+    write(
+        dir.path(),
+        vec![("a.req.toml", mail), ("b.req.toml", escape)],
+    );
+    let collection = rigel_model::fs::load_collection(dir.path()).unwrap();
+    let (fdb, fmsg, fproto) = (
+        Arc::new(FakeDb::default()),
+        Arc::new(FakeMsg::default()),
+        Arc::new(FakeProto(Mutex::default())),
+    );
+    let summary = Runner::default()
+        .run(&collection, &opts(dir.path(), &fdb, &fmsg, &fproto), |_| {})
+        .await;
+    let ok = &summary.results[0];
+    assert!(ok.error.is_none(), "{:?}", ok.error);
+    assert!(
+        ok.tests.iter().all(|t| t.status == TestStatus::Passed),
+        "{:?}",
+        ok.tests
+    );
+    assert_eq!(ok.steps[0].kind, "mail");
+    assert_eq!(ok.steps[0].outcome, "sent to 1 recipient(s)");
+    let bad = &summary.results[1];
+    assert!(
+        bad.error
+            .as_deref()
+            .unwrap_or("")
+            .contains("inside the collection"),
+        "{:?}",
+        bad.error
+    );
+    let seen = fmsg.0.lock().unwrap();
+    assert_eq!(
+        seen.len(),
+        1,
+        "the escaping attachment never reaches the sender"
+    );
+    assert_eq!(seen[0]["op"], "mail");
+    assert_eq!(seen[0]["to"], json!(["ada@h.test"]));
+    assert_eq!(seen[0]["subject"], "Hi ada");
+    assert_eq!(seen[0]["html"], "<b>ada</b>");
+    assert_eq!(seen[0]["headers"]["X-Who"], "ada");
+    assert_eq!(seen[0]["attachments"][0]["filename"], "a.txt");
+    assert_eq!(seen[0]["attachments"][0]["base64"], "YXR0YWNoZWQ=");
 }

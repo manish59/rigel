@@ -245,6 +245,13 @@ pub fn starter(name: &str, kind: RequestKind, source: Option<Source>) -> Request
                 ..Default::default()
             });
         }
+        RequestKind::Mail => {
+            r.mail = Some(rigel_model::MailSpec {
+                subject: "Hello from Rigel".into(),
+                body: "A message sent by a Rigel test.".into(),
+                ..Default::default()
+            });
+        }
         _ => {}
     }
     r

@@ -33,6 +33,7 @@ pub const MESSAGING_KINDS: &[&str] = &[
     "sns",
     "pubsub",
     "servicebus",
+    "smtp",
 ];
 /// Object-storage kinds (all speak the S3 API).
 pub const STORAGE_KINDS: &[&str] = &["s3", "minio", "r2", "gcs"];
@@ -317,6 +318,7 @@ pub fn required_fields(kind: &str) -> &'static [&'static [&'static str]] {
         "kafka" => &[&["brokers"]],
         "mqtt" => &[&["host", "url"]],
         "nats" => &[&["url", "servers"]],
+        "smtp" => &[&["host"]],
         "sqs" | "sns" => &[&["region", "endpoint"]],
         "pubsub" => &[&["project", "project_id"]],
         "servicebus" => &[&["namespace", "url", "connection_string_var"]],

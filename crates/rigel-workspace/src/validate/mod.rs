@@ -1005,6 +1005,7 @@ impl Validator {
             RequestKind::Db => self.check_db(file, text, &r),
             RequestKind::Message => self.check_message(file, text, &r),
             RequestKind::Kafka => self.check_kafka(file, text, &r),
+            RequestKind::Mail => self.check_mail(file, text, &r),
             _ => {}
         }
         // Variables the item uses (scripts and docs excluded: scripts read them by name).
@@ -1189,6 +1190,37 @@ impl Validator {
             );
         }
         self.check_msg_conn(file, text, k.connection_name(), "kafka");
+    }
+
+    fn check_mail(&mut self, file: &Path, text: &str, r: &Request) {
+        let Some(m) = &r.mail else {
+            self.push(
+                Level::Error,
+                code::KIND,
+                file,
+                line_of(text, "kind"),
+                "a `kind = \"mail\"` item needs a [mail] section".into(),
+                "add [mail] with `to`, `subject` and `body`".into(),
+            );
+            return;
+        };
+        let at = |k: &str| [Seg::Key("mail".into()), Seg::Key(k.into())];
+        if m.to
+            .iter()
+            .chain(&m.cc)
+            .chain(&m.bcc)
+            .all(|a| a.trim().is_empty())
+        {
+            self.push(
+                Level::Error,
+                code::KIND,
+                file,
+                line_of_key(text, &at("to")),
+                "[mail] has no recipient".into(),
+                "add `to = [\"qa@example.test\"]`".into(),
+            );
+        }
+        self.check_msg_conn(file, text, m.connection_name(), "mail");
     }
 
     fn check_msg_conn(&mut self, file: &Path, text: &str, name: &str, section: &str) {

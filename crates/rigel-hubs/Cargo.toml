@@ -20,11 +20,13 @@ rigel-stream.workspace = true
 rigel-messaging.workspace = true
 rigel-queues.workspace = true
 url.workspace = true
+base64.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt"] }
 
 [dev-dependencies]
+rigel-capture.workspace = true
 tempfile.workspace = true
 wiremock.workspace = true

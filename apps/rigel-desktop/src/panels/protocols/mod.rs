@@ -17,6 +17,7 @@ pub mod form;
 pub mod grpc;
 pub mod kafka;
 pub mod logpane;
+pub mod mail;
 pub mod messaging;
 pub mod model;
 pub mod picker;
@@ -33,6 +34,8 @@ mod tests_connections;
 mod tests_grpc;
 #[cfg(test)]
 mod tests_kafka;
+#[cfg(test)]
+mod tests_mail;
 #[cfg(test)]
 mod tests_messaging;
 

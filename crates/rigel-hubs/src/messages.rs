@@ -30,6 +30,8 @@ use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex, mpsc};
 
+mod mail;
+
 /// Directory of messaging profiles inside a collection.
 pub const MESSAGING_DIR: &str = "messaging";
 
@@ -314,6 +316,9 @@ impl MessageHub {
 
     /// Run one `pm.messages` call (`listen`, `waitFor`, `publish`, ...) within `remaining`.
     pub async fn run(&self, arg: Value, remaining: Duration) -> Result<Value> {
+        if arg.get("op").and_then(Value::as_str) == Some("mail") {
+            return self.send_mail(&arg, remaining).await;
+        }
         let text = |k: &str| arg.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
         let source = text("source");
         if source.is_empty() {
@@ -676,6 +681,8 @@ pub(crate) fn apply_aliases(kind: &str, t: &mut toml::Table, a: &rigel_model::ho
                 t.insert("brokers".into(), toml::Value::String(m));
             }
         }
+        // `smtp` aliases are applied by the mail sender: it connects to the IP and still
+        // checks the certificate against the host name.
         "mqtt" => {
             if let Some(ip) = s(t, "host").and_then(|h| a.lookup(&h)) {
                 t.insert("host".into(), toml::Value::String(ip.to_string()));

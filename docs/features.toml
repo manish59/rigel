@@ -135,6 +135,8 @@ features = [
   { id = "capture.sms", area = "End-to-end testing", name = "SMS and push capture (fake Twilio / SNS / FCM endpoints) with OTP extraction", status = "done", verify = ["unit", "mock"], task = "wave8-capture" },
   { id = "capture.oidc", area = "End-to-end testing", name = "Fake identity provider: OIDC/OAuth2 server with Google, Entra, GitHub, Auth0, Okta, Keycloak, Cognito and generic presets (code + PKCE, refresh, client credentials, opt-in password/implicit, JWKS with a per-project RS256 key outside the project, userinfo, revoke, introspect, logout), test login page, faults on demand, pm.oauth.login/fault", status = "done", verify = ["unit", "mock"], task = "test-services" },
   { id = "capture.services-panel", area = "End-to-end testing", name = "Test services: desktop panel with one switch each for Mail, SMS, Webhooks, OAuth/OIDC and Mock servers, status, ports, what to set in the app (Copy, Copy .env block), saved per project in services/services.toml; rigel services up|down|status|init for CI; rigel run --capture attaches to a running set", status = "done", verify = ["unit", "mock"], task = "test-services" },
+  { id = "mail.send", area = "End-to-end testing", name = "Email (SMTP) request kind: To/Cc/Bcc/From, subject, text or HTML body, attachments and custom headers with {{vars}} in every field, saved as a [mail] item; sends through a project SMTP connection (host, port, none/STARTTLS/TLS, optional login with password_var or {{SECRET}}), runs in rigel run and collection runs and shows the server reply (accepted recipients, message id); refuses CR/LF header injection and attachments over 10 MiB, asks first in production, never sends a password unencrypted to a remote host or logs the AUTH exchange", status = "done", verify = ["unit", "mock"], task = "smtp-send" },
+  { id = "mail.send-script", area = "End-to-end testing", name = "pm.mail.send({to, subject, text|html, from, cc, bcc, headers, connection, attachments}) in JavaScript and Python scripts", status = "done", verify = ["unit", "mock"], task = "smtp-send" },
 
   { id = "test.generate", area = "End-to-end testing", name = "OpenAPI-driven test generation (positive, missing-field, invalid-type, boundary, enum, auth-failure), saved as editable files", status = "done", verify = ["unit", "mock"], task = "api-design" },
   { id = "test.parallel", area = "End-to-end testing", name = "Parallel collection runs (--parallel N) with deterministic report order", status = "done", verify = ["unit", "mock"], task = "wave8-run" },
@@ -746,3 +748,7 @@ note = "docs/tasks/projects-envs-secrets.md lanes 1 and 3: project format, envir
 [tasks.test-services]
 model = "opus-5.5"
 note = "Plug-and-play test services: fake OIDC/OAuth2 provider (capture.oidc), Test services panel and rigel services (capture.services-panel), mail inbox completion (ADR 0034, docs/test-services.md)"
+
+[tasks.smtp-send]
+model = "sonnet-5.5"
+note = "docs/tasks/smtp-send.md: SMTP client (rigel-messaging), smtp connection kind, [mail] items, pm.mail.send, Email screen"

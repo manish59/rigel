@@ -10,7 +10,7 @@
 //! shortcuts for those arrays.
 
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -241,6 +241,7 @@ pub(crate) async fn run(req: &Request, sv: &Services) -> Result<Finished, String
         RequestKind::Db => run_db(req, sv, target).await,
         RequestKind::Kafka => run_kafka(req, sv, target).await,
         RequestKind::Message => run_message(req, sv, target).await,
+        RequestKind::Mail => run_mail(req, sv, target).await,
         _ => run_protocol(req, sv, target).await,
     }
 }
@@ -745,6 +746,138 @@ async fn run_message(req: &Request, sv: &Services, target: String) -> Result<Fin
     )
     .await?;
     Ok(finish_messages("message", items, target))
+}
+
+/// The bytes of an attachment named by a `[mail]` item: a path inside the collection
+/// (absolute paths, `..` and symlinks out of it are refused). Reads at most one byte more
+/// than the cap, so a huge file is refused without being loaded.
+async fn read_attachment(base: &std::path::Path, rel: &str) -> Result<Value, String> {
+    use base64::Engine as _;
+    use tokio::io::AsyncReadExt as _;
+    let rel = rel.trim();
+    let p = std::path::Path::new(rel);
+    let bad = rel.is_empty()
+        || p.is_absolute()
+        || p.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        });
+    if bad {
+        return Err(format!(
+            "attachment {rel:?} must be a path inside the collection (no absolute path, no `..`)"
+        ));
+    }
+    let full = tokio::fs::canonicalize(base.join(rel))
+        .await
+        .map_err(|e| format!("cannot read attachment {rel:?}: {e}"))?;
+    let root = tokio::fs::canonicalize(base)
+        .await
+        .map_err(|e| format!("cannot read the collection folder: {e}"))?;
+    if !full.starts_with(&root) {
+        return Err(format!(
+            "attachment {rel:?} resolves outside the collection"
+        ));
+    }
+    let max = max_attachment_bytes();
+    let mut data = Vec::new();
+    let f = tokio::fs::File::open(&full)
+        .await
+        .map_err(|e| format!("cannot read attachment {rel:?}: {e}"))?;
+    f.take(max as u64 + 1)
+        .read_to_end(&mut data)
+        .await
+        .map_err(|e| format!("cannot read attachment {rel:?}: {e}"))?;
+    if data.len() > max {
+        return Err(format!(
+            "attachment {rel:?} is larger than the {} MiB limit for attachments",
+            max / (1024 * 1024)
+        ));
+    }
+    let filename = full
+        .file_name()
+        .map_or_else(|| rel.to_owned(), |n| n.to_string_lossy().into_owned());
+    Ok(json!({
+        "filename": filename,
+        "base64": base64::engine::general_purpose::STANDARD.encode(&data),
+    }))
+}
+
+/// The attachment cap (10 MiB, `rigel_messaging::smtp::MAX_ATTACHMENT_BYTES`); the engine
+/// does not depend on the messaging crate, so the number is repeated here and checked there.
+fn max_attachment_bytes() -> usize {
+    10 * 1024 * 1024
+}
+
+/// The sender's argument for a `[mail]` item whose strings are already resolved: the
+/// message fields plus its attachments read from inside `base_dir` (`{op: "mail", ...}`).
+/// The one place items, the Runner and the desktop build it, so they cannot drift.
+pub async fn mail_arg(m: &rigel_model::MailSpec, base_dir: &Path) -> Result<Value, String> {
+    if m.to.iter().all(|t| t.trim().is_empty())
+        && m.cc.iter().all(|t| t.trim().is_empty())
+        && m.bcc.iter().all(|t| t.trim().is_empty())
+    {
+        return Err("mail item needs at least one recipient in `to`".into());
+    }
+    let mut files = Vec::new();
+    for rel in m.attachments.iter().filter(|a| !a.trim().is_empty()) {
+        files.push(read_attachment(base_dir, rel).await?);
+    }
+    let mut arg = json!({
+        "op": "mail",
+        "connection": m.connection,
+        "from": m.from,
+        "to": m.to,
+        "cc": m.cc,
+        "bcc": m.bcc,
+        "subject": m.subject,
+        "headers": headers_json(&m.headers),
+        "attachments": files,
+    });
+    arg[if m.html { "html" } else { "text" }] = json!(m.body);
+    Ok(arg)
+}
+
+async fn run_mail(req: &Request, sv: &Services, target: String) -> Result<Finished, String> {
+    let m = req.mail.clone().ok_or("mail item has no [mail] section")?;
+    let svc = msg_service(sv)?;
+    let arg = mail_arg(&m, &sv.base_dir).await?;
+    let mail_timeout = DEFAULT_WAIT * 6;
+    let res = blocking_step(
+        sv,
+        "mail",
+        "send",
+        target.clone(),
+        move || svc.call(arg, mail_timeout),
+        |v| {
+            let n = v
+                .get("accepted")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            format!("sent to {n} recipient(s)")
+        },
+    )
+    .await?;
+    let n = res
+        .get("accepted")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let mut body = Map::new();
+    body.insert("kind".into(), json!("mail"));
+    if let Value::Object(o) = res {
+        for (k, v) in o {
+            body.insert(k, v);
+        }
+    }
+    body.insert("count".into(), json!(n));
+    Ok(Finished {
+        body: Value::Object(body),
+        summary: format!("sent to {n} recipient(s)"),
+        target,
+    })
 }
 
 #[cfg(test)]

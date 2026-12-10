@@ -389,7 +389,18 @@ module.exports = function (env) {
     };
   }
 
-  const mail = captureApi("mail");
+  // `pm.mail.send({to, subject, text | html, from?, cc?, bcc?, headers?, connection?,
+  // attachments?})` sends through the project's SMTP connection (`connection`, default
+  // `smtp`). `to`/`cc`/`bcc` are an address, a comma separated list or an array;
+  // `attachments` are `{filename, content | base64, contentType?}`. Resolves to
+  // `{accepted, rejected, messageId, reply, size}`.
+  const mail = Object.assign(captureApi("mail"), {
+    send: (spec) => deliver(() => {
+      const s = spec || {};
+      if (s.to === undefined && s.cc === undefined && s.bcc === undefined) throw new Error("pm.mail.send needs `to`");
+      return hostCall("messages", Object.assign({}, s, { op: "mail" }));
+    }),
+  });
   const webhook = captureApi("webhook");
   const sms = captureApi("sms");
 

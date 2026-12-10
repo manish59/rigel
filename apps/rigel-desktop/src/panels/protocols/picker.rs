@@ -33,10 +33,12 @@ pub enum Choice {
     Messaging(Source),
     /// Database client.
     Database,
+    /// Send an e-mail over SMTP.
+    Email,
 }
 
 /// Every choice in display order.
-pub const CHOICES: [Choice; 15] = [
+pub const CHOICES: [Choice; 16] = [
     Choice::Http,
     Choice::GraphQl,
     Choice::WebSocket,
@@ -52,6 +54,7 @@ pub const CHOICES: [Choice; 15] = [
     Choice::Messaging(Source::PubSub),
     Choice::Messaging(Source::ServiceBus),
     Choice::Database,
+    Choice::Email,
 ];
 
 impl Choice {
@@ -67,6 +70,7 @@ impl Choice {
             Choice::Kafka => (RequestKind::Kafka, None),
             Choice::Messaging(src) => (RequestKind::Message, Some(src)),
             Choice::Database => (RequestKind::Db, None),
+            Choice::Email => (RequestKind::Mail, None),
         })
     }
 
@@ -89,6 +93,7 @@ impl Choice {
             Choice::Messaging(Source::ServiceBus) => "Azure Service Bus",
             Choice::Messaging(Source::Kafka) => "Kafka",
             Choice::Database => "Database",
+            Choice::Email => "Email (SMTP)",
         }
     }
 
@@ -111,6 +116,7 @@ impl Choice {
             Choice::Messaging(Source::ServiceBus) => "Queues and topic subscriptions",
             Choice::Messaging(Source::Kafka) => "Topics, live consume, produce, group lag",
             Choice::Database => "SQL, Mongo, Redis and Dynamo",
+            Choice::Email => "Send a message to test inboxes and reply flows",
         }
     }
 
@@ -130,6 +136,7 @@ impl Choice {
             Choice::Messaging(Source::Nats) => "✦",
             Choice::Messaging(_) => "☁",
             Choice::Database => "▦",
+            Choice::Email => "✉",
         }
     }
 
@@ -139,6 +146,7 @@ impl Choice {
             Choice::WebSocket | Choice::SocketIo | Choice::Sse | Choice::Grpc => p.ok,
             Choice::Kafka | Choice::Messaging(_) => p.violet,
             Choice::Database => p.warn,
+            Choice::Email => p.violet,
         }
     }
 }
@@ -196,6 +204,7 @@ impl AppView {
                 self.new_scratch_kind(RequestKind::Message, Some(src), window, cx)
             }
             Choice::Database => self.new_scratch_kind(RequestKind::Db, None, window, cx),
+            Choice::Email => self.new_scratch_kind(RequestKind::Mail, None, window, cx),
         }
         cx.notify();
     }
@@ -368,10 +377,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_fifteen_types_are_offered_once() {
-        assert_eq!(CHOICES.len(), 15);
+    fn all_sixteen_types_are_offered_once() {
+        assert_eq!(CHOICES.len(), 16);
         let titles: std::collections::HashSet<_> = CHOICES.iter().map(|c| c.title()).collect();
-        assert_eq!(titles.len(), 15);
+        assert_eq!(titles.len(), 16);
         assert!(
             CHOICES
                 .iter()

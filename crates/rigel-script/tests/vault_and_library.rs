@@ -28,6 +28,7 @@ fn input() -> ScriptInput {
 struct Host {
     sent: Mutex<Vec<HostRequest>>,
     library_reads: Mutex<Vec<String>>,
+    mail_sent: Mutex<Vec<serde_json::Value>>,
 }
 
 impl ScriptHost for Host {
@@ -62,6 +63,10 @@ impl ScriptHost for Host {
             "lib/nested/deep.py" => Ok("def name():\n    return 'deep'\n".into()),
             _ => Err(format!("library module `{path}` not found in scripts/")),
         }
+    }
+    fn messages(&self, arg: serde_json::Value, _t: Duration) -> Result<serde_json::Value, String> {
+        self.mail_sent.lock().unwrap().push(arg);
+        Ok(serde_json::json!({"accepted": ["a@b.c"], "messageId": "id1@b.c"}))
     }
     fn capture(&self, arg: serde_json::Value, _t: Duration) -> Result<serde_json::Value, String> {
         assert_eq!(arg["channel"], "mail");
@@ -188,10 +193,23 @@ def mail():
     pm.expect(m["subject"]).to.equal("Welcome")
     pm.expect(m.code()).to.equal("482913")
 pm.test("mail", mail)
+
+def sending():
+    r = pm.mail.send(to="a@b.c", subject="Hello", text="hi", from_="t@b.c", headers={"X-A": "1"})
+    pm.expect(r["messageId"]).to.equal("id1@b.c")
+    r = pm.mail.send({"to": ["a@b.c"], "subject": "Dict", "html": "<b>x</b>", "from": "t@b.c"})
+    pm.expect(r["accepted"][0]).to.equal("a@b.c")
+pm.test("mail send", sending)
 "#,
         &host,
     );
     all_pass(&out);
+    let mails = host.mail_sent.lock().unwrap();
+    assert_eq!(mails[0]["op"], "mail");
+    assert_eq!(mails[0]["from"], "t@b.c");
+    assert_eq!(mails[0]["subject"], "Hello");
+    assert_eq!(mails[1]["html"], "<b>x</b>");
+    drop(mails);
     let sent = host.sent.lock().unwrap();
     assert_eq!(sent[0].method, "POST");
     assert_eq!(sent[0].body.as_deref(), Some("{\"a\":1}"));

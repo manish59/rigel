@@ -20,7 +20,7 @@ pub use run_config::RunConfig;
 pub mod kinds;
 
 pub use kinds::{
-    ConsumeSpec, DbSpec, GrpcSpec, KafkaSpec, MessageFormat, MessageMatch, MessageSpec,
+    ConsumeSpec, DbSpec, GrpcSpec, KafkaSpec, MailSpec, MessageFormat, MessageMatch, MessageSpec,
     PublishSpec, RequestKind, SavedMessage, WaitSpec, WebsocketSpec,
 };
 
@@ -898,6 +898,9 @@ pub struct Request {
     /// `[db]` section.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub db: Option<DbSpec>,
+    /// `[mail]` section.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail: Option<MailSpec>,
     /// No-code extraction rules (`[[extract]]`): values pulled from the
     /// response into variables after each send, before the tests script runs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1006,6 +1009,7 @@ impl Request {
             kafka: None,
             message: None,
             db: None,
+            mail: None,
             extract: vec![],
         }
     }
@@ -1025,6 +1029,7 @@ impl Request {
             RequestKind::Kafka => r.kafka = Some(KafkaSpec::default()),
             RequestKind::Message => r.message = Some(MessageSpec::default()),
             RequestKind::Db => r.db = Some(DbSpec::default()),
+            RequestKind::Mail => r.mail = Some(MailSpec::default()),
         }
         r
     }
@@ -1066,6 +1071,9 @@ impl Request {
                 .message
                 .as_ref()
                 .map_or_else(String::new, |m| m.source.clone()),
+            RequestKind::Mail => self.mail.as_ref().map_or_else(String::new, |m| {
+                format!("mail:{}", m.to.first().map_or("", String::as_str))
+            }),
             _ => self
                 .db
                 .as_ref()
