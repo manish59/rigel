@@ -15,7 +15,7 @@ case "$mode" in
   e2e)
     exec rigel run /project/collections/e2e -e docker --trust $capture \
       --timeout-script 30000 \
-      --reporters cli,html,junit,json \
+      --reporters cli --reporters html --reporters junit --reporters json \
       --report-html /reports/e2e.html --report-junit /reports/e2e.xml \
       --report-json /reports/e2e.json "$@"
     ;;
@@ -24,7 +24,7 @@ case "$mode" in
     [ $# -gt 0 ] && shift; [ $# -gt 0 ] && shift
     exec rigel run /project/collections/fake-data -e docker --trust $capture \
       --timeout-script 30000 -n "$n" --seed "$seed" \
-      --reporters cli,html --report-html /reports/fake-data.html "$@"
+      --reporters cli --reporters html --report-html /reports/fake-data.html "$@"
     ;;
   load)
     profile="${1:-browse}"
