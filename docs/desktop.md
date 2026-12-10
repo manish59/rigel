@@ -52,17 +52,17 @@ src/
     response/        viewer.rs (virtualized text viewer), headers, cookies, tests
 ```
 
-## Navigation (ADR 0032)
+## Navigation (ADR 0032, 0035)
 
 ```
 +------------------------------------------------------------------------------+
 | *  Shop v                      (o) staging v   theme layout search gear       |  title bar
 +----+--------------------+----------------------------------------------------+
-| Co | COLLECTIONS        | [GET List users] [POST Create user x]              |  request tabs
-| En | Shop               |----------------------------------------------------|
-| Cn | v orders     [g][.]|  URL bar, request panels, response                 |
-| Hi |     GET  List      |                                                    |
-| -- | > payments   [g][.]|                                                    |
+| Pr | PROJECT     [⚙][+] | [GET List users] [POST Create user x]              |  request tabs
+| En | v orders        [.]|----------------------------------------------------|
+| Cn |     GET  List      |  URL bar, request panels, response                 |
+| Hi | > payments      [.]|                                                    |
+| -- |                    |                                                    |
 | Ru |                    |                                                    |
 | Lo |                    |                                                    |
 | Mo |                    |                                                    |
@@ -70,23 +70,46 @@ src/
 |    |                    |                                                    |
 | Se |                    |                                                    |
 +----+--------------------+----------------------------------------------------+
- rail  section sidebar      [g] collection settings, [.] collection menu
+ rail  section sidebar      [⚙] project settings, [.] folder menu
 ```
 
-- The **rail** (`rail.rs`): Collections, Environments, Connections, History switch the
+- The **rail** (`rail.rs`): Project, Environments, Connections, History switch the
   sidebar (⌃⌘1–4 on macOS, Ctrl+Alt+1–4 elsewhere; View menu). Clicking the active one
   collapses the sidebar (⌘B toggles it too). Runs, Load tests and Mocks open their tool
   windows; More lists the other tools (Database, Kafka, Messaging, Realtime, gRPC, Proxy,
   Capture inbox, Network checks and log, Safety, API design, Console, Compare); Settings at
   the bottom opens the Rigel settings. Every item is a Tab stop with a tooltip.
-- **Collections** shows every collection of the open project in one tree, each with its gear
-  (Collection settings) and "…" menu. One collection is live at a time; opening a request of
-  another one switches to it through the ordinary open path (drafts kept), then opens it.
-- The **title bar** shows the project name; its menu lists the open collections (switch,
-  close), Open folder…, New collection…, templates, recents and Close.
+- **Project** (`ws_view.rs`, ADR 0035) is one tree: the project, its top-level folders
+  (`collections/<service>/` on disk), then their folders and requests. There is no view
+  switch and no "open collection": every top-level folder is indexed in the background
+  (each keeps its own `WorkspaceIndex`), and the *current* folder (`Workspace.root`)
+  follows the active tab, so a click on a request of another folder makes that folder
+  current at once (no reopen; tabs and drafts of every folder stay open). Search, reorder,
+  drag and drop (also across top-level folders), rename, delete, duplicate, export, the
+  file watcher, disk-conflict detection and MCP revalidation work across all of them.
+- A **top-level folder's menu** (right-click or "…"): New request, New folder, Run
+  folder…, the coverage/summary/prove checks, **Settings…** (shared auth, base URL,
+  scripts, variables: `coll_settings`), Export folder…, Rename, Reveal, Hide from the tree.
+  The header ⚙ opens **Project settings** (`project_settings.rs`: name, location, counts,
+  Edit environments…).
+- **An empty project** opens on an empty tree with "Nothing here yet" and New request,
+  New folder, Import…. New request with no folder makes the first one,
+  `collections/api` (`ws_view::FIRST_FOLDER`); New folder at the project level and an
+  import each add one top-level folder.
+- **Runs** (`panels/runner`) target the whole project (each top-level folder in turn, one
+  report), a top-level folder, a folder or a request: the Runner's picker lists
+  "Whole project" and every folder; context menus have Run… on each of them.
+- The **title bar** shows the project name; its menu has Open project…, New project…,
+  Import…, New folder from a template…, Project settings…, recent projects and Close
+  project. The project open at quit (`settings.open_project`) opens again at start; the
+  session (tabs, drafts) is per project.
 - **Request tabs** stay horizontal above the editor.
 - To open a tool from the rail, add it to `RAIL_TOOLS` or `MORE_ITEMS` in `rail.rs`; it
   opens through `toggle_tool` (`panels/host.rs`) like every other entry point.
+- **Words** (ADR 0035): the UI says project, folder (a top-level one is a *service
+  folder* where it matters) and request; "collection" is used only for the Postman and
+  Insomnia import formats. Variables come from the **Environment** or **From earlier
+  steps**.
 
 ## Adding a request panel
 
@@ -138,7 +161,7 @@ cached response mapped from the response cache); welcome screen (project first, 
   one click writes `rigel-project.toml` and `local`, then the folder opens; Cancel opens
   nothing. A folder whose collections each have their own project shows the chooser.
 - **Scratch Save** asks which project: a recent project, Existing project…, or a new one;
-  "Existing collection…" still adds to a collection you have.
+  "Existing folder…" still adds to a folder you have.
 
 ## Errors
 
