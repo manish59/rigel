@@ -18,11 +18,6 @@ impl DatabaseView {
             .map(|(_, i)| i.clone())
     }
 
-    /// The form's shown tab: `None` without a form, `Some(None)` on Default.
-    pub fn qa_form_tab(&self) -> Option<Option<String>> {
-        self.form.as_ref().map(|f| f.tabs.tab.clone())
-    }
-
     /// The status line and whether it is an error.
     pub fn qa_status(&self) -> Option<(String, bool)> {
         self.status
@@ -57,12 +52,6 @@ impl DatabaseView {
     /// The connections offered in the active environment.
     pub fn qa_connections(&self) -> Vec<String> {
         self.visible().map(|(n, _)| n.clone()).collect()
-    }
-
-    /// The problem shown for the item's connection (missing, other environment, not set
-    /// up).
-    pub fn qa_notice(&self) -> Option<String> {
-        self.conn_problem()
     }
 
     /// Select connection `name` and put `sql` in the editor (what clicking its tree row

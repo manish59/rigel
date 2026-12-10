@@ -4,9 +4,9 @@
 //! The top four items are sidebar sections: Collections (every collection of the open
 //! project in one tree, `ws_view.rs`), Environments, Connections and History. Clicking one
 //! shows it in the left sidebar; clicking the active one again collapses the sidebar (as
-//! ⌘B does). Connections has no sidebar list: it opens the Connections window, the one
-//! place connections are listed, added and tested. Runs, Load tests and Mocks open their existing tool windows
-//! (`panels/host.rs`); More lists the remaining tools; Settings at the bottom opens the
+//! ⌘B does). Connections is a sidebar section too (ADR 0038): groups by kind with status
+//! dots and icon buttons; + opens the New connection dialog. Runs, Load tests and Mocks
+//! open their existing tool windows (`panels/host.rs`); More lists the remaining tools; Settings at the bottom opens the
 //! Rigel settings. Every item has a tooltip with its shortcut and is reachable with Tab
 //! (Enter or Space activates it).
 
@@ -31,7 +31,7 @@ pub enum Section {
     Collections,
     /// The project's environments; click one to select it.
     Environments,
-    /// The project's connections: opens the Connections window (no sidebar list).
+    /// The project's connections, by kind, with their last test result (ADR 0038).
     Connections,
     /// Requests sent this session.
     History,
@@ -234,7 +234,12 @@ fn with_keys(title: &str, keys: &str) -> String {
 }
 
 /// Section heading of a non-collection section: label + title, then buttons.
-fn section_head(title: &str, sub: String, buttons: Vec<AnyElement>, cx: &App) -> AnyElement {
+pub(crate) fn section_head(
+    title: &str,
+    sub: String,
+    buttons: Vec<AnyElement>,
+    cx: &App,
+) -> AnyElement {
     let p = pal(cx);
     div()
         .flex()
@@ -270,17 +275,6 @@ impl AppView {
     /// sidebar; any other click opens it on that section.
     pub fn rail_select(&mut self, section: Section, cx: &mut Context<Self>) {
         self.nav.more_open = false;
-        if section == Section::Connections {
-            // The window is the one list of connections (a second click closes it).
-            let open = self.tools.open == Some(Tool::Connections);
-            self.close_tool(cx);
-            if !open {
-                self.git_panel = None;
-                self.open_connections(cx);
-            }
-            cx.notify();
-            return;
-        }
         if self.sidebar_open && self.nav.section == section {
             self.sidebar_open = false;
         } else {
@@ -292,12 +286,6 @@ impl AppView {
 
     /// Show `section` (a shortcut or menu command): never collapses the sidebar.
     pub fn show_section(&mut self, section: Section, cx: &mut Context<Self>) {
-        if section == Section::Connections {
-            if self.tools.open != Some(Tool::Connections) {
-                self.rail_select(section, cx);
-            }
-            return;
-        }
         if self.sidebar_open && self.nav.section == section {
             return;
         }
@@ -371,11 +359,7 @@ impl AppView {
         let open = self.tools.open;
         let mut top: Vec<AnyElement> = Vec::new();
         for (n, sec) in Section::ALL.into_iter().enumerate() {
-            let on = if sec == Section::Connections {
-                open == Some(Tool::Connections)
-            } else {
-                self.sidebar_open && self.nav.section == sec
-            };
+            let on = self.sidebar_open && self.nav.section == sec;
             let tip = format!(
                 "{} ({})",
                 sec.title(),
@@ -509,8 +493,7 @@ impl AppView {
     /// The left sidebar for the current section.
     pub fn render_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let body = match self.nav.section {
-            // Connections opens its window; the sidebar never shows it.
-            Section::Collections | Section::Connections => {
+            Section::Collections => {
                 return if self.ws_mode() {
                     self.render_ws_sidebar(cx)
                 } else {
@@ -518,6 +501,10 @@ impl AppView {
                 };
             }
             Section::Environments => self.render_envs_section(cx),
+            Section::Connections => {
+                let project = self.project_name().unwrap_or_default();
+                self.tools.conns.update(cx, |c, cx| c.sidebar(project, cx))
+            }
             Section::History => self.render_history_section(cx),
         };
         let p = pal(cx);

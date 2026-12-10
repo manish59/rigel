@@ -905,7 +905,6 @@ pm.test("ok", () => {});
                     value: "s3cret".into(),
                     secret: true,
                     enabled: true,
-                    ..Default::default()
                 }],
                 hosts: Default::default(),
             },
@@ -1068,7 +1067,6 @@ pm.test("ok", () => {});
                 value: v.into(),
                 secret: false,
                 enabled: true,
-                ..Default::default()
             }],
             hosts: Default::default(),
         };
@@ -1209,7 +1207,6 @@ mod wave7_tests {
                 secret: false,
                 enabled: true,
                 description: Some("the key".into()),
-                ..Default::default()
             }],
             hosts: Default::default(),
         };
@@ -1372,35 +1369,6 @@ mod wave7_tests {
         assert_eq!(migrate_legacy_realtime(dir.path()).unwrap(), 1);
         assert!(dir.path().join("realtime/other.req.toml").exists());
         assert_eq!(migrate_legacy_realtime(dir.path()).unwrap(), 0);
-    }
-
-    #[test]
-    fn choice_variables_round_trip() {
-        let v = Variable {
-            key: "base".into(),
-            value: "dev,staging".into(),
-            choices: vec!["dev".into(), "staging".into(), "prod".into()],
-            multi: true,
-            ..Default::default()
-        };
-        let text = toml::to_string_pretty(&v).unwrap();
-        assert!(
-            text.contains("choices") && text.contains("multi = true"),
-            "{text}"
-        );
-        let back: Variable = toml::from_str(&text).unwrap();
-        assert_eq!(back, v);
-        assert_eq!(back.selected(), vec!["dev", "staging"]);
-        assert!(!back.outside_choices());
-        let plain: Variable = toml::from_str("key = \"k\"\nvalue = \"a,b\"\n").unwrap();
-        assert_eq!(plain.selected(), vec!["a,b"]);
-        assert!(!toml::to_string_pretty(&plain).unwrap().contains("choices"));
-        let off = Variable {
-            value: "x".into(),
-            choices: vec!["a".into()],
-            ..Default::default()
-        };
-        assert!(off.outside_choices());
     }
 
     #[test]

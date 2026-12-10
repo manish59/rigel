@@ -132,36 +132,6 @@ impl AppView {
         cx.notify();
     }
 
-    /// The declared choices of `name` (environment first) and whether several may be picked.
-    pub fn choices_of_var(&self, name: &str) -> Option<(Vec<String>, bool)> {
-        let ws = self.ws.as_ref()?;
-        let env = ws
-            .active_env
-            .and_then(|i| ws.envs.get(i))
-            .map(|e| e.variables.as_slice())
-            .unwrap_or(&[]);
-        env.iter()
-            .rev()
-            .find(|v| v.enabled && v.key == name && !v.choices.is_empty())
-            .map(|v| (v.choices.clone(), v.multi))
-    }
-
-    /// Click on a choice in the popover: set (or toggle) the value to save.
-    pub fn pick_var_choice(&mut self, choice: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(name) = self.var_pop.as_ref().map(|p| p.name.clone()) else {
-            return;
-        };
-        let Some((all, multi)) = self.choices_of_var(&name) else {
-            return;
-        };
-        if let Some(pop) = &self.var_pop {
-            let cur = pop.input.read(cx).value().to_string();
-            let now = crate::panels::env::view::toggle_choice(&cur, choice, multi, &all);
-            pop.input.update(cx, |st, cx| st.set_value(now, window, cx));
-        }
-        cx.notify();
-    }
-
     /// Write the popover's value to `target`, creating the variable if needed.
     fn save_var(&mut self, target: VarScope, cx: &mut Context<Self>) {
         let Some(pop) = &self.var_pop else { return };
@@ -181,7 +151,6 @@ impl AppView {
                     value: value.clone(),
                     secret: false,
                     enabled: true,
-                    ..Default::default()
                 }),
             }
             prev
@@ -344,37 +313,6 @@ impl AppView {
                 .as_ref()
                 .and_then(|w| w.active_env.and_then(|i| w.envs.get(i)))
                 .map(|e| e.name.clone());
-            let choice_chips: Vec<AnyElement> = self
-                .choices_of_var(&name)
-                .map(|(all, _)| {
-                    let now = input.read(cx).value().to_string();
-                    let picked: Vec<&str> = now.split(',').map(str::trim).collect();
-                    all.iter()
-                        .enumerate()
-                        .map(|(ci, c)| {
-                            let sel = picked.contains(&c.as_str());
-                            let value = c.clone();
-                            crate::qa::idiv(("var-pop-choice", ci))
-                                .h(s(22.))
-                                .px(s(8.))
-                                .flex()
-                                .items_center()
-                                .rounded(s(11.))
-                                .border_1()
-                                .border_color(if sel { p.c(p.accent) } else { p.c(p.border) })
-                                .when(sel, |d| d.bg(p.c(p.accent)).text_color(p.c(p.on_accent)))
-                                .font_family(font::MONO)
-                                .text_size(s(font::XS))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    this.pick_var_choice(&value, w, cx)
-                                }))
-                                .child(c.clone())
-                                .into_any_element()
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
             let save_env = env_name.map(|env| {
                 crate::qa::idiv("var-save-env")
                     .flex()
@@ -430,19 +368,6 @@ impl AppView {
                         .child(NOT_DEFINED)
                 }))
                 .children(rows)
-                .children((!choice_chips.is_empty()).then(|| {
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(s(6.))
-                        .child(
-                            div()
-                                .text_size(s(font::S))
-                                .text_color(p.c(p.faint))
-                                .child("Choices"),
-                        )
-                        .children(choice_chips)
-                }))
                 .child(
                     div()
                         .h(s(30.))

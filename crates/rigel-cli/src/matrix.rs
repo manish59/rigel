@@ -33,29 +33,17 @@ pub fn label(pairs: &[(String, String)]) -> String {
 
 /// Run `dir` once per combination of `--var` values; results are grouped per combination.
 pub async fn run(args: &RunArgs, dir: &Path, json: bool, multi: bool) -> Result<Outcome> {
-    let collection = rigel_model::fs::load_collection(dir)?;
-    let selected = crate::cmd_env::selected(dir, args.environment.as_deref());
-    let env = match &selected {
-        Some(sel) if !Path::new(sel).is_file() => collection.environment(sel).cloned(),
-        Some(sel) => rigel_model::fs::load_environment(Path::new(sel)).ok(),
-        None => None,
-    };
     let axes = args
         .matrix_vars
         .iter()
-        .map(|s| matrix::parse_axis(s, env.as_ref()))
+        .map(|s| matrix::parse_axis(s))
         .collect::<Result<Vec<_>, _>>()
         .map_err(anyhow::Error::msg)?;
-    let mut notices = matrix::validate(&axes, env.as_ref());
-    for w in &notices {
-        if !json {
-            eprintln!("warning: {w}");
-        }
-    }
     let combos = matrix::expand(&axes);
     if combos.is_empty() {
         bail!("--var needs at least one value");
     }
+    let mut notices = Vec::new();
     let mut groups = Vec::new();
     let mut ok = true;
     for combo in combos {

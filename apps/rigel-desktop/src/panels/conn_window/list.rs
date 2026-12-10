@@ -1,14 +1,13 @@
-//! The Connections window's grid (ADR 0027): every saved connection (`databases/`,
-//! `messaging/`, `storage/`, `observability/`) of the open collection as rows, its
-//! environments as columns, and for each cell whether the connection is set up there and
-//! where it points. Blocking file reads; always called off the UI thread. Nothing here
-//! reads the keychain or connects.
+//! The Connections sidebar's list (ADR 0038): every saved connection (`databases/`,
+//! `messaging/`, `storage/`, `observability/`) of the open project, one row each, with where
+//! it points. Blocking file reads; always called off the UI thread. Nothing here reads the
+//! keychain or connects.
 
 use std::path::{Path, PathBuf};
 
 use rigel_db::ConnectionConfig;
 use rigel_db::config::PortValue;
-use rigel_model::connection::{self, Availability, Family};
+use rigel_model::connection::{self, Family};
 
 /// The folder a connection lives in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -17,25 +16,6 @@ pub enum Folder {
     Databases,
     /// `messaging/`, `storage/` or `observability/`.
     Service(Family),
-}
-
-/// An environment column.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EnvCol {
-    /// Environment name; `None`: the collection has no environments.
-    pub name: Option<String>,
-    /// Red / production-named.
-    pub production: bool,
-}
-
-/// A connection in one environment.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Cell {
-    /// Set up there (ready), not listed (legacy tag), or values missing.
-    pub availability: Availability,
-    /// Where it points there (empty when the same as Default or unknown). Never
-    /// credentials.
-    pub endpoint: String,
 }
 
 /// One saved connection, as listed. Holds no credentials.
@@ -47,107 +27,60 @@ pub struct Row {
     pub folder: Folder,
     /// `postgres`, `kafka`, `minio`, ... (empty when the file could not be read).
     pub kind: String,
-    /// Where its Default values point: `host:port`, brokers, file path. Never user names
-    /// or passwords.
+    /// Where it points: `host:port`, brokers, file path. Never user names or passwords.
     pub endpoint: String,
-    /// One cell per environment column.
-    pub cells: Vec<Cell>,
     /// Why the file could not be read.
     pub problem: Option<String>,
+    /// Offered in the active environment (its `environments` tag); a connection that is not
+    /// is neither tested nor used there.
+    pub offered: bool,
 }
 
-/// The open collection's connections and environments.
+/// The open project's connections.
 #[derive(Clone, Debug, Default)]
 pub struct Grid {
     /// Collection root.
     pub root: PathBuf,
-    /// Display name (`rigel.toml` name, else the folder name).
-    pub name: String,
     /// Fully trusted: only then do its connections connect.
     pub trusted: bool,
-    /// The columns: the active environment first, then the others in file order.
-    pub envs: Vec<EnvCol>,
     /// Its connections, databases first, each folder sorted by name.
     pub rows: Vec<Row>,
 }
 
-/// The grid of the collection at `root` (`trusted` as the app knows it), the active
-/// environment `active` first.
-pub fn load(root: &Path, trusted: bool, active: Option<&str>) -> Grid {
-    let mut envs: Vec<EnvCol> = crate::panels::database::conn::load_envs(root)
-        .into_iter()
-        .map(|e| EnvCol {
-            name: Some(e.name),
-            production: e.production,
-        })
-        .collect();
-    if let Some(a) = active
-        && let Some(ix) = envs.iter().position(|e| {
-            e.name
-                .as_deref()
-                .is_some_and(|n| connection::same_env(n, a))
-        })
-    {
-        let e = envs.remove(ix);
-        envs.insert(0, e);
-    }
-    if envs.is_empty() {
-        envs.push(EnvCol {
-            name: None,
-            production: false,
-        });
-    }
-    let rows = rows_of(root, &envs);
+/// The connections of the project at `root` (`trusted` as the app knows it).
+pub fn load(root: &Path, trusted: bool, env: Option<&str>) -> Grid {
     Grid {
         root: root.to_path_buf(),
-        name: crate::panels::database::collection_name(root),
         trusted,
-        envs,
-        rows,
+        rows: rows_of(root, env),
     }
 }
 
-/// Every connection file of the collection at `root`, with a cell per column of `envs`. A
-/// file that cannot be read is listed with its problem; it never hides the others.
-pub fn rows_of(root: &Path, envs: &[EnvCol]) -> Vec<Row> {
-    let mut out = db_rows(root, envs);
+/// Every connection file of the project at `root`. A file that cannot be read is listed
+/// with its problem; it never hides the others.
+pub fn rows_of(root: &Path, env: Option<&str>) -> Vec<Row> {
+    let mut out = db_rows(root, env);
     for family in Family::ALL {
         out.extend(
             connection::list(&crate::project_ui::conns(root), family)
                 .into_iter()
                 .map(|c| {
-                    let table = if c.error.is_none() {
+                    let endpoint = if c.error.is_none() {
                         std::fs::read_to_string(&c.path)
                             .ok()
                             .and_then(|t| t.parse::<toml::Table>().ok())
+                            .map(|t| service_endpoint(&t))
+                            .unwrap_or_default()
                     } else {
-                        None
+                        String::new()
                     };
-                    let endpoint = table.as_ref().map(service_endpoint).unwrap_or_default();
-                    let cells = envs
-                        .iter()
-                        .map(|e| {
-                            let env = e.name.as_deref();
-                            let there = table
-                                .as_ref()
-                                .map(|t| service_endpoint(&connection::overlay(t, env)))
-                                .unwrap_or_default();
-                            Cell {
-                                availability: c.availability(env),
-                                endpoint: if there == endpoint {
-                                    String::new()
-                                } else {
-                                    there
-                                },
-                            }
-                        })
-                        .collect();
+                    let offered = c.availability(env) == connection::Availability::Ready;
                     Row {
                         name: c.name,
                         folder: Folder::Service(family),
+                        offered,
                         kind: c.kind,
                         endpoint,
-                        cells,
                         problem: c.error,
                     }
                 }),
@@ -156,7 +89,7 @@ pub fn rows_of(root: &Path, envs: &[EnvCol]) -> Vec<Row> {
     out
 }
 
-fn db_rows(root: &Path, envs: &[EnvCol]) -> Vec<Row> {
+fn db_rows(root: &Path, env: Option<&str>) -> Vec<Row> {
     let dir = crate::project_ui::conns(root).join(rigel_db::config::DATABASES_DIR);
     let mut names: Vec<String> = std::fs::read_dir(&dir)
         .into_iter()
@@ -171,45 +104,21 @@ fn db_rows(root: &Path, envs: &[EnvCol]) -> Vec<Row> {
         .into_iter()
         .map(
             |name| match rigel_db::load_connection(&crate::project_ui::conns(root), &name) {
-                Ok(c) => {
-                    let endpoint = db_endpoint(&c);
-                    let cells = envs
-                        .iter()
-                        .map(|e| {
-                            let env = e.name.as_deref();
-                            let there = c.for_env(env).map(|x| db_endpoint(&x)).unwrap_or_default();
-                            Cell {
-                                availability: c.availability(env),
-                                endpoint: if there == endpoint {
-                                    String::new()
-                                } else {
-                                    there
-                                },
-                            }
-                        })
-                        .collect();
-                    Row {
-                        endpoint,
-                        kind: c.kind,
-                        cells,
-                        name,
-                        folder: Folder::Databases,
-                        problem: None,
-                    }
-                }
+                Ok(c) => Row {
+                    endpoint: db_endpoint(&c),
+                    offered: c.availability(env) == connection::Availability::Ready,
+                    kind: c.kind,
+                    name,
+                    folder: Folder::Databases,
+                    problem: None,
+                },
                 Err(e) => Row {
                     name,
                     folder: Folder::Databases,
                     kind: String::new(),
                     endpoint: String::new(),
-                    cells: envs
-                        .iter()
-                        .map(|_| Cell {
-                            availability: Availability::NotSetUp,
-                            endpoint: String::new(),
-                        })
-                        .collect(),
                     problem: Some(e.to_string()),
+                    offered: true,
                 },
             },
         )

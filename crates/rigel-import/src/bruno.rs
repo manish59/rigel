@@ -114,7 +114,6 @@ fn env(blocks: &[Block], name: String) -> Environment {
             value,
             secret: false,
             enabled,
-            ..Default::default()
         })
         .collect();
     for b in blocks.iter().filter(|b| b.name == "vars:secret") {
@@ -133,7 +132,6 @@ fn env(blocks: &[Block], name: String) -> Environment {
                 value: String::new(),
                 secret: true,
                 enabled,
-                ..Default::default()
             });
         }
     }

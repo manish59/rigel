@@ -52,7 +52,7 @@ NATS, S3/RustFS, Loki, Jaeger).
 ## E. Variables and environments
 - [x] **E1 (P1)** Create/edit/switch environments; scopes and precedence (global, collection, environment, local)
 - [x] **E2 (P1)** `{{var}}` highlight, hover value, inline edit popover, autocomplete, unresolved warning
-- [x] **E3 (P2)** Dynamic variables ($guid, $timestamp, faker), choice variables (run once per value)
+- [x] **E3 (P2)** Dynamic variables ($guid, $timestamp, faker), `--var NAME=a,b` (run once per value)
 - [x] **E4 (P2)** Prod environment: red accent + confirm before send; environment diff; find usages
 - [x] **E5 (P2)** Secret references (keychain, env, Vault/AWS/Azure/GCP) set and test-resolve
 
@@ -90,7 +90,7 @@ NATS, S3/RustFS, Loki, Jaeger).
 - [x] **I8 (P3)** DynamoDB Local
 - [x] **I9 (P2)** Prod connection: write needs confirmation; row caps, timeouts, export results; SSH tunnel and TLS options
 - [x] **I10 (P2)** pm.db.query / pm.db.find in scripts and runner
-- [x] **I11 (P1)** NEW Connections window: every connection across collections, Test / Test all, open collection (in progress)
+- [x] **I11 (P1)** Connections in the sidebar (ADR 0038): groups by kind, status dots, Test / Test all, New connection picker
 
 ## J. Messaging and streaming (each: connect, publish, live subscribe, assertion, wrong credentials)
 - [x] **J1 (P1)** RabbitMQ / AMQP (exchange, queue, routing key)

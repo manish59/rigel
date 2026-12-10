@@ -157,7 +157,7 @@ fn list(collection: &Path, json: bool) -> Result<bool> {
             .map(|(n, c)| {
                 json!({
                     "name": n, "kind": c.kind, "host": c.host, "database": c.database,
-                    "allow_writes": c.allow_writes, "env": c.env_sections(),
+                    "allow_writes": c.allow_writes,
                 })
             })
             .collect();
@@ -240,11 +240,9 @@ async fn open(
     if let Some(why) = file.environment_problem(&c.connection, env_name.as_deref()) {
         bail!("{why}");
     }
-    // ADR 0027: a connection with per-environment values follows its environment's safety
-    // (production: read-only unless that environment's own values allow writes, and every
-    // write asks). Files without sections keep the `--production` flag only, as before.
-    let production = c.production || (!file.env.is_empty() && env_production);
-    let mut config = file.effective(env_name.as_deref(), production)?;
+    // Safety follows the active environment (ADR 0038): in production every write asks.
+    let production = c.production || env_production;
+    let mut config = file.clone();
     config.allow_writes |= allow_writes;
     if let Some(t) = c.timeout_ms {
         config.timeout_ms = t;

@@ -25,7 +25,6 @@ fn secret_env(f: &Fixture, envname: &str, key: &str, val: &str) {
             value: String::new(),
             secret: true,
             enabled: true,
-            ..Default::default()
         }],
         hosts: Default::default(),
     };

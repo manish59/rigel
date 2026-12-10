@@ -14,7 +14,8 @@ use rigel_queues::Message;
 use serde_json::{Value, json};
 
 use crate::messages::{
-    amqp_config, aws, kafka_profile, mqtt_config, nats_config, redis_config, s, secret, sqs_client,
+    amqp_config, aws, kafka_profile_with, mqtt_config, nats_config, redis_config, s, secret,
+    sqs_client,
 };
 
 /// Everything a publish call carries, decoded from the script's argument.
@@ -99,6 +100,8 @@ pub(crate) fn endpoints(
     target: &str,
     t: &toml::Table,
     root: &Path,
+    interp: &dyn Fn(&str) -> String,
+    env: Option<&str>,
 ) -> Result<Vec<String>> {
     let host_port = |scheme: &str, default_port: i64| {
         let port = t
@@ -112,7 +115,7 @@ pub(crate) fn endpoints(
     };
     let url_or = |k: &str, fallback: &str| strip_userinfo(&s(t, k).unwrap_or(fallback.into()));
     Ok(match kind {
-        "kafka" => kafka_profile(t, root)?
+        "kafka" => kafka_profile_with(t, root, interp, env)?
             .brokers
             .split(',')
             .map(|b| format!("kafka://{}/", b.trim()))
@@ -148,6 +151,10 @@ pub(crate) fn endpoints(
 pub(crate) const KINDS: &str = "kafka, sqs, sns, redis, mqtt, amqp, nats, pubsub, servicebus";
 
 /// Send one message; the result is the broker's receipt as JSON.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the interpolator and environment travel with the call"
+)]
 pub(crate) async fn publish(
     kind: &str,
     target: &str,
@@ -155,6 +162,8 @@ pub(crate) async fn publish(
     root: &Path,
     p: &Publish,
     guard: Option<&dyn SendGuard>,
+    interp: &dyn Fn(&str) -> String,
+    env: Option<&str>,
 ) -> Result<Value> {
     if t.get("allow_publish").and_then(toml::Value::as_bool) == Some(false) {
         bail!(
@@ -163,13 +172,13 @@ pub(crate) async fn publish(
         );
     }
     if let Some(g) = guard {
-        for url in endpoints(kind, target, t, root)? {
+        for url in endpoints(kind, target, t, root, interp, env)? {
             g.check("PUBLISH", &url)
                 .map_err(|e| anyhow!("publish refused by policy: {e}"))?;
         }
     }
     match kind {
-        "kafka" => kafka(target, t, root, p).await,
+        "kafka" => kafka(target, t, root, p, interp, env).await,
         "sqs" => {
             let client = sqs_client(t)?;
             let m = rigel_queues::sqs::SqsSend {
@@ -315,11 +324,17 @@ pub(crate) async fn publish(
 }
 
 /// The payload for Kafka: Schema Registry wire format when `schema` is given.
-pub async fn kafka_value(t: &toml::Table, root: &Path, p: &Publish) -> Result<Option<Vec<u8>>> {
+pub async fn kafka_value(
+    t: &toml::Table,
+    root: &Path,
+    p: &Publish,
+    interp: &dyn Fn(&str) -> String,
+    env: Option<&str>,
+) -> Result<Option<Vec<u8>>> {
     let Some(schema) = &p.schema else {
         return Ok(Some(p.bytes()).filter(|b| !b.is_empty()));
     };
-    let cfg = kafka_profile(t, root)?
+    let cfg = kafka_profile_with(t, root, interp, env)?
         .registry
         .context("`schema` needs a [registry] section in the Kafka profile")?;
     let registry = rigel_stream::registry::SchemaRegistry::new(cfg)?;
@@ -359,12 +374,19 @@ pub fn kafka_spec(topic: &str, p: &Publish, value: Option<Vec<u8>>) -> rigel_str
     }
 }
 
-async fn kafka(topic: &str, t: &toml::Table, root: &Path, p: &Publish) -> Result<Value> {
+async fn kafka(
+    topic: &str,
+    t: &toml::Table,
+    root: &Path,
+    p: &Publish,
+    interp: &dyn Fn(&str) -> String,
+    env: Option<&str>,
+) -> Result<Value> {
     use rigel_stream::StreamClient;
-    let value = kafka_value(t, root, p).await?;
+    let value = kafka_value(t, root, p, interp, env).await?;
     let spec = kafka_spec(topic, p, value);
     let client = rigel_stream::kafka::KafkaClient::with_trust(
-        &kafka_profile(t, root)?,
+        &kafka_profile_with(t, root, interp, env)?,
         // The engine runs these steps only for trusted workspaces, where weakened TLS is
         // honoured as it is for HTTP (`verify_tls = false`); token commands stay off.
         rigel_stream::config::ProfileTrust {

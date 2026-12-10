@@ -101,7 +101,6 @@ async fn run_hook_inner(
         run_id: p.run.run_id.clone(),
         seed: p.run.seed,
         stream: 0,
-        choices: (*p.choices).clone(),
     };
     let input = Arc::new(ScriptInput {
         phase: Phase::PreRequest,

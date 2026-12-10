@@ -314,27 +314,44 @@ impl KafkaProfile {
     }
 
     /// Loads `path`: a messaging connection file, or an older `*.kafka.toml` profile.
-    /// A connection with `[env.*]` sections gives its Default values; see [`Self::load_in`].
+    /// `{{variables}}` stay as written; see [`Self::load_in`].
     pub fn load(path: &Path) -> Result<Self> {
-        Self::load_in(path, None)
+        Self::load_in(path, None, &|s| s.to_owned())
     }
 
-    /// Loads `path` for environment `env`: a messaging connection's `[env.<env>]` section
-    /// over its Default values (ADR 0027). Refused when the connection is not offered in
-    /// `env` (legacy tag, or its values there are incomplete).
-    pub fn load_in(path: &Path, env: Option<&str>) -> Result<Self> {
+    /// Loads `path` for environment `env`, with `{{variables}}` filled in by `interp` (the
+    /// active environment's variables). Refused when the connection is not offered in `env`
+    /// (its `environments` tag).
+    pub fn load_in(
+        path: &Path,
+        env: Option<&str>,
+        interp: &dyn Fn(&str) -> String,
+    ) -> Result<Self> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let mut t: toml::Table = text
+            .parse()
+            .with_context(|| format!("{}: invalid TOML", path.display()))?;
+        if t.contains_key("env") {
+            anyhow::bail!(
+                "{}: {}",
+                path.display(),
+                rigel_model::connection::ENV_SECTIONS_GONE
+            );
+        }
+        rigel_model::connection::interpolate_table(&mut t, interp);
         let legacy = path
             .file_name()
             .is_some_and(|n| n.to_string_lossy().ends_with(".kafka.toml"));
         if legacy {
-            return Self::from_toml(&text).with_context(|| path.display().to_string());
+            return toml::Value::Table(t)
+                .try_into()
+                .context("invalid Kafka profile")
+                .with_context(|| path.display().to_string());
         }
-        let t: toml::Table = text
-            .parse()
-            .with_context(|| format!("{}: invalid TOML", path.display()))?;
-        if t.contains_key(rigel_model::connection::ENV_TABLE) {
+        // A profile named by a direct path may have no `kind`: only a connection file
+        // (which has one) carries an `environments` tag to check.
+        if env.is_some() && t.contains_key("kind") {
             use rigel_model::connection::{ConnectionInfo, Family};
             let name = path
                 .file_stem()
@@ -342,12 +359,9 @@ impl KafkaProfile {
                 .unwrap_or_default();
             let info = ConnectionInfo::from_table(&name, Family::Messaging, path.into(), &t)
                 .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
-            if env.is_some() {
-                info.check_environment(env)
-                    .map_err(|e| anyhow::anyhow!("{e}"))?;
-            }
+            info.check_environment(env)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
         }
-        let t = rigel_model::connection::overlay(&t, env);
         Self::from_table(&t).with_context(|| path.display().to_string())
     }
 
@@ -387,23 +401,25 @@ impl KafkaProfile {
     /// Finds a profile by path, or by name (see [`Self::locate`]); also returns the
     /// deprecation warning when it came from the old folder.
     pub fn resolve_noting(name_or_path: &str, dir: &Path) -> Result<(Self, Option<String>)> {
-        Self::resolve_noting_in(name_or_path, dir, None)
+        Self::resolve_noting_in(name_or_path, dir, None, &|s| s.to_owned())
     }
 
-    /// [`Self::resolve_noting`] for environment `env` (see [`Self::load_in`]).
+    /// [`Self::resolve_noting`] for environment `env`, with `{{variables}}` filled in by
+    /// `interp` (see [`Self::load_in`]).
     pub fn resolve_noting_in(
         name_or_path: &str,
         dir: &Path,
         env: Option<&str>,
+        interp: &dyn Fn(&str) -> String,
     ) -> Result<(Self, Option<String>)> {
         let direct = Path::new(name_or_path);
         if direct.is_file() {
-            return Ok((Self::load_in(direct, env)?, None));
+            return Ok((Self::load_in(direct, env, interp)?, None));
         }
         match Self::locate(name_or_path, dir) {
             Some(l) => {
                 let warning = l.legacy.then(|| Self::legacy_warning(&l.path));
-                Ok((Self::load_in(&l.path, env)?, warning))
+                Ok((Self::load_in(&l.path, env, interp)?, warning))
             }
 
             None => bail!(
@@ -752,6 +768,56 @@ username = "k"
         assert_eq!(c.get("fetch.min.bytes"), Some("1"));
         assert_eq!(c.get("security.protocol"), Some("SASL_SSL"));
         assert_eq!(p.registry.unwrap().url, "http://r:8081");
+    }
+
+    /// ADR 0038: a named Kafka profile uses `{{variables}}` from the active environment.
+    #[test]
+    fn named_profile_fills_variables_from_the_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.toml");
+        std::fs::write(
+            &path,
+            "kind = \"kafka\"\nbrokers = \"{{kafka_host}}:9092\"\n\n[sasl]\nmechanism = \"PLAIN\"\nusername = \"{{kafka_user}}\"\n",
+        )
+        .unwrap();
+        for (env, host) in [("dev", "localhost"), ("staging", "kafka.staging")] {
+            let interp = |s: &str| {
+                s.replace("{{kafka_host}}", host)
+                    .replace("{{kafka_user}}", "svc")
+            };
+            let p = KafkaProfile::load_in(&path, Some(env), &interp).unwrap();
+            assert_eq!(p.brokers, format!("{host}:9092"));
+            assert_eq!(p.sasl.unwrap().username.as_deref(), Some("svc"));
+        }
+        // Without an interpolator the references stay as written.
+        assert_eq!(
+            KafkaProfile::load(&path).unwrap().brokers,
+            "{{kafka_host}}:9092"
+        );
+    }
+
+    #[test]
+    fn direct_path_profile_without_a_kind_loads_in_an_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kafka-local.toml");
+        std::fs::write(&path, "brokers = \"localhost:9092\"\n").unwrap();
+        let p = KafkaProfile::load_in(&path, Some("dev"), &|s| s.to_owned()).unwrap();
+        assert_eq!(p.brokers, "localhost:9092");
+    }
+
+    #[test]
+    fn environment_sections_are_refused_with_or_without_an_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("k.toml");
+        std::fs::write(
+            &path,
+            "kind = \"kafka\"\nbrokers = \"a:1\"\n[env.prod]\nbrokers = \"b:1\"\n",
+        )
+        .unwrap();
+        for env in [None, Some("prod")] {
+            let e = KafkaProfile::load_in(&path, env, &|s| s.to_owned()).unwrap_err();
+            assert!(e.to_string().contains("no longer supported"), "{e}");
+        }
     }
 
     #[test]

@@ -456,7 +456,6 @@ fn bruno_directory() {
                 value: "http://localhost:3000".into(),
                 secret: false,
                 enabled: true,
-                ..Default::default()
             },
             Variable {
                 description: Default::default(),
@@ -464,7 +463,6 @@ fn bruno_directory() {
                 value: "x".into(),
                 secret: false,
                 enabled: false,
-                ..Default::default()
             },
             Variable {
                 description: Default::default(),
@@ -472,7 +470,6 @@ fn bruno_directory() {
                 value: String::new(),
                 secret: true,
                 enabled: true,
-                ..Default::default()
             },
             Variable {
                 description: Default::default(),
@@ -480,7 +477,6 @@ fn bruno_directory() {
                 value: String::new(),
                 secret: true,
                 enabled: true,
-                ..Default::default()
             },
         ]
     );
@@ -520,7 +516,6 @@ fn postman_environment_import() {
                 value: "https://staging.example.com".into(),
                 secret: false,
                 enabled: true,
-                ..Default::default()
             },
             // Secret values are blanked and flagged.
             Variable {
@@ -529,7 +524,6 @@ fn postman_environment_import() {
                 value: String::new(),
                 secret: true,
                 enabled: true,
-                ..Default::default()
             },
             Variable {
                 description: Default::default(),
@@ -537,7 +531,6 @@ fn postman_environment_import() {
                 value: "x".into(),
                 secret: false,
                 enabled: false,
-                ..Default::default()
             },
             Variable {
                 description: Default::default(),
@@ -545,7 +538,6 @@ fn postman_environment_import() {
                 value: "3".into(),
                 secret: false,
                 enabled: true,
-                ..Default::default()
             },
         ]
     );

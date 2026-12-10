@@ -74,8 +74,9 @@ src/
 ```
 
 - The **rail** (`rail.rs`): Project, Environments and History switch the sidebar;
-  Connections opens the Connections window, the one place to list, add, edit and test
-  connections (ADR 0036) (⌃⌘1–4 on macOS, Ctrl+Alt+1–4 elsewhere; View menu). Clicking the active one
+  Connections shows the Connections section: groups by kind, a status dot per connection, icon
+  buttons to test, edit and add, the one place to list, add, edit and test connections
+  (ADR 0038) (⌃⌘1–4 on macOS, Ctrl+Alt+1–4 elsewhere; View menu). Clicking the active one
   collapses the sidebar (⌘B toggles it too). Runs, Load tests and Mocks open their tool
   windows; More lists the other tools (Database, Kafka, Messaging, Realtime, gRPC, Proxy,
   Capture inbox, Network checks and log, Safety, API design, Console, Compare); Settings at

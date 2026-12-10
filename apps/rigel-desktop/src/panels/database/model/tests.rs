@@ -586,8 +586,6 @@ fn history_dedupes_and_caps() {
 #[test]
 fn variable_references_are_found() {
     assert_eq!(slug("--"), "db");
-    assert_eq!(whole_ref(" {{ db_host }} "), Some("db_host"));
-    assert_eq!(whole_ref("{{a}}:{{b}}"), None);
     let mut c = ConnectionConfig::new("postgres");
     c.host = Some("{{h}}".into());
     c.port = Some(PortValue::Text("{{p}}".into()));
@@ -595,114 +593,36 @@ fn variable_references_are_found() {
     assert_eq!(config_vars(&c), vec!["h", "p"]);
 }
 
-fn vals(v: &[(Field, &str)]) -> HashMap<Field, String> {
-    v.iter().map(|(f, x)| (*f, (*x).to_owned())).collect()
-}
-
-/// An environment tab's user is a plain `user` in that environment's section: it never
-/// adds a top-level `user_var`, so other environments keep the Default user (BUG-021).
+/// ADR 0038: one set of values; what differs per environment is a `{{variable}}`, and the
+/// password typed goes to the keychain, never the file.
 #[test]
-fn an_environment_user_overlays_only_that_environment() {
+fn one_set_of_values_with_variables_and_a_stored_password() {
     let f = Form {
         kind: "postgres".into(),
         name: "orders".into(),
-        host: "db.local".into(),
-        user: "app".into(),
-        ..Form::default()
-    };
-    let sections = vec![
-        ("dev".to_owned(), HashMap::new()),
-        (
-            "prod".to_owned(),
-            vals(&[(Field::Host, "db.prod"), (Field::User, "p")]),
-        ),
-    ];
-    let b = build_with_sections(&f, &sections).unwrap();
-    assert!(b.config.user_var.is_none(), "no top-level user_var");
-    assert_eq!(b.config.user.as_deref(), Some("app"));
-    assert_eq!(b.config.env["prod"]["user"].as_str(), Some("p"));
-    assert!(!b.config.env["dev"].contains_key("user"));
-    assert!(b.secrets.is_empty());
-    let user_in = |env: &str| b.config.for_env(Some(env)).unwrap().user;
-    assert_eq!(user_in("dev").as_deref(), Some("app"));
-    assert_eq!(user_in("prod").as_deref(), Some("p"));
-    // And the tab shows it again.
-    assert_eq!(section_values(&b.config, "prod")[&Field::User], "p");
-}
-
-/// ADR 0027: Default values plus only what each environment overrides; credentials typed
-/// on an environment tab go to that environment's keychain entry.
-#[test]
-fn sections_hold_only_what_differs() {
-    let f = Form {
-        kind: "postgres".into(),
-        name: "orders".into(),
-        host: String::new(), // Default has no host: each environment sets one
+        host: "{{db_host}}".into(),
         port: "5432".into(),
         database: "orders".into(),
         user: "app".into(),
         password: "default-pw".into(),
         ..Form::default()
     };
-    // No sections: exactly the old rules (a host is required).
-    let e = build_with_sections(&f, &[]).unwrap_err();
-    assert_eq!(e.field, Some(Field::Host));
-    let sections = vec![
-        ("dev".to_owned(), vals(&[(Field::Host, "localhost")])),
-        (
-            "prod".to_owned(),
-            vals(&[
-                (Field::Host, "prod-db.internal"),
-                (Field::Port, "6432"),
-                (Field::Password, "prod-pw"),
-                // Same as Default: not written.
-                (Field::Database, "orders"),
-            ]),
-        ),
-        ("staging".to_owned(), HashMap::new()),
-    ];
-    let b = build_with_sections(&f, &sections).unwrap();
+    let b = build_config(&f).unwrap();
     let c = &b.config;
-    assert!(c.host.is_none());
+    assert_eq!(c.host.as_deref(), Some("{{db_host}}"));
     assert_eq!(c.port, Some(PortValue::Num(5432)));
     assert_eq!(c.password_var.as_deref(), Some("DB_ORDERS_PASSWORD"));
-    assert_eq!(c.env["dev"]["host"].as_str(), Some("localhost"));
-    assert_eq!(c.env["dev"].len(), 1);
-    assert_eq!(c.env["prod"]["host"].as_str(), Some("prod-db.internal"));
-    assert_eq!(c.env["prod"]["port"].as_integer(), Some(6432));
-    assert!(!c.env["prod"].contains_key("database"));
-    assert!(c.env["staging"].is_empty());
     assert_eq!(
         b.secrets,
-        vec![
-            (None, "DB_ORDERS_PASSWORD".into(), "default-pw".into()),
-            (
-                Some("prod".into()),
-                "DB_ORDERS_PASSWORD".into(),
-                "prod-pw".into()
-            ),
-        ]
+        vec![("DB_ORDERS_PASSWORD".into(), "default-pw".into())]
     );
     let text = c.to_toml().unwrap();
     assert!(
-        !text.contains("prod-pw") && !text.contains("default-pw"),
+        !text.contains("default-pw") && !text.contains("[env"),
         "{text}"
     );
-    assert!(!format!("{b:?}").contains("prod-pw"));
-    // The file round-trips and resolves per environment.
-    let back = ConnectionConfig::from_toml(&text).unwrap();
-    assert_eq!(&back, c);
-    assert!(back.available_in(Some("dev")) && back.available_in(Some("prod")));
-    assert!(!back.available_in(Some("staging")), "no host in staging");
-    // An environment's own values are validated and named.
-    let bad = vec![("prod".to_owned(), vals(&[(Field::Port, "http")]))];
-    let e = build_with_sections(&f, &bad).unwrap_err();
-    assert_eq!(e.field, Some(Field::Port));
-    assert!(e.msg.starts_with("prod: "), "{}", e.msg);
-    // Prefill reads a section back as form values.
-    let v = section_values(c, "PROD");
-    assert_eq!(v[&Field::Host], "prod-db.internal");
-    assert_eq!(v[&Field::Port], "6432");
+    assert!(!format!("{b:?}").contains("default-pw"));
+    assert_eq!(&ConnectionConfig::from_toml(&text).unwrap(), c);
 }
 
 #[test]

@@ -135,7 +135,6 @@ fn variable(v: &Value) -> Option<Variable> {
         value: v.get("value").map(stringify).unwrap_or_default(),
         secret: false,
         enabled: !flag(v, "disabled"),
-        ..Default::default()
     })
 }
 

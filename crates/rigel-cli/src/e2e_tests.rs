@@ -84,7 +84,6 @@ pub(crate) fn secret_env(opts: &mut RunOptions, key: &str, value: &str) {
             enabled: true,
             secret: true,
             description: None,
-            ..Default::default()
         });
     opts.environment_overrides.insert(key.into(), value.into());
 }

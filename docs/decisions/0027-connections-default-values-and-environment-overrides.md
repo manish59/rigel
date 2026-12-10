@@ -1,6 +1,8 @@
 # 0027: Connections: Default values plus per-environment overrides, one editor for every kind
 
-Date: 2026-12-04. Status: accepted. Supersedes the user-experience parts of
+Date: 2026-12-04. Status: accepted; the per-environment parts (Default plus `[env.<name>]`
+sections, environment tabs, the grid) are superseded by
+[0038](0038-connections-in-the-sidebar-project-scope.md). Supersedes the user-experience parts of
 [0022](0022-reusable-connections.md) and [0023](0023-reusable-messaging-and-storage-connections.md);
 their storage, credential and trust rules stand.
 

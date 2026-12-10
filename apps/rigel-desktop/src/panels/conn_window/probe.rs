@@ -22,10 +22,10 @@ use crate::panels::protocols::connections::{self, OpenError, Scope};
 pub const TEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Shown when a credential has no value in the keychain for that collection and environment.
-pub const SIGN_IN: &str = "Sign in needed — open the project to enter it";
+pub const SIGN_IN: &str = "Sign in needed: click Edit to enter it";
 
 /// Shown for a restricted (not trusted) collection.
-pub const RESTRICTED: &str = "Restricted project: open it and trust it to test its connections";
+pub const RESTRICTED: &str = "Trust this project to test its connections";
 
 /// Shown for kinds without a connection test.
 pub const NOT_AVAILABLE: &str = "Test not available for this kind";
@@ -109,6 +109,45 @@ pub fn scopes_for(root: &Path, env: Option<&str>, run_values: &VarMap) -> Variab
     v
 }
 
+/// Values of the environment's secret variables among `refs` (the `{{var}}` names a
+/// connection uses): they must never appear in an error shown here. Blocking (reads the
+/// environment files); `scopes` already holds the secret values.
+pub fn secret_ref_values(
+    root: &Path,
+    env: Option<&str>,
+    scopes: &VariableScopes,
+    refs: &[String],
+) -> Vec<String> {
+    let Some(env) = env else { return Vec::new() };
+    crate::app::load_envs(root)
+        .into_iter()
+        .filter(|e| e.name == env)
+        .flat_map(|e| e.variables)
+        .filter(|v| v.secret && v.enabled && refs.contains(&v.key))
+        .filter_map(|v| scopes.environment.get(&v.key).cloned())
+        .collect()
+}
+
+/// The `{{var}}` names a connection table uses.
+pub fn table_refs(table: &toml::Table) -> Vec<String> {
+    let found = std::cell::RefCell::new(Vec::<String>::new());
+    let mut copy = table.clone();
+    rigel_model::connection::interpolate_table(&mut copy, &|s: &str| {
+        let mut rest = s;
+        while let Some(i) = rest.find("{{") {
+            let Some(j) = rest[i + 2..].find("}}") else {
+                break;
+            };
+            found
+                .borrow_mut()
+                .push(rest[i + 2..i + 2 + j].trim().to_owned());
+            rest = &rest[i + 2 + j + 2..];
+        }
+        s.to_owned()
+    });
+    found.into_inner()
+}
+
 /// Replace every credential value (4+ characters) and anything credential-shaped in `text`.
 pub fn mask(text: &str, secrets: &[String]) -> String {
     let long: Vec<String> = secrets
@@ -186,7 +225,7 @@ async fn database(t: Target, scopes: VariableScopes) -> Outcome {
     };
     let (c2, name, kind) = (ctx.clone(), t.name.clone(), t.kind.clone());
     let prep = blocking(move || {
-        let mut cfg = match rigel_db::load_connection(&crate::project_ui::conns(&c2.root), &name) {
+        let cfg = match rigel_db::load_connection(&crate::project_ui::conns(&c2.root), &name) {
             Ok(c) => c,
             Err(e) => return DbPrep::Done(Outcome::Failed(e.to_string())),
         };
@@ -194,8 +233,6 @@ async fn database(t: Target, scopes: VariableScopes) -> Outcome {
         if !missing.is_empty() {
             return DbPrep::Done(Outcome::SignIn(missing));
         }
-        // Where the connection is offered does not matter for a test of its values.
-        cfg.environments.clear();
         let spec = match conn::resolve(&c2, &cfg, false) {
             Ok(s) => s,
             Err(e) => {
@@ -205,11 +242,17 @@ async fn database(t: Target, scopes: VariableScopes) -> Outcome {
                 )));
             }
         };
-        let secrets: Vec<String> = [&spec.user, &spec.password, &spec.url]
+        let mut secrets: Vec<String> = [&spec.user, &spec.password, &spec.url]
             .into_iter()
             .flatten()
             .cloned()
             .collect();
+        secrets.extend(secret_ref_values(
+            &c2.root,
+            c2.env_name.as_deref(),
+            &c2.scopes,
+            &dbmodel::config_vars(&cfg),
+        ));
         DbPrep::Ready(Box::new(cfg), secrets)
     })
     .await;
@@ -239,10 +282,26 @@ async fn service(t: Target, family: Family, scopes: VariableScopes) -> Outcome {
     let res = blocking(move || {
         let store = crate::panels::env::secrets::default_store();
         let r = connections::resolve(&scope, store.as_ref(), family, &name, &kind)?;
-        let secrets: Vec<String> = connections::named_secrets(&r.table)
+        let mut secrets: Vec<String> = connections::named_secrets(&r.table)
             .iter()
             .filter_map(|n| connections::lookup(&scope, store.as_ref(), n))
             .collect();
+        // Secret environment variables the file reaches through `{{var}}`.
+        if let (Some(root), Ok((_, raw))) = (
+            scope.root.as_deref(),
+            rigel_model::connection::load(
+                &crate::project_ui::conns(scope.root.as_deref().unwrap_or(Path::new(""))),
+                family,
+                &name,
+            ),
+        ) {
+            secrets.extend(secret_ref_values(
+                root,
+                scope.env.as_deref(),
+                &scope.scopes,
+                &table_refs(&raw),
+            ));
+        }
         Ok::<_, OpenError>((r.table, secrets))
     })
     .await;

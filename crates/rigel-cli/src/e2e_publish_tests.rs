@@ -371,7 +371,10 @@ async fn kafka_publish_requests_are_built_and_encoded_without_a_broker() {
         "value": {"id": "o1", "total": 5}, "key": "o1", "partition": 2,
         "headers": {"trace": "t-1", "n": 4},
     }));
-    let v = kafka_value(&table, root, &p).await.unwrap().unwrap();
+    let v = kafka_value(&table, root, &p, &|s| s.to_owned(), None)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(v, br#"{"id":"o1","total":5}"#);
     let spec = kafka_spec("orders", &p, Some(v));
     assert_eq!(spec.destination, "orders");
@@ -382,7 +385,10 @@ async fn kafka_publish_requests_are_built_and_encoded_without_a_broker() {
     assert!(spec.headers.contains(&("n".into(), b"4".to_vec())));
     let p = Publish::from_arg(&json!({"value": "raw text"}));
     assert_eq!(
-        kafka_value(&table, root, &p).await.unwrap().unwrap(),
+        kafka_value(&table, root, &p, &|s| s.to_owned(), None)
+            .await
+            .unwrap()
+            .unwrap(),
         b"raw text"
     );
 
@@ -390,21 +396,31 @@ async fn kafka_publish_requests_are_built_and_encoded_without_a_broker() {
     let p = Publish::from_arg(
         &json!({"value": {"id": "o1", "total": 5}, "schema": {"subject": "orders-value"}}),
     );
-    let v = kafka_value(&table, root, &p).await.unwrap().unwrap();
+    let v = kafka_value(&table, root, &p, &|s| s.to_owned(), None)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(&v[..5], &[0, 0, 0, 0, 7]);
     assert!(v.len() > 5 && v != br#"{"id":"o1","total":5}"#);
     // By id, and with the value given as a JSON string.
     let p =
         Publish::from_arg(&json!({"value": "{\"id\":\"o1\",\"total\":5}", "schema": {"id": 9}}));
-    let v = kafka_value(&table, root, &p).await.unwrap().unwrap();
+    let v = kafka_value(&table, root, &p, &|s| s.to_owned(), None)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(&v[..5], &[0, 0, 0, 0, 9]);
     // Errors are explicit.
     let p = Publish::from_arg(&json!({"value": {}, "schema": {}}));
-    let e = kafka_value(&table, root, &p).await.unwrap_err();
+    let e = kafka_value(&table, root, &p, &|s| s.to_owned(), None)
+        .await
+        .unwrap_err();
     assert!(format!("{e:#}").contains("subject"), "{e:#}");
     let bare: toml::Table = "brokers = \"b:9092\"".parse().unwrap();
     let p = Publish::from_arg(&json!({"value": {}, "schema": {"id": 1}}));
-    let e = kafka_value(&bare, root, &p).await.unwrap_err();
+    let e = kafka_value(&bare, root, &p, &|s| s.to_owned(), None)
+        .await
+        .unwrap_err();
     assert!(format!("{e:#}").contains("[registry]"), "{e:#}");
 }
 

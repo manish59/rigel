@@ -100,7 +100,7 @@ shop/                                ← project = one app = one git repo
 - **Auth:** Basic, Bearer, API key, Digest, OAuth 1 and 2 (all grants, browser sign-in), AWS
   SigV4, JWT, NTLM, Hawk, Akamai EdgeGrid, ASAP; inherited from collection or folder.
 - **Variables and templating:** `{{var}}`, ~100 dynamic values (`{{$randomEmail}}`), template
-  expressions (`{{ faker.name() }}`, `random.int(1,9)`), choice variables and matrices.
+  expressions (`{{ faker.name() }}`, `random.int(1,9)`), and `--var NAME=a,b` matrices.
 - **Scripts and tests:** pre-request and test scripts in JS or Python, Postman-compatible
   `pm.*`, `pm.faker`, `pm.eventually`, assertions without code, extract rules.
 - **End-to-end checks:** `pm.db` (SQL and NoSQL), `pm.messages` (Kafka, MQTT, AMQP, NATS,
@@ -484,7 +484,6 @@ independent review with no open defects. "(2.0)" marks features planned for rele
 | {{var}} highlighting: hover shows value + scope, unresolved flagged | ✅ done | unit |
 | Click a {{var}} in URL/headers/body/auth: popover shows value per scope, edit in place, pick the scope to save to, create if missing | ✅ done | — |
 | {{ autocomplete in every template field (URL, params, headers, auth, body editor, protocol fields, env values): all scopes with winning-scope badge and masked preview, $dynamic with description and example, filters after |, fuzzy filter, Enter/Tab insert closing }}, Ctrl+Space, create missing variable | ✅ done | unit |
-| Choice variables: a variable has a list of allowed values (e.g. dev/staging/prod URLs); pick one or several from a dropdown; multi-select runs the request or collection once per selected value | ✅ done | — |
 | Environment selector + quick look | 🟡 partial | unit |
 | Tabs: pin, duplicate, reorder, close others, unsaved markers | ✅ done | unit, review |
 | Save / save as / autosave drafts | ✅ done | unit |

@@ -11,7 +11,7 @@ use gpui::{
 use rigel_db::ConnectionConfig;
 use rigel_db::config::PortValue;
 
-use super::conn::{self, DbContext};
+use super::conn::DbContext;
 use super::model::{self, Field};
 use super::{DatabaseView, DbEvent, FormInputs, Level, Mode, NO_COLLECTION, SavePlan, ops};
 use crate::exec::runtime;
@@ -116,44 +116,6 @@ pub(super) fn merge_into(base: &ConnectionConfig, c: &mut ConnectionConfig) {
         merged.options.shift_remove(k);
     }
     merged.options.extend(std::mem::take(&mut c.options));
-    // Sections: what the form shows comes from the form; other keys of a section written
-    // by hand (TLS, limits, a section's own `*_var`) stay.
-    let mut sections = std::mem::take(&mut c.env);
-    for (env, old) in &base.env {
-        let Some(new) = sections.get_mut(env) else {
-            continue;
-        };
-        for (k, v) in old {
-            match k.as_str() {
-                // The form owns these: clearing one on the tab removes it from the file.
-                "host" | "port" | "database" | "user" => {}
-                // The empty marker the form writes beside an environment's own `user`.
-                "user_var" if v.as_str() == Some("") => {}
-                "options" => {
-                    let (Some(ov), Some(nv)) = (
-                        v.as_table(),
-                        new.entry("options")
-                            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
-                            .as_table_mut(),
-                    ) else {
-                        continue;
-                    };
-                    for (ok, oval) in ov {
-                        if !["region", "endpoint", "profile"].contains(&ok.as_str()) {
-                            nv.entry(ok.clone()).or_insert_with(|| oval.clone());
-                        }
-                    }
-                    if nv.is_empty() {
-                        new.remove("options");
-                    }
-                }
-                _ => {
-                    new.entry(k.clone()).or_insert_with(|| v.clone());
-                }
-            }
-        }
-    }
-    merged.env = sections;
     *c = merged;
 }
 
@@ -238,18 +200,11 @@ impl DatabaseView {
     /// "Edit connection…": read the file and the collection's environments, then open the
     /// form prefilled.
     pub(crate) fn open_edit(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_edit_in(name, None, window, cx);
+        self.open_edit_in(name, window, cx);
     }
 
-    /// Open the form on connection `name`, showing environment `env`'s tab when given
-    /// ("Add <env> values").
-    pub(super) fn open_edit_in(
-        &mut self,
-        name: &str,
-        env: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Open the form on connection `name`.
+    pub(super) fn open_edit_in(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.ctx.as_ref().map(|c| c.root.clone()) else {
             self.set_status(NO_COLLECTION, Level::Error);
             cx.notify();
@@ -257,23 +212,17 @@ impl DatabaseView {
         };
         let n = name.to_owned();
         let job = runtime().spawn_blocking(move || {
-            (
-                rigel_db::load_connection(&crate::project_ui::conns(&root), &n)
-                    .map_err(|e| e.to_string()),
-                conn::load_envs(&root),
-            )
+            rigel_db::load_connection(&crate::project_ui::conns(&root), &n)
+                .map_err(|e| e.to_string())
         });
         let name = name.to_owned();
         cx.spawn_in(window, async move |this, cx| {
-            let Ok((cfg, envs)) = job.await else {
+            let Ok(cfg) = job.await else {
                 return;
             };
             this.update_in(cx, |this, window, cx| match cfg {
                 Ok(cfg) => {
-                    this.prefill_edit(&name, cfg, envs, window, cx);
-                    if env.is_some() {
-                        this.form_tab(env, window, cx);
-                    }
+                    this.prefill_edit(&name, cfg, window, cx);
                 }
                 Err(e) => {
                     this.set_status(e, Level::Error);
@@ -285,13 +234,12 @@ impl DatabaseView {
         .detach();
     }
 
-    /// Open the form on connection `name`: kind, fields, environments and per-environment
-    /// values from the files; credentials stay empty ("Leave empty to keep the saved value").
+    /// Open the form on connection `name`: kind and fields from the file; credentials stay
+    /// empty ("Leave empty to keep the saved value").
     pub(super) fn prefill_edit(
         &mut self,
         name: &str,
         cfg: ConnectionConfig,
-        envs: Vec<model::EnvInfo>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -333,28 +281,11 @@ impl DatabaseView {
             return;
         };
         fi.kind = cfg.kind.clone();
-        // Default values, then each section's overrides (ADR 0027).
-        let mut tabs: crate::widgets::env_tabs::EnvTabs<Field> =
-            crate::widgets::env_tabs::EnvTabs::new(
-                envs.iter()
-                    .map(|e| crate::widgets::env_tabs::EnvTab {
-                        name: e.name.clone(),
-                        production: e.production,
-                    })
-                    .collect(),
-            );
         for (f, v) in &values {
             if !matches!(f, Field::Password | Field::Url) {
-                tabs.defaults.insert(*f, v.clone());
+                fi.tabs.defaults.insert(*f, v.clone());
             }
         }
-        for env in cfg.env.keys() {
-            if let Some(key) = tabs.add_env(env) {
-                tabs.overrides.insert(key, model::section_values(&cfg, env));
-            }
-        }
-        fi.tabs = tabs;
-        fi.envs = envs;
         fi.environments = cfg.environments.clone();
         fi.use_url = cfg.url_var.is_some() && model::offers_url(&cfg.kind);
         fi.existing_secret = custom_pw.is_some() || custom_url.is_some();

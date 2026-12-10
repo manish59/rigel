@@ -424,10 +424,7 @@ impl DbHub {
         if let Some(why) = config.environment_problem(name, self.env_name.as_deref()) {
             return Err(why);
         }
-        // Production: read-only unless the environment's own values allow writes (ADR 0027).
-        let config = config
-            .effective(self.env_name.as_deref(), self.production)
-            .map_err(|e| format!("database connection `{name}`: {e}"))?;
+        // Production keeps the connection's own setting; a write there still asks first.
         // Resolve first: a missing or deleted secret fails here, so a pooled connection
         // can never outlive the credentials it was opened with.
         let mut spec = config
@@ -650,8 +647,8 @@ impl DbHub {
                     ));
                 }
                 let q = redis_query(&text("cmd"), arg.get("args"), defaults.max_rows)?;
-                // `statement` marks writes, so the connection's read-only rule (ADR 0027:
-                // production refuses writes unless its own section allows them) applies.
+                // `statement` marks writes, so the connection's read-only rule (production
+                // refuses writes unless the connection allows them) applies.
                 let sql = rigel_db_nosql::statement(&open.kind, &q).map_err(|e| e.to_string())?;
                 let res = open
                     .db
@@ -1076,9 +1073,8 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn environments_and_variables_decide_which_connection_is_reused() {
-        let rig =
-            Rig::new("kind = \"postgres\"\nhost = \"{{h}}\"\n[env.staging]\nhost = \"other\"\n");
+    async fn variables_decide_which_connection_is_reused() {
+        let rig = Rig::new("kind = \"postgres\"\nhost = \"{{h}}\"\n");
         let mut v1 = VariableScopes::default();
         v1.environment.insert("h".into(), "one".into());
         let a = rig.hub(Some("dev"), v1.clone());
@@ -1087,11 +1083,10 @@ mod tests {
         // Same environment and values: reused.
         rig.hub(Some("dev"), v1.clone()).open("d").await.unwrap();
         assert_eq!(rig.connects(), 1);
-        // Another environment's own host: a new connection.
-        rig.hub(Some("staging"), v1.clone())
-            .open("d")
-            .await
-            .unwrap();
+        // Another environment whose variable has another value: a new connection.
+        let mut v3 = VariableScopes::default();
+        v3.environment.insert("h".into(), "other".into());
+        rig.hub(Some("staging"), v3).open("d").await.unwrap();
         assert_eq!(rig.connects(), 2);
         // A run with an override of the variable: another connection, and the first
         // run's variables are untouched (no shared state).

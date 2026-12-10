@@ -113,7 +113,6 @@ pub fn collection(port: u16) -> Collection {
         value: v.into(),
         secret,
         enabled: true,
-        ..Default::default()
     };
     Collection {
         root: Folder {

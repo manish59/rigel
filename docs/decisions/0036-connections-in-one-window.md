@@ -1,6 +1,6 @@
 # 0036: Connections live in one window
 
-Date: 2026-12-09. Status: accepted (owner decision, 2026-12-09). Builds on
+Date: 2026-12-09. Status: superseded by [0038](0038-connections-in-the-sidebar-project-scope.md) (owner decision, 2026-12-10). Builds on
 [0027](0027-connections-default-values-and-environment-overrides.md) (one editor, Default
 plus per-environment values, and the grid) and [0032](0032-left-navigation-rail.md) (rail).
 

@@ -125,13 +125,6 @@ pub struct Variable {
     /// Free-text note shown in the variables editor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Allowed values; the UI offers them as a dropdown.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub choices: Vec<String>,
-    /// With `choices`: several may be selected (a run matrix). `value` holds
-    /// the comma-separated selection.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub multi: bool,
 }
 
 impl Default for Variable {
@@ -142,31 +135,7 @@ impl Default for Variable {
             secret: false,
             enabled: true,
             description: None,
-            choices: vec![],
-            multi: false,
         }
-    }
-}
-
-impl Variable {
-    /// The selected values of a choice variable (`value` split on commas),
-    /// or just `value` when it is not a multi-choice variable.
-    pub fn selected(&self) -> Vec<String> {
-        if self.multi && !self.choices.is_empty() {
-            self.value
-                .split(',')
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .map(str::to_owned)
-                .collect()
-        } else {
-            vec![self.value.clone()]
-        }
-    }
-
-    /// True when `value` is not one of the declared choices (and some are declared).
-    pub fn outside_choices(&self) -> bool {
-        !self.choices.is_empty() && self.selected().iter().any(|v| !self.choices.contains(v))
     }
 }
 

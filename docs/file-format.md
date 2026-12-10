@@ -84,7 +84,7 @@ value = ""              # never the value: the user stores it in the keychain
 secret = true
 ```
 
-Optional per variable: `description = "..."`, `enabled = false`, `choices = ["a", "b"]`.
+Optional per variable: `description = "..."`, `enabled = false`.
 Keep the same keys in every environment file.
 
 ## Connections: `connections/<family>/<name>.toml`
@@ -103,8 +103,8 @@ password_var = "ORDERS_DB_PASSWORD"
 # allow_writes = true             # read-only by default
 # environments = ["local", "staging"]   # where it exists (absent: everywhere)
 
-[env.staging]                     # per-environment overrides of the values above
-host = "orders-db.staging.internal"
+# One set of values per connection (ADR 0038). What differs per environment is a
+# {{variable}} (above); `[env.<name>]` sections are refused.
 ```
 
 ```toml

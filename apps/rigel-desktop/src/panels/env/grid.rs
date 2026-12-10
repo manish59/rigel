@@ -47,8 +47,7 @@ pub fn keys(envs: &[Environment]) -> Vec<String> {
     out
 }
 
-/// The properties of a key shared by every environment: the first definition's choices
-/// and note, secret when any environment marks it secret.
+/// The properties of a key shared by every environment: the first definition's note, secret when any environment marks it secret.
 pub fn key_props(envs: &[Environment], key: &str) -> Variable {
     let mut out = Variable {
         key: key.to_owned(),
@@ -62,8 +61,6 @@ pub fn key_props(envs: &[Environment], key: &str) -> Variable {
         .filter(|v| v.key == key)
     {
         if first {
-            out.choices = v.choices.clone();
-            out.multi = v.multi;
             out.description = v.description.clone();
             out.enabled = v.enabled;
             first = false;
@@ -112,8 +109,6 @@ pub fn sync_keys(envs: &mut [Environment]) {
                 e.variables.push(Variable {
                     key: k.clone(),
                     secret: props.secret,
-                    choices: props.choices.clone(),
-                    multi: props.multi,
                     enabled: true,
                     ..Default::default()
                 });

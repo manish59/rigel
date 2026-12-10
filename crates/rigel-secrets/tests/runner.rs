@@ -22,7 +22,6 @@ fn var(key: &str, value: &str, secret: bool) -> Variable {
         value: value.into(),
         secret,
         enabled: true,
-        ..Default::default()
     }
 }
 

@@ -66,7 +66,7 @@ pub fn from_bulk(text: &str, old: &[Variable]) -> Vec<Variable> {
         } else {
             value.to_owned()
         };
-        // Choices and notes are not part of the text form: keep them by name.
+        // Notes are not part of the text form: keep them by name.
         let prev = old.iter().find(|o| o.key == key);
         out.push(Variable {
             description: prev.and_then(|o| o.description.clone()),
@@ -74,8 +74,6 @@ pub fn from_bulk(text: &str, old: &[Variable]) -> Vec<Variable> {
             value,
             secret,
             enabled,
-            choices: prev.map(|o| o.choices.clone()).unwrap_or_default(),
-            multi: prev.is_some_and(|o| o.multi),
         });
     }
     out
@@ -92,7 +90,6 @@ mod tests {
             value: val.into(),
             secret,
             enabled,
-            ..Default::default()
         }
     }
 

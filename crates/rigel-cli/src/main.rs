@@ -220,9 +220,8 @@ struct RunArgs {
     /// Set an environment variable: KEY=VALUE (repeatable).
     #[arg(long = "env-var", value_name = "KEY=VALUE")]
     env_vars: Vec<String>,
-    /// Run the collection once per value of a choice variable: `NAME=a,b` (or
-    /// `NAME` for the variable's selected values). Repeat for a matrix over
-    /// several variables; results are grouped per combination.
+    /// Run the collection once per listed value: `NAME=a,b`. Repeat for a matrix
+    /// over several variables; results are grouped per combination.
     #[arg(long = "var", value_name = "NAME=A,B")]
     matrix_vars: Vec<String>,
     /// Iteration data file (CSV with a header row, or a JSON array of objects).
@@ -1327,7 +1326,6 @@ async fn run_collection_once(
                     value: v.clone(),
                     secret: secret(k),
                     enabled: true,
-                    ..Default::default()
                 })
                 .collect(),
             hosts: Default::default(),

@@ -145,8 +145,6 @@ async fn matrix_runs_once_per_value_and_groups_results() {
             Variable {
                 key: "stage".into(),
                 value: "dev".into(),
-                choices: vec!["dev".into(), "staging".into(), "prod".into()],
-                multi: true,
                 ..Default::default()
             },
         ],
@@ -176,45 +174,4 @@ async fn matrix_runs_once_per_value_and_groups_results() {
     assert_eq!(groups[1]["vars"]["stage"], "staging");
     assert_eq!(groups[1]["ok"], true);
     // wiremock verifies `expect(1)` for each path when the server drops.
-}
-
-#[test]
-fn matrix_warns_about_values_outside_the_choices_and_bare_var_uses_the_selection() {
-    let dir = tempfile::tempdir().unwrap();
-    collection(
-        dir.path(),
-        vec![Variable {
-            key: "stage".into(),
-            value: "a,b".into(),
-            choices: vec!["a".into(), "b".into()],
-            multi: true,
-            ..Default::default()
-        }],
-    );
-    let mut r = Request::new("skipper", "GET", "http://127.0.0.1:1/");
-    r.scripts.pre_request = Some(Script {
-        lang: ScriptLang::Js,
-        code: "pm.execution.skipRequest();".into(),
-    });
-    save_request(&dir.path().join("s.req.toml"), &r).unwrap();
-    let out = rigel(
-        dir.path(),
-        &["--var", "stage", "--no-interactive", "--json"],
-    );
-    assert_eq!(out.status.code(), Some(0));
-    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(v["data"]["matrix"].as_array().unwrap().len(), 2);
-    let out = rigel(
-        dir.path(),
-        &["--var", "stage=a,zzz", "--no-interactive", "--json"],
-    );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert!(
-        v["warnings"]
-            .to_string()
-            .contains("`zzz` is not one of its choices")
-            || stderr.contains("`zzz` is not one of its choices"),
-        "{stderr} {v}"
-    );
 }

@@ -426,7 +426,6 @@ async fn runner_end_to_end() {
                 value: server.uri(),
                 secret: false,
                 enabled: true,
-                ..Default::default()
             }],
             hosts: Default::default(),
         }),

@@ -34,8 +34,8 @@ secret) is refused when the file is saved and warned about when it is loaded.
 `environments = ["dev", "staging"]` limits where the connection exists (absent: every
 environment), as for database and messaging connections; using it in another environment
 fails with "connection `x` is not available in environment 'prod' (it exists in dev,
-staging)". In the desktop, the Connections window (rail → Connections) lists storage
-connections under **Storage**; **New connection → Storage** opens the connection form, which
+staging)". In the desktop, the Connections section of the sidebar (rail → Connections) lists storage
+connections under **Storage**; **+ → Storage** opens the connection form, which
 stores the secret key in the OS keychain and writes only its name ("Write the file instead"
 edits the TOML directly, checked the same way before it is saved).
 

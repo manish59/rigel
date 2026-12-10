@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rigel_model::connection::{Availability, Family};
+use rigel_model::connection::Family;
 
 use super::list::{self, Folder};
 use super::probe::{self, Outcome, Target};
@@ -33,15 +33,14 @@ fn target(root: &Path, folder: Folder, name: &str, kind: &str, trusted: bool) ->
 }
 
 #[test]
-fn grid_lists_every_family_with_a_cell_per_environment() {
+fn list_has_every_family_one_row_each() {
     let a = collection(
         "Shop API",
         &[
             (
                 "connections/databases/orders.toml",
-                "kind = \"postgres\"\ndatabase = \"orders\"\nuser_var = \"ORDERS_USER\"\n\
-                 password_var = \"ORDERS_PASSWORD\"\n\n[env.dev]\nhost = \"db.local\"\n\n\
-                 [env.prod]\nhost = \"prod-db\"\nport = 6432\n",
+                "kind = \"postgres\"\nhost = \"{{db_host}}\"\ndatabase = \"orders\"\n\
+                 user_var = \"ORDERS_USER\"\npassword_var = \"ORDERS_PASSWORD\"\n",
             ),
             (
                 "connections/databases/tagged.toml",
@@ -53,72 +52,49 @@ fn grid_lists_every_family_with_a_cell_per_environment() {
             ),
             (
                 "connections/messaging/events.toml",
-                "kind = \"kafka\"\nbrokers = \"b1:9092,b2:9092\"\n\n[env.prod]\nbrokers = \"p1:9092\"\n",
+                "kind = \"kafka\"\nbrokers = \"b1:9092,b2:9092\"\n",
             ),
             (
                 "connections/messaging/cache.toml",
                 "kind = \"redis\"\nurl = \"redis://app:{{pw}}@cache.local:6380/0\"\n",
             ),
-            ("environments/dev.toml", "name = \"dev\"\n"),
             (
-                "environments/prod.toml",
-                "name = \"prod\"\ncolor = \"red\"\n",
+                "connections/storage/old.toml",
+                "kind = \"minio\"\nendpoint = \"http://a:9000\"\n\n[env.prod]\nendpoint = \"http://b:9000\"\n",
             ),
-            ("environments/staging.toml", "name = \"staging\"\n"),
         ],
     );
-    let g = list::load(&a, true, Some("prod"));
-    assert_eq!(g.name, "Shop API");
-    let envs: Vec<(Option<&str>, bool)> = g
-        .envs
-        .iter()
-        .map(|e| (e.name.as_deref(), e.production))
-        .collect();
-    assert_eq!(
-        envs,
-        [
-            (Some("prod"), true),
-            (Some("dev"), false),
-            (Some("staging"), false)
-        ],
-        "the active environment first"
-    );
+    let g = list::load(&a, true, None);
     let rows: Vec<(&str, &str, &str)> = g
         .rows
         .iter()
         .map(|r| (r.name.as_str(), r.kind.as_str(), r.endpoint.as_str()))
         .collect();
     assert_eq!(
-        rows,
+        rows[..5],
         [
             ("broken", "", ""),
-            ("orders", "postgres", ""),
+            ("orders", "postgres", "{{db_host}}:5432"),
             ("tagged", "sqlite", ":memory:"),
             ("cache", "redis", "cache.local:6380"),
             ("events", "kafka", "b1:9092, b2:9092"),
         ]
     );
     assert!(g.rows[0].problem.is_some());
-    let avail = |ri: usize| -> Vec<Availability> {
-        g.rows[ri].cells.iter().map(|c| c.availability).collect()
-    };
-    use Availability::*;
-    assert_eq!(
-        avail(1),
-        [Ready, Ready, NotSetUp],
-        "orders: no host in staging"
+    // A file with the removed `[env.<name>]` sections is listed with the reason, not hidden.
+    let old = g.rows.iter().find(|r| r.name == "old").unwrap();
+    assert!(
+        old.problem
+            .as_deref()
+            .is_some_and(|p| p.contains("no longer supported")),
+        "{:?}",
+        old.problem
     );
-    assert_eq!(avail(2), [Ready, NotListed, NotListed], "legacy tag");
-    assert_eq!(avail(3), [Ready, Ready, Ready]);
-    assert_eq!(g.rows[1].cells[0].endpoint, "prod-db:6432");
-    assert_eq!(g.rows[1].cells[1].endpoint, "db.local:5432");
-    assert_eq!(g.rows[4].cells[0].endpoint, "p1:9092");
-    assert_eq!(g.rows[4].cells[1].endpoint, "", "same as Default");
-    assert_eq!(g.rows[3].folder, Folder::Service(Family::Messaging));
-    // Nothing that names a credential reaches the grid.
+    assert_eq!(g.rows[4].folder, Folder::Service(Family::Messaging));
+    // Nothing that names a credential reaches the list.
     let all = format!("{g:?}");
     assert!(!all.contains("app:") && !all.contains("{{pw}}"), "{all}");
-    // No environments: one column.
+    assert!(g.trusted);
     let b = collection(
         "Billing",
         &[(
@@ -127,10 +103,8 @@ fn grid_lists_every_family_with_a_cell_per_environment() {
         )],
     );
     let g = list::load(&b, false, None);
-    assert_eq!(g.envs.len(), 1);
-    assert!(g.envs[0].name.is_none() && !g.trusted);
+    assert!(!g.trusted);
     assert_eq!(g.rows[0].endpoint, "localhost:9000");
-    assert_eq!(g.rows[0].cells[0].availability, Ready);
 }
 
 #[test]
@@ -242,4 +216,27 @@ fn tests_connect_fail_ask_to_sign_in_or_refuse() {
         )),
         Outcome::NotAvailable
     );
+}
+
+#[test]
+fn secret_variables_a_connection_uses_are_found() {
+    let t: toml::Table = "kind = \"redis\"\nurl = \"redis://:{{cache_pw}}@{{cache_host}}:6379\"\n"
+        .parse()
+        .unwrap();
+    assert_eq!(probe::table_refs(&t), ["cache_pw", "cache_host"]);
+}
+
+#[test]
+fn a_connection_not_offered_in_the_environment_is_not_tested() {
+    let a = collection(
+        "T",
+        &[(
+            "connections/databases/only-prod.toml",
+            "kind = \"sqlite\"\ndatabase = \":memory:\"\nenvironments = [\"prod\"]\n",
+        )],
+    );
+    let dev = list::load(&a, true, Some("dev"));
+    assert!(!dev.rows[0].offered);
+    let prod = list::load(&a, true, Some("prod"));
+    assert!(prod.rows[0].offered);
 }

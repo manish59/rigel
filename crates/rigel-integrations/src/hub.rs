@@ -164,7 +164,11 @@ impl Integrations {
                 self.obs_for(&conn)?.traces(&self.ctx, &arg, per_call).await
             }
             "browser" => {
-                let cfg = self.browser_cfg.clone()?;
+                let mut cfg = self.browser_cfg.clone()?;
+                // `{{variables}}` of the active environment work here like in every connection.
+                if let Some(e) = cfg.executable.as_mut() {
+                    *e = self.ctx.interp(e);
+                }
                 if !cfg.enabled {
                     return Err(
                         "pm.browser is not enabled for this collection (add `enabled = true` to browser.toml)"

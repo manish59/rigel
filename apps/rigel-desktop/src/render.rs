@@ -268,6 +268,7 @@ impl AppView {
             ),
             Err(e) => self.toast_error(format!("Cannot trust this project: {e}"), cx),
         }
+        self.sync_conns(false, cx);
         cx.notify();
     }
 
@@ -473,9 +474,6 @@ impl Render for AppView {
             )
             .on_action(cx.listener(|t, _: &PreviewRequest, w, cx| t.open_preview(w, cx)))
             .on_action(cx.listener(|t, _: &ToggleNetLog, w, cx| t.toggle_tool(Tool::NetLog, w, cx)))
-            .on_action(cx.listener(|t, _: &ToggleConnections, w, cx| {
-                t.toggle_tool(Tool::Connections, w, cx)
-            }))
             .on_action(
                 cx.listener(|t, _: &ToggleDatabase, w, cx| t.toggle_tool(Tool::Database, w, cx)),
             )
@@ -766,7 +764,7 @@ impl AppView {
             "settings" => Tool::Settings,
             "app-settings" => Tool::AppSettings,
             "database" => Tool::Database,
-            "connections" => Tool::Connections,
+            "connections" => Tool::ConnEdit,
             "realtime" => Tool::Realtime,
             "grpc" => Tool::Grpc,
             "kafka" => Tool::Kafka,

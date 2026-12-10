@@ -53,7 +53,6 @@ fn collection(dir: &Path, base: &str) {
                     value: base.into(),
                     secret: false,
                     enabled: true,
-                    ..Default::default()
                 }],
                 hosts: Default::default(),
             },
