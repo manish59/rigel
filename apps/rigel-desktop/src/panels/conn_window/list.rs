@@ -31,6 +31,9 @@ pub struct Row {
     pub endpoint: String,
     /// Why the file could not be read.
     pub problem: Option<String>,
+    /// Offered in the active environment (its `environments` tag); a connection that is not
+    /// is neither tested nor used there.
+    pub offered: bool,
 }
 
 /// The open project's connections.
@@ -45,18 +48,18 @@ pub struct Grid {
 }
 
 /// The connections of the project at `root` (`trusted` as the app knows it).
-pub fn load(root: &Path, trusted: bool) -> Grid {
+pub fn load(root: &Path, trusted: bool, env: Option<&str>) -> Grid {
     Grid {
         root: root.to_path_buf(),
         trusted,
-        rows: rows_of(root),
+        rows: rows_of(root, env),
     }
 }
 
 /// Every connection file of the project at `root`. A file that cannot be read is listed
 /// with its problem; it never hides the others.
-pub fn rows_of(root: &Path) -> Vec<Row> {
-    let mut out = db_rows(root);
+pub fn rows_of(root: &Path, env: Option<&str>) -> Vec<Row> {
+    let mut out = db_rows(root, env);
     for family in Family::ALL {
         out.extend(
             connection::list(&crate::project_ui::conns(root), family)
@@ -71,9 +74,11 @@ pub fn rows_of(root: &Path) -> Vec<Row> {
                     } else {
                         String::new()
                     };
+                    let offered = c.availability(env) == connection::Availability::Ready;
                     Row {
                         name: c.name,
                         folder: Folder::Service(family),
+                        offered,
                         kind: c.kind,
                         endpoint,
                         problem: c.error,
@@ -84,7 +89,7 @@ pub fn rows_of(root: &Path) -> Vec<Row> {
     out
 }
 
-fn db_rows(root: &Path) -> Vec<Row> {
+fn db_rows(root: &Path, env: Option<&str>) -> Vec<Row> {
     let dir = crate::project_ui::conns(root).join(rigel_db::config::DATABASES_DIR);
     let mut names: Vec<String> = std::fs::read_dir(&dir)
         .into_iter()
@@ -101,6 +106,7 @@ fn db_rows(root: &Path) -> Vec<Row> {
             |name| match rigel_db::load_connection(&crate::project_ui::conns(root), &name) {
                 Ok(c) => Row {
                     endpoint: db_endpoint(&c),
+                    offered: c.availability(env) == connection::Availability::Ready,
                     kind: c.kind,
                     name,
                     folder: Folder::Databases,
@@ -112,6 +118,7 @@ fn db_rows(root: &Path) -> Vec<Row> {
                     kind: String::new(),
                     endpoint: String::new(),
                     problem: Some(e.to_string()),
+                    offered: true,
                 },
             },
         )

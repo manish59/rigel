@@ -64,7 +64,7 @@ fn list_has_every_family_one_row_each() {
             ),
         ],
     );
-    let g = list::load(&a, true);
+    let g = list::load(&a, true, None);
     let rows: Vec<(&str, &str, &str)> = g
         .rows
         .iter()
@@ -102,7 +102,7 @@ fn list_has_every_family_one_row_each() {
             "kind = \"minio\"\nendpoint = \"http://localhost:9000\"\n",
         )],
     );
-    let g = list::load(&b, false);
+    let g = list::load(&b, false, None);
     assert!(!g.trusted);
     assert_eq!(g.rows[0].endpoint, "localhost:9000");
 }
@@ -216,4 +216,27 @@ fn tests_connect_fail_ask_to_sign_in_or_refuse() {
         )),
         Outcome::NotAvailable
     );
+}
+
+#[test]
+fn secret_variables_a_connection_uses_are_found() {
+    let t: toml::Table = "kind = \"redis\"\nurl = \"redis://:{{cache_pw}}@{{cache_host}}:6379\"\n"
+        .parse()
+        .unwrap();
+    assert_eq!(probe::table_refs(&t), ["cache_pw", "cache_host"]);
+}
+
+#[test]
+fn a_connection_not_offered_in_the_environment_is_not_tested() {
+    let a = collection(
+        "T",
+        &[(
+            "connections/databases/only-prod.toml",
+            "kind = \"sqlite\"\ndatabase = \":memory:\"\nenvironments = [\"prod\"]\n",
+        )],
+    );
+    let dev = list::load(&a, true, Some("dev"));
+    assert!(!dev.rows[0].offered);
+    let prod = list::load(&a, true, Some("prod"));
+    assert!(prod.rows[0].offered);
 }

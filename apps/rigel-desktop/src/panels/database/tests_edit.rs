@@ -594,3 +594,28 @@ async fn copy_from_another_collection_fills_the_form(cx: &mut TestAppContext) {
         "sqlite"
     );
 }
+
+/// A `{{variable}}` with no value says which variable, in which environment.
+#[test]
+fn missing_value_says_which_variable_in_which_environment() {
+    let dir = crate::test_project::bare();
+    let mut ctx = context(dir.path());
+    ctx.env_name = Some("staging".into());
+    let cfg =
+        rigel_db::ConnectionConfig::from_toml("kind = \"postgres\"\nhost = \"{{pg_db_host}}\"\n")
+            .unwrap();
+    let e = super::conn::resolve(&ctx, &cfg, false)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("{{pg_db_host}}") && e.contains("staging"), "{e}");
+    ctx.scopes
+        .environment
+        .insert("pg_db_host".into(), "db".into());
+    assert_eq!(
+        super::conn::resolve(&ctx, &cfg, false)
+            .unwrap()
+            .host
+            .as_deref(),
+        Some("db")
+    );
+}

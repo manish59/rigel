@@ -77,6 +77,7 @@ impl AppView {
         // Close idle pooled database connections of the project being closed.
         crate::exec::evict_hubs();
         self.ws = None;
+        self.tools.conns.update(cx, |c, cx| c.close(cx));
         self.welcome.scratch_saved = None;
         self.tabs.clear();
         self.autosave_forget_all();

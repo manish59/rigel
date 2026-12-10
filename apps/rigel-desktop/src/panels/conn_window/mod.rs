@@ -23,6 +23,9 @@ mod sidebar;
 mod tests;
 
 use std::collections::{HashMap, HashSet, VecDeque};
+
+/// A connection: its folder and name (unique in the project).
+type Key = (list::Folder, String);
 use std::path::PathBuf;
 
 use gpui::prelude::*;
@@ -73,10 +76,14 @@ pub struct ConnWindow {
     run_values: VarMap,
     loading: bool,
     grid: Grid,
-    /// Results by row.
-    results: HashMap<usize, Outcome>,
-    queue: VecDeque<usize>,
+    /// Results by connection (not by row: the list may be read again while a test runs).
+    results: HashMap<Key, Outcome>,
+    queue: VecDeque<Key>,
     running: usize,
+    /// Running tests, so a reload can cancel them.
+    tasks: HashMap<Key, tokio::task::AbortHandle>,
+    /// The tests of the last automatic run are still going (environment switch).
+    auto: bool,
     /// Bumped by every reload: results of an older list are dropped.
     generation: u64,
     /// Test every connection as soon as the list is read.
@@ -143,6 +150,8 @@ impl ConnWindow {
             results: HashMap::new(),
             queue: VecDeque::new(),
             running: 0,
+            tasks: HashMap::new(),
+            auto: false,
             generation: 0,
             test_after_load: false,
             collapsed: HashSet::new(),
@@ -168,6 +177,8 @@ impl ConnWindow {
             self.reset_editing(cx);
             self.collapsed.clear();
         }
+        // A refresh that is not itself a switch (trust) keeps a switch's tests pending.
+        let test = test || (same_project && (self.test_after_load || (self.auto && self.busy())));
         self.forms.set_scope(here.as_ref(), cx);
         self.here = here;
         self.run_values = run_values;
@@ -183,6 +194,10 @@ impl ConnWindow {
         self.results.clear();
         self.queue.clear();
         self.running = 0;
+        self.auto = false;
+        for (_, t) in self.tasks.drain() {
+            t.abort();
+        }
         let Some(h) = self.here.clone() else {
             self.loading = false;
             self.grid = Grid::default();
@@ -194,7 +209,7 @@ impl ConnWindow {
             let browser = crate::panels::coll_settings::integrations::list(&h.root)
                 .iter()
                 .any(|i| i.kind == rigel_integrations::config::FileKind::Browser);
-            (list::load(&h.root, h.trusted), browser)
+            (list::load(&h.root, h.trusted, h.env.as_deref()), browser)
         });
         cx.spawn(async move |this, cx| {
             let (grid, browser) = job.await.unwrap_or_default();
@@ -204,6 +219,7 @@ impl ConnWindow {
                     this.grid = grid;
                     this.browser = browser;
                     if std::mem::take(&mut this.test_after_load) {
+                        this.auto = true;
                         this.test_all(cx);
                     }
                     cx.notify();
@@ -215,21 +231,28 @@ impl ConnWindow {
         cx.notify();
     }
 
-    /// Whether row `ri` can be tested: readable file and a kind with a test.
+    /// The key of row `ri`.
+    fn key(&self, ri: usize) -> Option<Key> {
+        self.grid.rows.get(ri).map(|r| (r.folder, r.name.clone()))
+    }
+
+    /// Whether row `ri` can be tested: readable file, offered in the active environment and
+    /// a kind with a test. Never while the list is being read (the rows are the old ones).
     fn can_test(&self, ri: usize) -> bool {
-        self.grid
-            .rows
-            .get(ri)
-            .is_some_and(|r| r.problem.is_none() && list::testable(r.folder, &r.kind))
+        !self.loading
+            && self.grid.rows.get(ri).is_some_and(|r| {
+                r.problem.is_none() && r.offered && list::testable(r.folder, &r.kind)
+            })
     }
 
     /// Test one connection (queued behind running tests when [`MAX_PARALLEL`] are busy).
     pub fn test(&mut self, ri: usize, cx: &mut Context<Self>) {
-        if !self.can_test(ri) || matches!(self.results.get(&ri), Some(Outcome::Running)) {
+        let Some(key) = self.key(ri) else { return };
+        if !self.can_test(ri) || matches!(self.results.get(&key), Some(Outcome::Running)) {
             return;
         }
-        self.results.insert(ri, Outcome::Running);
-        self.queue.push_back(ri);
+        self.results.insert(key.clone(), Outcome::Running);
+        self.queue.push_back(key);
         self.pump(cx);
         cx.notify();
     }
@@ -257,13 +280,21 @@ impl ConnWindow {
 
     /// Any test of `group` is running or queued.
     pub fn group_busy(&self, group: Group) -> bool {
-        self.grid.rows.iter().enumerate().any(|(ri, r)| {
-            Group::of(r.folder) == group && matches!(self.results.get(&ri), Some(Outcome::Running))
+        self.grid.rows.iter().any(|r| {
+            Group::of(r.folder) == group
+                && matches!(
+                    self.results.get(&(r.folder, r.name.clone())),
+                    Some(Outcome::Running)
+                )
         })
     }
 
-    fn target(&self, ri: usize) -> Option<Target> {
-        let row = self.grid.rows.get(ri)?;
+    fn target(&self, key: &Key) -> Option<Target> {
+        let row = self
+            .grid
+            .rows
+            .iter()
+            .find(|r| r.folder == key.0 && r.name == key.1)?;
         let here = self.here.as_ref()?;
         Some(Target {
             root: self.grid.root.clone(),
@@ -272,8 +303,9 @@ impl ConnWindow {
             kind: row.kind.clone(),
             env: here.env.clone(),
             trusted: self.grid.trusted,
-            // The app's own variables: the active environment's.
-            scopes: Some(here.scopes.clone()),
+            // Read fresh on the blocking pool: the environment may have been edited since the
+            // list was read.
+            scopes: None,
             run_values: self.run_values.clone(),
         })
     }
@@ -281,16 +313,17 @@ impl ConnWindow {
     /// Start queued tests while fewer than [`MAX_PARALLEL`] run.
     fn pump(&mut self, cx: &mut Context<Self>) {
         while self.running < MAX_PARALLEL {
-            let Some(ri) = self.queue.pop_front() else {
+            let Some(key) = self.queue.pop_front() else {
                 return;
             };
-            let Some(t) = self.target(ri) else {
-                self.results.remove(&ri);
+            let Some(t) = self.target(&key) else {
+                self.results.remove(&key);
                 continue;
             };
             self.running += 1;
             let generation = self.generation;
             let job = runtime().spawn(probe::run(t));
+            self.tasks.insert(key.clone(), job.abort_handle());
             cx.spawn(async move |this, cx| {
                 let out = job.await.unwrap_or_else(|e| Outcome::Failed(e.to_string()));
                 this.update(cx, |this, cx| {
@@ -298,7 +331,11 @@ impl ConnWindow {
                         return;
                     }
                     this.running = this.running.saturating_sub(1);
-                    this.results.insert(ri, out);
+                    this.tasks.remove(&key);
+                    this.results.insert(key, out);
+                    if !this.busy() {
+                        this.auto = false;
+                    }
                     this.pump(cx);
                     cx.notify();
                 })
@@ -324,7 +361,16 @@ impl ConnWindow {
 
     /// The result of row `ri`, if tested.
     pub fn outcome(&self, ri: usize) -> Option<&Outcome> {
-        self.results.get(&ri)
+        self.results.get(&self.key(ri)?)
+    }
+
+    /// Forget the project (it was closed): nothing is listed and every test stops.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.test_after_load = false;
+        self.reset_editing(cx);
+        self.forms.set_scope(None, cx);
+        self.here = None;
+        self.reload(cx);
     }
 
     /// Row index of connection `name`.

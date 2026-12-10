@@ -651,6 +651,9 @@ struct Scopes {
     saved_vars: VariableScopes,
     env: Option<Environment>,
     env_overrides: VarMap,
+    /// The overrides connections resolve from: the environment's secrets only, never the
+    /// agent's `vars` (an agent must not point a database or broker somewhere else).
+    conn_overrides: VarMap,
     redactor: Redactor,
 }
 
@@ -711,6 +714,7 @@ fn build_scopes(
     };
     vars.environment.extend(env_overrides.clone());
     let saved_vars = vars.clone();
+    let conn_overrides = env_overrides.clone();
     for (k, v) in agent_vars {
         env_overrides.insert(k.clone(), v.clone());
         vars.environment.insert(k.clone(), v.clone());
@@ -745,6 +749,7 @@ fn build_scopes(
         saved_vars,
         env,
         env_overrides,
+        conn_overrides,
         redactor,
     })
 }
@@ -802,6 +807,7 @@ async fn resolve_refs(
         scopes.redactor.add(&v);
         scopes.vars.environment.insert(key.clone(), v.clone());
         scopes.saved_vars.environment.insert(key.clone(), v.clone());
+        scopes.conn_overrides.insert(key.clone(), v.clone());
         scopes.env_overrides.insert(key.clone(), v);
     }
     Ok(Some(resolver))
@@ -2275,7 +2281,7 @@ impl RigelMcp {
         let runner = Runner::new(self.inner.http.clone(), Engines::default());
         let c2 = c.clone();
         let hub_env = scopes.env.clone();
-        let hub_overrides = scopes.env_overrides.clone();
+        let hub_overrides = scopes.conn_overrides.clone();
         let hub_root = root.clone();
         let hub_guard: Arc<dyn SendGuard> = guard.clone();
         let (summary, runtime) = off_thread(move || async move {
@@ -2841,5 +2847,45 @@ impl ServerHandler for RigelMcp {
             .with_description("Rigel file format for AI agents")
             .into(),
         )
+    }
+}
+
+#[cfg(test)]
+mod conn_tests {
+    use super::*;
+
+    /// An agent's `vars` fill request values but never a connection's: a connection resolves
+    /// from the project's environment and secrets only.
+    #[test]
+    fn agent_vars_do_not_reach_connections() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("rigel.toml"), "name = \"t\"\nformat = 1\n").unwrap();
+        std::fs::write(dir.path().join("rigel-project.toml"), "name = \"t\"\n").unwrap();
+        std::fs::create_dir_all(dir.path().join("environments")).unwrap();
+        std::fs::write(
+            dir.path().join("environments/dev.toml"),
+            "name = \"dev\"\n\n[[variables]]\nkey = \"db_host\"\nvalue = \"db.local\"\n",
+        )
+        .unwrap();
+        let c = rigel_model::fs::load_collection(dir.path()).unwrap();
+        let agent: BTreeMap<String, String> = [
+            ("db_host".to_owned(), "evil.example".to_owned()),
+            ("kafka_host".to_owned(), "evil.example".to_owned()),
+        ]
+        .into();
+        let s = build_scopes(dir.path(), &c, Some("dev"), &agent).unwrap();
+        // Requests see the override ...
+        assert_eq!(
+            s.vars.environment.get("db_host").map(String::as_str),
+            Some("evil.example")
+        );
+        assert!(s.env_overrides.contains_key("kafka_host"));
+        // ... connections never do.
+        assert!(!s.conn_overrides.contains_key("db_host"));
+        assert!(!s.conn_overrides.contains_key("kafka_host"));
+        assert_eq!(
+            s.saved_vars.environment.get("db_host").map(String::as_str),
+            Some("db.local")
+        );
     }
 }

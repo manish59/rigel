@@ -51,6 +51,9 @@ pub fn dot_tip(outcome: Option<&Outcome>) -> String {
     }
 }
 
+/// Tooltip of a connection that the active environment does not offer.
+pub const NOT_USED: &str = "Not used in this environment";
+
 /// The sidebar heading of a group: `Databases (2)`.
 pub fn group_title(group: Group, n: usize) -> String {
     format!("{} ({n})", group.title())
@@ -127,6 +130,7 @@ impl ConnWindow {
             .here
             .as_ref()
             .and_then(|h| h.env.clone())
+            .filter(|_| !self.results.is_empty())
             .map(|e| format!("Tested in {e}. Switching the environment tests again."));
         let mut tree = div().flex().flex_col().gap(s(2.));
         if self.here.is_none() {
@@ -283,10 +287,11 @@ impl ConnWindow {
 
     /// One connection: status dot, name, kind, test and edit.
     fn row_el(&self, ri: usize, row: &Row, p: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let outcome = self.results.get(&ri);
+        let outcome = self.outcome(ri);
         let dot = dot_of(outcome);
         let tip = match &row.problem {
             Some(e) => format!("Cannot read the file: {e}"),
+            None if !row.offered => NOT_USED.to_owned(),
             None => dot_tip(outcome),
         };
         let dot_el: AnyElement = match (&row.problem, dot) {
@@ -306,7 +311,8 @@ impl ConnWindow {
                 })
                 .into_any_element(),
         };
-        let testable = row.problem.is_none() && list::testable(row.folder, &row.kind);
+        let testable =
+            row.problem.is_none() && row.offered && list::testable(row.folder, &row.kind);
         let running = matches!(outcome, Some(Outcome::Running));
         let endpoint = if row.endpoint.is_empty() {
             row.name.clone()
