@@ -84,6 +84,21 @@ pub struct Settings {
     pub projects: Vec<WorkspacePref>,
     /// Language of new scripts (Settings > Scripting); existing scripts keep theirs.
     pub default_script_lang: rigel_model::ScriptLang,
+    /// When edited requests are written to their files (Settings > Requests).
+    pub autosave: AutosaveMode,
+}
+
+/// When an edited request is written to its file without pressing Save.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AutosaveMode {
+    /// A couple of seconds after the last edit.
+    #[default]
+    Pause,
+    /// When the tab loses focus, the window deactivates or the app quits.
+    Switch,
+    /// Only on Save / Save all (edits stay as drafts meanwhile).
+    Off,
 }
 
 /// What picking a file outside the collection does (Rigel settings, BUG-011).
@@ -127,6 +142,7 @@ impl Default for Settings {
             open_project: None,
             projects: Vec::new(),
             default_script_lang: rigel_model::ScriptLang::Python,
+            autosave: AutosaveMode::Pause,
         }
     }
 }

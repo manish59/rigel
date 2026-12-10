@@ -14,6 +14,7 @@ mod actions;
 mod app;
 mod assets;
 mod assure_ui;
+mod autosave;
 mod bench;
 mod bench_scale;
 mod bulk_import;

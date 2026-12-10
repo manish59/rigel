@@ -388,6 +388,12 @@ pub struct AppView {
     /// Background session writer (debounced, off the UI thread).
     pub(crate) writer: SessionWriter,
     session_timer: bool,
+    /// Autosave: per tab, a counter bumped by each edit (a timer saves only if still current).
+    pub(crate) autosave_gen: HashMap<u64, u64>,
+    /// Tabs whose last autosave failed (the error was shown once).
+    pub(crate) autosave_failed: HashSet<u64>,
+    /// How long a tab stays unchanged before "After a pause" saves it.
+    pub(crate) autosave_delay: std::time::Duration,
     open_gen: u64,
     reval_gen: u64,
     /// The open flow: loading card, collection chooser, errors (`open_ui.rs`).
@@ -606,6 +612,9 @@ impl AppView {
             history: crate::panels::host::new_history(),
             writer: SessionWriter::new(std::time::Duration::from_millis(250)),
             session_timer: false,
+            autosave_gen: HashMap::new(),
+            autosave_failed: HashSet::new(),
+            autosave_delay: crate::autosave::PAUSE,
             open_gen: 0,
             reval_gen: 0,
             opening: None,
@@ -620,6 +629,7 @@ impl AppView {
         };
         // Last chance: write the session synchronously when the app quits.
         let quit_sub = cx.on_app_quit(|this: &mut Self, cx| {
+            this.autosave_on_deactivate(cx);
             this.flush_session(cx);
             async {}
         });
@@ -1330,9 +1340,12 @@ impl AppView {
             {
                 window.focus(&h);
             }
-        } else if let Some(h) = window.focused(cx) {
-            self.parked_focus = Some(h);
-            window.blur();
+        } else {
+            self.autosave_on_deactivate(cx);
+            if let Some(h) = window.focused(cx) {
+                self.parked_focus = Some(h);
+                window.blur();
+            }
         }
     }
 
@@ -1427,6 +1440,12 @@ impl AppView {
         if ix >= self.tabs.len() {
             return;
         }
+        if ix != self.active {
+            let left = self.tabs.get(self.active).map(|t| t.id);
+            if let Some(id) = left {
+                self.autosave_on_leave(id, cx);
+            }
+        }
         self.active = ix;
         self.method_open = false;
         self.menu = None;
@@ -1509,7 +1528,9 @@ impl AppView {
                         let t = &mut this.tabs[pos];
                         t.dirty = d.dirty;
                         t.method = d.request.method.to_uppercase();
+                        let id = t.id;
                         this.schedule_session_save(cx);
+                        this.autosave_after_edit(id, cx);
                         cx.notify();
                     }
                     DraftEvent::UrlChanged => {
@@ -2008,7 +2029,7 @@ impl AppView {
     }
 
     /// Write tab `ix` to its file (a scratch tab gets a new file at the root).
-    fn save_tab(&mut self, ix: usize, cx: &mut Context<Self>) -> Result<(), String> {
+    pub(crate) fn save_tab(&mut self, ix: usize, cx: &mut Context<Self>) -> Result<(), String> {
         if self.ws.is_none() {
             return Err("Open a project first".into());
         }

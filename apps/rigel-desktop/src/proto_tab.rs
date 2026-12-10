@@ -278,6 +278,9 @@ impl AppView {
         if changed {
             self.schedule_session_save(cx);
         }
+        if dirty {
+            self.autosave_after_edit(id, cx);
+        }
         self.proto_poll_scripts(id, cx);
         cx.notify();
     }

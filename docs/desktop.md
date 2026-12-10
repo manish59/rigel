@@ -132,6 +132,24 @@ files inside the collection are stored relative; outside files offer
 copy-into-collection (recommended) or absolute reference (needs
 `Settings::allow_outside_files`, passed to the engine as `allow_outside_files`).
 
+## Autosave
+
+Rigel settings > Requests > **Save edits to files automatically** (`autosave.rs`,
+`Settings::autosave`, default **After a pause**):
+
+- **After a pause**: a saved request is written to its file when it has been unchanged for
+  2 seconds after an edit (rapid typing gives one write).
+- **When you switch tabs or leave the app**: written when its tab stops being active, the
+  window deactivates or the app quits.
+- **Off**: files are written only by Save (Cmd-S) and Save all; edits stay as session drafts.
+
+Autosave runs the same path as Cmd-S (`save_tab`), so validation and the disk-conflict check
+are shared: a file changed on disk by someone else is never overwritten (the tab stays
+unsaved and the Reload / Keep mine banner decides). Tabs without a file (scratch) are never
+written; Save As still asks for a place. A failed autosave shows "Save failed: ..." once per
+tab and leaves the tab unsaved. Successful autosaves are silent (the tab's unsaved dot clears;
+the title bar's Save all count shows only while something is unsaved).
+
 ## Real vs placeholder
 
 Real: window and title bar, resizable sidebar with tree, filter, context menu, inline
