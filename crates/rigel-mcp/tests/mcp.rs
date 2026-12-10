@@ -21,6 +21,7 @@ async fn lists_every_tool() {
     assert_eq!(
         names,
         [
+            "coverage",
             "create_cross_test",
             "create_item",
             "describe_request",
@@ -30,9 +31,11 @@ async fn lists_every_tool() {
             "list_environments",
             "list_requests",
             "project_overview",
+            "prove",
             "run",
             "run_collection",
             "run_request",
+            "summarize",
             "update_item",
             "validate"
         ]
