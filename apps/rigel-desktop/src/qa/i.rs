@@ -862,6 +862,15 @@ async fn build_connection(q: &mut Qa, cx: &mut AsyncWindowContext, env: &Env, s:
         here.is_some_and(|r| r.1 == s.group && r.2 == s.kind),
     );
     q.shot(cx, &format!("{tag}-saved")).await;
+    if s.group == Group::Databases {
+        // Save opens the new connection in the Database window: close it, like a user would,
+        // to get back to the sidebar.
+        q.key(cx, "escape");
+        q.wait(cx, "the Database window to close", 5, |v, _| {
+            v.tools.open != Some(Tool::Database)
+        })
+        .await;
+    }
     true
 }
 

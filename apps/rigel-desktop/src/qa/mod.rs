@@ -435,6 +435,13 @@ impl Qa {
             return None;
         }
         let pos = vis.center();
+        // Another app came to the front (a notification, the user): an inactive window gets
+        // no hover, so bring this one back before checking what the mouse reaches.
+        let inactive = cx.update(|w, _| !w.is_window_active()).unwrap_or(false);
+        if inactive {
+            let _ = cx.update(|w, _| w.activate_window());
+            sleep(cx, 300).await;
+        }
         self.mouse(mouse::Kind::Move, pos, 0);
         // Is it the element the mouse reaches (not under an overlay)?
         probe::clear();
