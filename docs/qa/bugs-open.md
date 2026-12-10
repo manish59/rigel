@@ -326,3 +326,12 @@ for `localhost`) and say which address failed instead of a bare transport failur
   project's right-click menu "Show hidden folders…", View menu and the command palette); the
   footer link reads as a control, not as faint text. Test: hide, undo from the toast; hide two,
   show one from the list.
+
+## BUG-024: saving a request rewrites `code = '''…'''` literal strings as `"""…"""`
+
+Reported 2026-12-10 by the cross-service e2e session. Saving a request in the desktop turns
+TOML literal strings (`'''…'''`) in script `code` into basic strings (`"""…"""`). The value
+stays the same only if backslashes are escaped (a Python regex like `\d` must round-trip), and
+every save churns the diff of hand-written files. Expected: scripts keep their literal-string
+form, or at least round-trip byte for byte when unchanged (same "keep formatting" goal as
+BUG-021). Check first: a script containing `\d` and `\n` survives save → reload → run unchanged.
