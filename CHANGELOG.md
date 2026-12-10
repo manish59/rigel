@@ -6,7 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0-beta.2] - 2026-12-10
+
 ### Changed (breaking)
+- Projects: variables live only in environments, one project is one app and one git repo with
+  `collections/`, `environments/` and `connections/` (ADR 0030). The beta.1 layout is not read;
+  re-import. `--global-var` is removed: use `--env-var`.
+- Connections belong to the project and have one set of values; the `[env.<name>]` sections and
+  the Default/environment tabs are gone, and a file that still has one is refused. Environment
+  variables are plain `key = value` (choices and Multi removed). Connections live in the left
+  sidebar, grouped by kind, with test buttons, and are tested again when the environment
+  changes (ADR 0038).
+- The desktop app has no git screens (no commit, compare revisions or pull requests); use your
+  own git tools (ADR 0030). The `rigel git` CLI commands remain.
 - Secrets are stored in one encrypted vault file per project under one master key (one keychain
   item; DPAPI on Windows), so macOS asks for the keychain password at most once per session
   instead of once per secret (ADR 0037). Secrets saved by earlier builds are not migrated: enter
@@ -30,6 +42,13 @@ All notable changes to this project are documented here. The format follows
 - MongoDB `update` and `delete` with an empty (or missing) `filter` are refused unless the
   arguments include `"all": true`.
 
+### Fixed
+- Run on database items, the connection a database query uses, saving connections and literal
+  script blocks keeping their text, `runOnly` mail filters under `--capture`, `allow_hosts` in
+  load profiles, one run id per `rigel run`, load profile errors shown, renaming a request
+  renames its file, files outside the collection can be sent, and the other fixes listed in
+  `docs/release/0.9.0-beta.2.md`.
+
 ### Security
 - Mock server reads example `body_file`s only from inside the collection.
 - Code-first test files are refused in restricted (untrusted) workspaces, in the desktop too.
@@ -44,6 +63,17 @@ All notable changes to this project are documented here. The format follows
   and gRPC items from an untrusted workspace no longer connect with certificate checks off.
 
 ### Added
+- HTTP/3 over QUIC (quinn and h3): force it per request, or let Auto upgrade through `Alt-Svc`
+  when no proxy is used; `rigel run --http3` (ADR 0039).
+- Email request kind, `smtp` connection and `pm.mail.send`, with a hand-written SMTP client;
+  testing an SMTP connection sends no mail (ADR 0040).
+- Kafka and Redis testing: header and regex message matching, expect-none, Redis consumer
+  groups, `pm.redis`, per-environment `[hosts]` aliases, a what-happened timeline, Watch from
+  now and a Redis key list with changes.
+- Autosave of edited requests after a 2 second pause (never over a change made outside Rigel),
+  remembered window size and position, resizable sheets, hidden folders shown with an eye button,
+  pooled database connections, Run on database items, Kafka publish on Kafka connections,
+  Python syntax highlighting, `rigel validate`, test summaries, `prove` and service coverage.
 - End-to-end integrations (JavaScript and Python): `pm.storage` (S3, MinIO, R2, GCS), `pm.logs` (Loki,
   Elasticsearch, OpenSearch), `pm.traces` (Jaeger, Tempo) with `--correlate` (`traceparent`, `x-rigel-run-id`),
   and `pm.browser` (Chrome, Chromium or Edge over CDP, opt-in per collection). New `rigel-integrations` crate,
@@ -59,7 +89,7 @@ All notable changes to this project are documented here. The format follows
 - Import from Postman, OpenAPI/Swagger, HAR, Insomnia, Bruno and cURL; export to Postman and HAR.
 - Code generation for 22 languages and clients.
 - gRPC, WebSocket, SSE, Socket.IO, GraphQL subscription and Kafka clients.
-- Git and GitHub integration: clone, pull with request-level changes, push.
+- Request-level git commands in the CLI (`rigel git`: status, diff, pull, merge, pull requests).
 - MCP server for AI agents with policies, secret masking and an audit trail.
 - Self-hosted team server: orgs, RBAC, API tokens, OIDC SSO and a hash-chained audit log.
 - Desktop app (gpui) with light and dark themes, command palette and session restore.
