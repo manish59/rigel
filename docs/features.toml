@@ -218,8 +218,6 @@ features = [
   { id = "api.docs", area = "API lifecycle", name = "Documentation generation + publishing", status = "partial", verify = ["unit"], task = "wave8-spec" },
   { id = "api.flows", area = "API lifecycle", name = "Visual flows", status = "todo" },
   { id = "api.examples", area = "API lifecycle", name = "Saved response examples", status = "partial", verify = ["unit"], task = "wave7-model-mock" },
-  { id = "api.mock-openapi", area = "API lifecycle", name = "Mock server from an OpenAPI spec: responses from spec examples or generated from schemas, optional request validation against the spec", status = "todo" },
-  { id = "api.mock-record", area = "API lifecycle", name = "Record mode: send a collection once against the real API, save responses as examples, then serve them offline as a mock", status = "todo" },
 
   # ---- Desktop GUI
   { id = "perf.parallel-load", area = "Desktop GUI", name = "Parallel collection loading", status = "done", verify = ["unit", "review"], task = "workspace-fast-open" },
