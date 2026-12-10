@@ -2441,7 +2441,7 @@ impl AppView {
             })
             .collect();
         let state = SessionState {
-            version: 1,
+            version: rigel_workspace::SESSION_VERSION,
             collections,
             tabs,
             active: (!self.tabs.is_empty()).then_some(self.active),

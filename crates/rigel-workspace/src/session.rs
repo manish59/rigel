@@ -18,7 +18,8 @@ use crate::error::WorkspaceError;
 use crate::response_cache::ResponseRef;
 use crate::util::write_atomic;
 
-const SESSION_VERSION: u32 = 2;
+/// Version of the session file layout; files of any other version are dropped.
+pub const SESSION_VERSION: u32 = 2;
 
 /// One open tab.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

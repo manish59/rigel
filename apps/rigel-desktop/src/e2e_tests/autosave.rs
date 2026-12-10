@@ -689,7 +689,7 @@ fn a_draft_restored_after_the_file_changed_while_closed_conflicts(cx: &mut TestA
         "name = \"a\"\nmethod = \"GET\"\nurl = \"http://theirs/pulled\"\n",
     );
     let state = SessionState {
-        version: 1,
+        version: rigel_workspace::SESSION_VERSION,
         collections: vec![root.clone()],
         tabs: vec![TabState {
             request_path: Some(a.clone()),
