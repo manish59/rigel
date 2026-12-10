@@ -20,22 +20,18 @@ pub fn cases() -> Vec<Case> {
     crate::qa_cases![
         (
             "M1.1",
-            "Paste cURL with a collection open: added as requests",
+            "Paste cURL with a folder open: added as requests",
             m1_1
         ),
-        (
-            "M1.2",
-            "Paste cURL with no collection: a new collection",
-            m1_2
-        ),
-        ("M1.3", "Import a Postman v2.1 collection file", m1_3),
-        ("M1.4", "Import a Postman v2.0 collection file", m1_4),
+        ("M1.2", "Paste cURL with no folder: a new folder", m1_2),
+        ("M1.3", "Import a Postman v2.1 request file", m1_3),
+        ("M1.4", "Import a Postman v2.0 request file", m1_4),
         ("M1.5", "Import an OpenAPI 3 YAML file", m1_5),
         ("M1.6", "Import an OpenAPI file with a relative $ref", m1_6),
         ("M1.7", "Import a Swagger 2 JSON file", m1_7),
         ("M1.8", "Import a HAR file", m1_8),
         ("M1.9", "Import an Insomnia v4 export", m1_9),
-        ("M1.10", "Import a Bruno collection folder", m1_10),
+        ("M1.10", "Import a Bruno folder", m1_10),
         ("M1.11", "Import a Postman environment file", m1_11),
         ("M1.12", "Import a WSDL file (SOAP)", m1_12),
         ("M1.13", "Import a GraphQL schema (SDL)", m1_13),
@@ -46,7 +42,7 @@ pub fn cases() -> Vec<Case> {
         ),
         (
             "M1.15",
-            "A folder that is already a Rigel collection opens",
+            "A folder that is already a Rigel project opens",
             m1_15
         ),
         (
@@ -67,12 +63,12 @@ pub fn cases() -> Vec<Case> {
         ("M1.19", "Import from the sidebar context menu", m1_19),
         (
             "M1.20",
-            "Postman environment with a collection open: added to it, never overwritten",
+            "Postman environment with a folder open: added to it, never overwritten",
             m1_20
         ),
         (
             "M1.21",
-            "No collection open: every import goes to the collections folder",
+            "No folder open: every import goes to the folders folder",
             m1_21
         ),
         (
@@ -225,7 +221,7 @@ async fn commit_import(q: &mut Qa, cx: &mut AsyncWindowContext) -> Option<PathBu
     q.click(cx, "imp-go").await;
     let dir = import_dir(q);
     let ok = q
-        .wait(cx, "the imported collection to open", 30, move |v, _| {
+        .wait(cx, "the imported folder to open", 30, move |v, _| {
             v.tools.qa_import().is_none()
                 && v.opening.is_none()
                 && v.ws.as_ref().is_some_and(|w| {
@@ -257,7 +253,7 @@ fn on_disk(root: &Path) -> Option<rigel_model::Collection> {
 /// Check the opened collection holds `requests` requests and `envs` environments, named.
 fn expect_disk(q: &mut Qa, root: &Path, requests: usize, envs: usize, names: &[&str]) {
     let Some(c) = on_disk(root) else {
-        q.fail(format!("{} is not a readable collection", root.display()));
+        q.fail(format!("{} is not a readable folder", root.display()));
         return;
     };
     let flat = c.flatten();
@@ -275,7 +271,7 @@ fn expect_untrusted(q: &mut Qa, cx: &mut AsyncWindowContext) {
         .read(cx, |v, _| v.ws.as_ref().map(|w| w.trust.show_banner()))
         .flatten();
     q.check(
-        "the imported collection is not trusted (scripts do not run until Trust)",
+        "the imported folder is not trusted (scripts do not run until Trust)",
         banner == Some(true),
     );
 }
@@ -330,7 +326,7 @@ async fn m1_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
         };
         q.eq("format", plan.format.as_str(), "curl");
         let adds = read_imp(q, cx, |i| i.qa_adds_to_open()).unwrap_or(false);
-        q.check("the button says Add request (to the open collection)", adds);
+        q.check("the button says Add request (to the open project)", adds);
         q.shot(cx, &format!("paste-{}", n + 1)).await;
         q.click(cx, "imp-go").await;
         let m = method.to_owned();
@@ -345,7 +341,7 @@ async fn m1_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
             v.ws.as_ref().map(|w| super::same(&w.root, &root))
         })
         .flatten();
-    q.check("the open collection stays open", same == Some(true));
+    q.check("the open project stays open", same == Some(true));
     let methods: Vec<String> = q
         .read(cx, |v, _| v.tabs.iter().map(|t| t.method.clone()).collect())
         .unwrap_or_default();
@@ -354,7 +350,7 @@ async fn m1_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
         methods.iter().rev().take(2).collect::<Vec<_>>() == ["POST", "GET"],
     );
     q.eq(
-        "request files added to the collection",
+        "request files added to the project",
         count_req_files(&root),
         files_before + 2,
     );
@@ -386,7 +382,7 @@ async fn m1_2(q: &mut Qa, cx: &mut AsyncWindowContext) {
     };
     expect_plan(q, &plan, "curl", 1, 0, 0);
     let adds = read_imp(q, cx, |i| i.qa_adds_to_open()).unwrap_or(true);
-    q.check("with no collection open the button is Import", !adds);
+    q.check("with no folder open the button is Import", !adds);
     q.shot(cx, "preview").await;
     let Some(root) = commit_import(q, cx).await else {
         return;
@@ -407,7 +403,7 @@ async fn m1_3(q: &mut Qa, cx: &mut AsyncWindowContext) {
     .await;
     if let Some(c) = root.as_deref().and_then(on_disk) {
         q.check(
-            "the collection variable base_url came across into the environments",
+            "the project variable base_url came across into the environments",
             root.as_deref().is_some_and(|r| {
                 rigel_model::project::context_for(r)
                     .and_then(|c| c.load_environments())
@@ -417,7 +413,7 @@ async fn m1_3(q: &mut Qa, cx: &mut AsyncWindowContext) {
             }),
         );
         q.check(
-            "the collection's bearer auth came across",
+            "the project's bearer auth came across",
             matches!(c.meta.auth, rigel_model::Auth::Bearer { .. }),
         );
         let list = c
@@ -629,13 +625,13 @@ async fn m1_15(q: &mut Qa, cx: &mut AsyncWindowContext) {
     q.contains(
         "the status says it will be opened",
         &status.map(|s| s.0).unwrap_or_default(),
-        "Already a Rigel collection",
+        "Already a Rigel project",
     );
     let existing = read_imp(q, cx, |i| i.qa_existing()).flatten();
     q.check("it points at the folder", existing.is_some());
     q.shot(cx, "existing").await;
     q.click(cx, "imp-go").await;
-    q.wait(cx, "the collection to open", 20, move |v, _| {
+    q.wait(cx, "the project to open", 20, move |v, _| {
         v.opening.is_none() && v.ws.as_ref().is_some_and(|w| super::same(&w.root, &coll))
     })
     .await;
@@ -932,7 +928,7 @@ async fn m2_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
         q.shot(cx, "reimport-preview").await;
         if let Some(root) = commit_import(q, cx).await {
             q.check(
-                "the re-imported collection opens",
+                "the re-imported folder opens",
                 root.join("rigel.toml").is_file(),
             );
         }
@@ -1316,7 +1312,7 @@ async fn m1_20(q: &mut Qa, cx: &mut AsyncWindowContext) {
         expect_plan(q, &plan, "postman-env", 0, 0, 1);
         let adds = read_imp(q, cx, |i| i.qa_adds_to_open()).unwrap_or(false);
         q.check(
-            "the button says Add environment (to the open collection)",
+            "the button says Add environment (to the open project)",
             adds,
         );
         q.shot(cx, &format!("preview-{round}")).await;
@@ -1330,10 +1326,7 @@ async fn m1_20(q: &mut Qa, cx: &mut AsyncWindowContext) {
                         .is_some_and(|ws| ws.envs.iter().any(|e| e.name == w))
             })
             .await;
-        q.check(
-            format!("{want} is an environment of the open collection"),
-            ok,
-        );
+        q.check(format!("{want} is an environment of the open project"), ok);
         let toast = q
             .read(cx, |v, _| v.toast.clone())
             .flatten()
@@ -1367,7 +1360,7 @@ async fn m1_20(q: &mut Qa, cx: &mut AsyncWindowContext) {
         .read(cx, |v, _| v.ws.as_ref().map(|w| under(&w.root, &root)))
         .flatten();
     q.check(
-        "the open collection stays open (no new collection)",
+        "the open project stays open (no new folder)",
         same == Some(true),
     );
     let local = q
@@ -1414,7 +1407,7 @@ async fn m1_21(q: &mut Qa, cx: &mut AsyncWindowContext) {
         return;
     };
     q.eq(
-        "the collections folder is the one New collection uses",
+        "the folders folder is the one New folder uses",
         crate::paths::collections_dir(),
         base.clone(),
     );
@@ -1427,11 +1420,7 @@ async fn m1_21(q: &mut Qa, cx: &mut AsyncWindowContext) {
     })
     .await;
     let target = read_imp(q, cx, |i| i.qa_target());
-    q.eq(
-        "Save to is the collections folder",
-        target,
-        Some(base.clone()),
-    );
+    q.eq("Save to is the folders folder", target, Some(base.clone()));
     let change = q.shown(cx, "imp-target").await;
     q.check("Change… is shown", change);
     q.shot(cx, "dialog").await;
@@ -1445,13 +1434,13 @@ async fn m1_21(q: &mut Qa, cx: &mut AsyncWindowContext) {
     q.click(cx, "imp-go").await;
     let b2 = base.clone();
     let ok = q
-        .wait(cx, "the imported collection to open", 30, move |v, _| {
+        .wait(cx, "the imported folder to open", 30, move |v, _| {
             v.tools.qa_import().is_none()
                 && v.opening.is_none()
                 && v.ws.as_ref().is_some_and(|w| under(&w.root, &b2))
         })
         .await;
-    q.check("the dialog's import is in the collections folder", ok);
+    q.check("the dialog's import is in the folders folder", ok);
     let first = q
         .read(cx, |v, _| v.ws.as_ref().map(|w| w.root.clone()))
         .flatten();
@@ -1468,10 +1457,7 @@ async fn m1_21(q: &mut Qa, cx: &mut AsyncWindowContext) {
             v.opening.is_none() && v.ws.as_ref().is_some_and(|w| under(&w.root, &b3))
         })
         .await;
-    q.check(
-        "the dropped file is imported into the collections folder",
-        ok,
-    );
+    q.check("the dropped file is imported into the folders folder", ok);
     let second = q
         .read(cx, |v, _| v.ws.as_ref().map(|w| w.root.clone()))
         .flatten();

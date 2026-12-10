@@ -100,7 +100,9 @@ impl RunConfig {
 /// A folder choice in the picker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderChoice {
-    /// Value for `RunOptions::only`; `None` is the whole collection.
+    /// The top-level folder (index into the runner's parts); `None`: the whole project.
+    pub part: Option<usize>,
+    /// Value for `RunOptions::only`; `None` is all of the top-level folder.
     pub path: Option<String>,
     /// Display label (the folder's name).
     pub label: String,
@@ -108,28 +110,38 @@ pub struct FolderChoice {
     pub depth: usize,
 }
 
-/// "Whole collection" first, then every folder depth-first (nested folders after their
-/// parent, one level deeper).
-pub fn folder_choices(collection: &Collection) -> Vec<FolderChoice> {
-    fn walk(f: &Folder, depth: usize, out: &mut Vec<FolderChoice>) {
+/// "Whole project" first, then each top-level folder with every folder inside it
+/// depth-first (nested folders after their parent, one level deeper).
+pub fn project_choices(parts: &[super::Part]) -> Vec<FolderChoice> {
+    fn walk(part: usize, f: &Folder, depth: usize, out: &mut Vec<FolderChoice>) {
         for sub in f.items.iter().filter_map(|i| match i {
             Item::Folder(f) => Some(f),
             Item::Request(_) => None,
         }) {
             out.push(FolderChoice {
+                part: Some(part),
                 path: Some(sub.path.clone()),
                 label: sub.name.clone(),
                 depth,
             });
-            walk(sub, depth + 1, out);
+            walk(part, sub, depth + 1, out);
         }
     }
     let mut out = vec![FolderChoice {
+        part: None,
         path: None,
-        label: "Whole collection".to_owned(),
+        label: "Whole project".to_owned(),
         depth: 0,
     }];
-    walk(&collection.root, 1, &mut out);
+    for (i, p) in parts.iter().enumerate() {
+        out.push(FolderChoice {
+            part: Some(i),
+            path: None,
+            label: p.collection.meta.name.clone(),
+            depth: 1,
+        });
+        walk(i, &p.collection.root, 2, &mut out);
+    }
     out
 }
 

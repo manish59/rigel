@@ -396,7 +396,7 @@ impl Render for AuthPanel {
             Kind::Inherit => {
                 let r = resolve(&self.chain);
                 let text = if self.chain.is_empty() {
-                    "Uses the nearest parent folder or collection auth when sending.".to_owned()
+                    "Uses the nearest parent folder's auth when sending.".to_owned()
                 } else {
                     r.summary()
                 };
@@ -828,7 +828,7 @@ impl AuthPanel {
                         .text_size(s(font::XS))
                         .text_color(p.c(p.faint))
                         .child(format!(
-                            "Stored for this collection (in memory only). Send uses it until it expires, then {}. {}.",
+                            "Stored for this project (in memory only). Send uses it until it expires, then {}. {}.",
                             if t.refresh {
                                 "refreshes it with the refresh token"
                             } else {

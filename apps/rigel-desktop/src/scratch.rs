@@ -69,7 +69,7 @@ pub fn ensure_scratch() -> Result<PathBuf, String> {
 pub fn write_requests(root: &Path, reqs: &[Request]) -> Result<Vec<String>, String> {
     if !root.join(rigel_model::fs::COLLECTION_FILE).exists() {
         return Err(format!(
-            "{} is not a Rigel collection (no rigel.toml)",
+            "{} is not a Rigel project (no rigel.toml)",
             root.display()
         ));
     }
@@ -198,7 +198,7 @@ impl AppView {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Save into this collection".into()),
+            prompt: Some("Save into this project".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else {
@@ -253,7 +253,7 @@ impl AppView {
                     for (old, new) in &carried.renamed {
                         this.toast(
                             format!(
-                                "The collection already has a different connection named {old}: \
+                                "The project already has a different connection named {old}: \
                                  saved yours as {new}"
                             ),
                             cx,
@@ -351,7 +351,7 @@ pub fn scratch_sidebar_hint(cx: &mut Context<AppView>) -> AnyElement {
                 .text_size(s(font::XS))
                 .text_color(p.c(p.faint))
                 .child(kbd(&format!("{}S", mod_key()), p))
-                .child("saves them to a collection"),
+                .child("saves them to a folder"),
         )
         .child(
             // Every kind (HTTP, GraphQL, database, Kafka, messaging, WebSocket, gRPC…), not
@@ -473,7 +473,7 @@ pub(crate) mod tests {
                 v.create_new_collection(window, cx);
             })
         });
-        crate::e2e_tests::wait_until(cx, "the new collection to open", |c| {
+        crate::e2e_tests::wait_until(cx, "the new folder to open", |c| {
             view.read_with(c, |v, _| {
                 v.ws.as_ref().is_some_and(|w| !is_scratch_root(&w.root))
                     && v.tabs.iter().any(|t| t.src.is_some())
@@ -499,7 +499,7 @@ pub(crate) mod tests {
     fn refuses_a_folder_that_is_not_a_collection() {
         let dir = tempfile::tempdir().unwrap();
         let err = write_requests(dir.path(), &[Request::new("x", "GET", "")]).unwrap_err();
-        assert!(err.contains("not a Rigel collection"), "{err}");
+        assert!(err.contains("not a Rigel project"), "{err}");
     }
 
     #[test]

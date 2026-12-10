@@ -129,7 +129,7 @@ impl AppView {
             return String::new();
         }
         let Some(ws) = &mut self.ws else {
-            return "Open a collection first".into();
+            return "Open a project first".into();
         };
         apply(sets, &mut ws.run);
         cx.notify();

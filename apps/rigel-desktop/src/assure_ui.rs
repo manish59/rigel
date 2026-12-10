@@ -308,7 +308,7 @@ impl AppView {
     fn assure_root(&mut self, cx: &mut Context<Self>) -> Option<PathBuf> {
         let r = self.ws.as_ref().map(|w| w.root.clone());
         if r.is_none() {
-            self.toast("Open a collection first", cx);
+            self.toast("Open a project first", cx);
         }
         r
     }
@@ -348,7 +348,7 @@ impl AppView {
         let Some(ws) = self.ws.as_ref() else { return };
         if ws.trust.level() != rigel_engine::Trust::Full {
             self.toast(
-                "Checking tests runs their scripts: trust this collection first",
+                "Checking tests runs their scripts: trust this project first",
                 cx,
             );
             return;
@@ -452,7 +452,7 @@ impl AppView {
         let p = pal(cx);
         let folder = |scope: &str| {
             if scope.is_empty() {
-                "the collection".to_owned()
+                "the project".to_owned()
             } else {
                 format!("`{scope}`")
             }

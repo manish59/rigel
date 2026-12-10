@@ -94,7 +94,7 @@ impl Choice {
     /// One-line description.
     pub fn blurb(self) -> &'static str {
         match self {
-            Choice::Http => "REST and web requests, saved in the collection",
+            Choice::Http => "REST and web requests, saved in the project",
             Choice::GraphQl => "Queries and mutations with variables",
             Choice::WebSocket => "Open a socket, send and watch messages",
             Choice::SocketIo => "Events, namespaces and acknowledgements",

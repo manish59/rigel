@@ -371,7 +371,7 @@ impl RealtimeView {
 
     fn save_connection(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else {
-            self.status = Some("Open a collection to save connections".into());
+            self.status = Some("Open a project to save connections".into());
             cx.notify();
             return;
         };

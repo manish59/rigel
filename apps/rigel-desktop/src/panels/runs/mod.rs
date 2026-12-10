@@ -1045,7 +1045,7 @@ impl RunsView {
             window,
             cx,
             cfg.data_file.clone().unwrap_or_default(),
-            "data/users.csv (relative to the collection)",
+            "data/users.csv (relative to the project)",
             false,
         );
         let vars = mk(

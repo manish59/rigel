@@ -56,7 +56,7 @@ pub enum ConnWindowEvent {
     /// Open this collection (the ordinary open path, which handles unsaved drafts).
     #[expect(
         dead_code,
-        reason = "the grid lists the open collection only (ADR 0027); the app still handles it"
+        reason = "the grid lists the open project only (ADR 0027); the app still handles it"
     )]
     Open(PathBuf),
 }
@@ -574,7 +574,7 @@ impl Render for ConnWindow {
                     .text_size(s(font::S))
                     .text_color(p.c(p.muted))
                     .child(if self.loading {
-                        "Reading the collection…".to_owned()
+                        "Reading the project…".to_owned()
                     } else {
                         self.summary()
                     }),
@@ -659,7 +659,7 @@ impl Render for ConnWindow {
                 .child(head)
                 .child(div().text_size(s(font::XS)).text_color(p.c(p.faint)).child(
                     "Test connects, pings and closes; nothing is read or written. \
-                         Credentials come from your keychain for this collection and each \
+                         Credentials come from your keychain for this project and each \
                          environment.",
                 ))
                 .child(table);

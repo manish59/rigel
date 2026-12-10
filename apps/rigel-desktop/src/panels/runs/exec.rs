@@ -82,7 +82,7 @@ pub fn execute(
     let collection = match rigel_model::fs::load_collection(&job.root) {
         Ok(c) => c,
         Err(e) => {
-            let _ = tx.send(Msg::Error(format!("Cannot load the collection: {e}")));
+            let _ = tx.send(Msg::Error(format!("Cannot load the project: {e}")));
             return;
         }
     };

@@ -44,7 +44,7 @@ async fn two_pasted_curls_both_stay_open_in_the_collection(cx: &mut TestAppConte
         assert_eq!(
             v.ws.as_ref().unwrap().root,
             root,
-            "the collection was replaced"
+            "the project was replaced"
         );
         let srcs: Vec<String> = v.tabs.iter().filter_map(|t| t.src.clone()).collect();
         assert_eq!(v.tabs.len(), srcs.len(), "pasted requests are saved files");

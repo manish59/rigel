@@ -409,7 +409,7 @@ impl AppView {
                                 action(
                                     "w-new",
                                     "New project…",
-                                    "One app: environments, connections, collections",
+                                    "One app: environments, connections, folders",
                                 )
                                 .on_click(cx.listener(
                                     |this, _, window, cx| this.open_new_project(window, cx),

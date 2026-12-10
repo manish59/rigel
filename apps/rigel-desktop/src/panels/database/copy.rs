@@ -14,7 +14,7 @@ use crate::exec::runtime;
 use crate::theme::{Palette, font, radius, s};
 
 /// Hint in the credential fields of a copied connection.
-pub const COPY_HINT: &str = "Enter it for this collection; it's stored in your keychain";
+pub const COPY_HINT: &str = "Enter it for this project; it's stored in your keychain";
 
 /// The user's recent collections (set by the app; read when the picker opens).
 #[derive(Default)]
@@ -325,7 +325,7 @@ impl DatabaseView {
         self.sync_form_hints(window, cx);
         self.set_status(
             format!(
-                "Copied {} from {}. Enter the credentials for this collection, then Save",
+                "Copied {} from {}. Enter the credentials for this project, then Save",
                 src.name, src.collection
             ),
             Level::Info,
@@ -354,7 +354,7 @@ impl DatabaseView {
                     .p(s(6.))
                     .text_size(s(font::S))
                     .text_color(p.c(p.muted))
-                    .child("Reading your recent collections…"),
+                    .child("Reading your recent projects…"),
             );
         } else if pk.items.is_empty() {
             list = list.child(
@@ -362,7 +362,7 @@ impl DatabaseView {
                     .p(s(6.))
                     .text_size(s(font::S))
                     .text_color(p.c(p.muted))
-                    .child("No database connections in your recent collections."),
+                    .child("No database connections in your recent projects."),
             );
         }
         for (ix, it) in pk.items.iter().enumerate() {

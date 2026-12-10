@@ -162,7 +162,7 @@ impl AppView {
     /// Open the environment editor sheet.
     pub fn open_env_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ws) = &self.ws else {
-            self.toast("Open a collection first", cx);
+            self.toast("Open a project first", cx);
             return;
         };
         if self.env_panel.editor.is_some() {

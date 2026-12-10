@@ -136,7 +136,7 @@ pub fn classify(raw: &str) -> Info {
             Category::Blocked,
             "The request was blocked",
             "A policy or the workspace's trust level stopped this request.",
-            "Trust the collection, or review the guard settings for this workspace.",
+            "Trust the project, or review the guard settings for this workspace.",
         )
     } else {
         (

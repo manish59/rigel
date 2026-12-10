@@ -17,7 +17,7 @@ pub fn cases() -> Vec<Case> {
     crate::qa_cases![
         (
             "N1.1",
-            "Spec editor: opens the collection's spec, outline, jump",
+            "Spec editor: opens the project's spec, outline, jump",
             n1_1
         ),
         ("N1.2", "Spec editor: live diagnostics, save, reopen", n1_2),
@@ -34,7 +34,7 @@ pub fn cases() -> Vec<Case> {
         ),
         (
             "N2.3",
-            "Test generation: preview, kinds, write into the collection",
+            "Test generation: preview, kinds, write into the project",
             n2_3
         ),
         ("N2.4", "Documentation site: files listed and written", n2_4),
@@ -130,7 +130,7 @@ async fn n1_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
     })
     .unwrap_or_default();
     q.check(
-        format!("the collection's spec opened ({path:?})"),
+        format!("the project's spec opened ({path:?})"),
         path.as_ref()
             .is_some_and(|p| p.ends_with("api/openapi.yaml")),
     );
@@ -405,7 +405,7 @@ async fn n2_3(q: &mut Qa, cx: &mut AsyncWindowContext) {
     })
     .flatten();
     q.check(
-        format!("a folder outside the collection is refused ({note:?})"),
+        format!("a folder outside the project is refused ({note:?})"),
         note.as_ref().is_some_and(|(_, e)| *e),
     );
     q.fill(cx, target, "tests/generated").await;

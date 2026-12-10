@@ -109,7 +109,7 @@ pub async fn a2_5(q: &mut Qa, cx: &mut AsyncWindowContext) {
         return;
     }
     let toggle = q.shown(cx, "sb-view").await;
-    q.check("the Workspace | Collection toggle is shown", toggle);
+    q.check("the Workspace | Folder toggle is shown", toggle);
     q.shot(cx, "workspace").await;
     let first = q
         .read(cx, |v, _| v.ws.as_ref().map(|w| w.root.clone()))
@@ -118,7 +118,7 @@ pub async fn a2_5(q: &mut Qa, cx: &mut AsyncWindowContext) {
     q.click(cx, "ws-coll-0").await;
     for i in 0..3 {
         let shown = q.shown(cx, &format!("ws-coll-{i}")).await;
-        q.check(format!("collection node {i} is shown"), shown);
+        q.check(format!("folder node {i} is shown"), shown);
     }
     q.shot(cx, "collapsed").await;
     // Expand the second one.
@@ -129,7 +129,7 @@ pub async fn a2_5(q: &mut Qa, cx: &mut AsyncWindowContext) {
         line = first_line(q, cx, 1);
     }
     let Some((i, Some(path))) = line else {
-        q.fail("no request under the second collection");
+        q.fail("no request under the second folder");
         return;
     };
     q.shot(cx, "expanded").await;
@@ -142,7 +142,7 @@ pub async fn a2_5(q: &mut Qa, cx: &mut AsyncWindowContext) {
     let t = target.clone();
     let p = path.clone();
     let ok = q
-        .wait(cx, "the second collection to open", 30, move |v, _| {
+        .wait(cx, "the second folder to open", 30, move |v, _| {
             v.opening.is_none()
                 && v.ws.as_ref().map(|w| &w.root) == t.as_ref()
                 && v.tabs
@@ -150,60 +150,40 @@ pub async fn a2_5(q: &mut Qa, cx: &mut AsyncWindowContext) {
                     .is_some_and(|tab| tab.src.as_deref() == Some(p.as_str()))
         })
         .await;
-    q.check("the request of the other collection opened in it", ok);
+    q.check("the request of the other folder opened in it", ok);
     let (mode, tabs, envs) = q
         .read(cx, |v, _| {
             (
                 v.ws_mode(),
-                v.settings.open_collections.len(),
+                v.wsh.view.as_ref().map_or(0, |w| w.members.len()),
                 v.ws.as_ref().map_or(0, |w| w.envs.len()),
             )
         })
         .unwrap_or_default();
     q.check("still the workspace view", mode);
     q.check(
-        format!("both collections have a title-bar tab ({tabs})"),
+        format!("both folders are in the project tree ({tabs})"),
         tabs >= 2,
     );
     q.check("its environments are in the picker", envs > 0);
-    q.check("a different collection is open", first != target);
+    q.check("a different folder is open", first != target);
     q.shot(cx, "switched").await;
 }
 
-/// A2.6: 16 collections: the large-workspace banner; Keep, then the toggle both ways.
+/// A2.6: 16 top-level folders: one project tree, no prompt and no view switch (ADR 0035).
 pub async fn a2_6(q: &mut Qa, cx: &mut AsyncWindowContext) {
     let parent = q.scratch().join("large");
     for i in 0..16 {
-        tiny(
-            &parent.join(format!("c{i:02}")),
-            &format!("Collection {i:02}"),
-        );
+        tiny(&parent.join(format!("c{i:02}")), &format!("Folder {i:02}"));
     }
     if !open_as_workspace(q, cx, parent.clone(), 16).await {
         return;
     }
-    let banner = q.shown(cx, "ws-large").await;
-    q.check("the large-workspace banner shows", banner);
-    for b in ["ws-large-switch", "ws-large-keep", "ws-large-never"] {
-        let shown = q.shown(cx, b).await;
-        q.check(format!("banner button {b} is shown"), shown);
-    }
-    q.shot(cx, "banner").await;
-    q.click(cx, "ws-large-keep").await;
-    let kept = q
-        .read(cx, |v, _| v.ws_mode() && !v.ws_large_prompt())
-        .unwrap_or(false);
-    q.check("Keep workspace view: the banner goes, the view stays", kept);
-    q.click(cx, "sb-view-coll").await;
-    let coll = q.read(cx, |v, _| !v.ws_mode()).unwrap_or(false);
-    q.check("Collection: one collection in the sidebar", coll);
-    q.shot(cx, "collection-view").await;
-    q.click(cx, "sb-view-ws").await;
-    let back = q
-        .read(cx, |v, _| v.ws_mode() && !v.ws_large_prompt())
-        .unwrap_or(false);
-    q.check("Workspace again, and the banner is not asked twice", back);
-    q.shot(cx, "toggle").await;
+    let tree = q.read(cx, |v, _| v.ws_mode()).unwrap_or(false);
+    q.check("the project tree shows every folder", tree);
+    let switch = q.shown(cx, "sb-view").await;
+    q.check("no Project | Folder switch", !switch);
+    q.shot(cx, "tree").await;
 }
 
 /// B1.7: the filter finds requests in every collection of the workspace.
@@ -229,7 +209,7 @@ pub async fn b1_7(q: &mut Qa, cx: &mut AsyncWindowContext) {
                 .any(|it| matches!(it, WsItem::Row(_, r) if r.label.as_ref() == "List orders"))
         })
         .await;
-    q.check("a request of a collection that is not open is found", found);
+    q.check("a request of a folder that is not open is found", found);
     let nodes = q
         .read(cx, |v, _| {
             v.wsh
@@ -239,7 +219,7 @@ pub async fn b1_7(q: &mut Qa, cx: &mut AsyncWindowContext) {
                 .count()
         })
         .unwrap_or(0);
-    q.eq("only collections with matches show", nodes, 1);
+    q.eq("only folders with matches show", nodes, 1);
     q.shot(cx, "filtered").await;
     q.fill(cx, filter.clone(), "ping").await;
     let both = q
@@ -252,7 +232,7 @@ pub async fn b1_7(q: &mut Qa, cx: &mut AsyncWindowContext) {
                 == 2
         })
         .await;
-    q.check("a request in both collections shows under both", both);
+    q.check("a request in both folders shows under both", both);
     q.fill(cx, filter, "").await;
 }
 
@@ -290,7 +270,7 @@ pub async fn m1_22(q: &mut Qa, cx: &mut AsyncWindowContext) {
     }
     for i in 0..3 {
         let shown = q.shown(cx, &format!("bulk-row-{i}")).await;
-        q.check(format!("collection {i} is in the preview"), shown);
+        q.check(format!("folder {i} is in the preview"), shown);
     }
     let into = q.scratch().join("imported");
     // "Change…" is an OS folder picker.
@@ -304,15 +284,11 @@ pub async fn m1_22(q: &mut Qa, cx: &mut AsyncWindowContext) {
         .read(cx, |v, _| v.toast.clone())
         .flatten()
         .unwrap_or_default();
-    q.contains(
-        "the toast counts the collections",
-        &toast,
-        "Imported 3 collections",
-    );
+    q.contains("the toast counts the folders", &toast, "Imported 3 folders");
     q.contains(
         "the toast says where environments went",
         &toast,
-        "shared by every collection",
+        "shared by every folder",
     );
     let shop = rigel_model::fs::load_collection(&q.scratch().join("imported/shop-api"));
     match shop {
@@ -381,7 +357,7 @@ pub async fn m2_8(q: &mut Qa, cx: &mut AsyncWindowContext) {
     .await;
     let text = all_text(&out);
     q.check(
-        "one export per collection",
+        "one export per folder",
         text.contains("Ping") && text.contains("Login"),
     );
     q.check(

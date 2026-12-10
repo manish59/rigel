@@ -73,20 +73,15 @@ pub struct Settings {
     pub recent_projects: Vec<PathBuf>,
     /// Appearance.
     pub theme: ThemeMode,
-    /// What picking a file outside the collection does (ask, copy, use in place).
+    /// What picking a file outside the project does (ask, copy, use in place).
     pub outside_files: OutsideFiles,
-    /// Index of the active collection tab in `open_collections`.
-    pub active_collection: usize,
     /// Update preferences (channel, automatic check and download, last check).
     pub updates: rigel_update::UserSettings,
-    /// Collections open as title-bar tabs, in strip order (see `coll_tabs.rs`).
-    pub open_collections: Vec<OpenCollection>,
-    /// Projects (folders of collections) opened in Project view, newest first
-    /// (`ws_view.rs`). Read from `workspaces` in settings written before projects.
-    #[serde(alias = "workspaces")]
+    /// The project open at quit; it opens again at startup (`coll_tabs.rs`).
+    pub open_project: Option<PathBuf>,
+    /// What is remembered per project (hidden top-level folders, the last current one),
+    /// newest first (`ws_view.rs`).
     pub projects: Vec<WorkspacePref>,
-    /// Offer Collection view when a workspace is large ("Don't ask again" clears it).
-    pub ask_large_workspace: bool,
     /// Language of new scripts (Settings > Scripting); existing scripts keep theirs.
     pub default_script_lang: rigel_model::ScriptLang,
 }
@@ -104,41 +99,16 @@ pub enum OutsideFiles {
     InPlace,
 }
 
-/// How the sidebar shows a workspace of collections.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SidebarView {
-    /// Every collection of the workspace, each a top-level node.
-    #[default]
-    Workspace,
-    /// Only the open collection (the view before workspaces existed).
-    Collection,
-}
-
-/// What is remembered about one workspace folder.
+/// What is remembered about one project.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorkspacePref {
-    /// The workspace folder (canonical spelling).
+    /// The project root (canonical spelling).
     pub path: PathBuf,
-    /// Sidebar view chosen for it.
-    pub view: SidebarView,
-    /// The large-workspace prompt was answered for it.
-    pub large_answered: bool,
-    /// Collections removed from its sidebar (their files stay).
+    /// Top-level folders hidden from its tree (their files stay).
     pub hidden: Vec<PathBuf>,
-    /// The collection that was active last.
+    /// The top-level folder that was current last.
     pub last_active: Option<PathBuf>,
-}
-
-/// A collection tab in the title bar: its root and the name it showed last.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct OpenCollection {
-    /// Collection root (canonical spelling, as opened).
-    pub path: PathBuf,
-    /// Collection name when it was last open (the tab label while inactive).
-    pub name: String,
 }
 
 impl Default for Settings {
@@ -153,11 +123,9 @@ impl Default for Settings {
             recent_projects: Vec::new(),
             theme: ThemeMode::System,
             outside_files: OutsideFiles::Ask,
-            active_collection: 0,
             updates: rigel_update::UserSettings::default(),
-            open_collections: Vec::new(),
+            open_project: None,
             projects: Vec::new(),
-            ask_large_workspace: true,
             default_script_lang: rigel_model::ScriptLang::Python,
         }
     }
@@ -173,7 +141,6 @@ impl Settings {
         self.split_ratio = fin(self.split_ratio, 0.45).clamp(0.2, 0.8);
         self.recent.truncate(10);
         self.recent_projects.truncate(10);
-        self.open_collections.truncate(64);
         self.projects.truncate(32);
     }
 
@@ -666,25 +633,22 @@ mod tests {
     }
 
     #[test]
-    fn settings_read_workspaces_as_projects_and_write_projects() {
+    fn settings_keep_projects_and_drop_the_old_view_choice() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
         std::fs::write(
             &path,
-            "editor_px = 14.0\n\n[[workspaces]]\npath = \"/w/shop\"\nview = \"collection\"\n",
+            "editor_px = 14.0\nopen_project = \"/w/shop\"\n\n[[projects]]\npath = \"/w/shop\"\nview = \"collection\"\n",
         )
         .unwrap();
         let s = Settings::load(&path);
         assert_eq!(s.editor_px, 14.0, "the rest of the file still loads");
         assert_eq!(s.projects.len(), 1);
         assert_eq!(s.projects[0].path, Path::new("/w/shop"));
-        assert_eq!(s.projects[0].view, SidebarView::Collection);
+        assert_eq!(s.open_project.as_deref(), Some(Path::new("/w/shop")));
         s.save(&path);
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            text.contains("[[projects]]") && !text.contains("workspaces"),
-            "{text}"
-        );
+        assert!(!text.contains("view"), "{text}");
         assert_eq!(Settings::load(&path).projects, s.projects);
     }
 

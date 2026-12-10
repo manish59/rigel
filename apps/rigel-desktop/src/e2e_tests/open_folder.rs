@@ -86,7 +86,7 @@ fn folder_of_collections_shows_a_chooser_and_opens_the_pick(cx: &mut TestAppCont
     });
     view.update(cx, |v, _| v.opening = None);
     open(&view, cx, &pick);
-    wait_until(cx, "the picked collection", |c| {
+    wait_until(cx, "the picked folder", |c| {
         view.read_with(c, |v, _| v.ws.is_some())
     });
     assert!(view.read_with(cx, |v, _| v.opening.is_none()));
@@ -235,7 +235,7 @@ fn loading_card_waits_before_showing(cx: &mut TestAppContext) {
         v.opening,
         Some(OpenState::Loading { shown: false, .. })
     )));
-    wait_until(cx, "the collection", |c| {
+    wait_until(cx, "the project", |c| {
         view.read_with(c, |v, _| v.ws.is_some())
     });
     assert!(view.read_with(cx, |v, _| v.opening.is_none()));

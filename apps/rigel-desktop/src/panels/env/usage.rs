@@ -28,7 +28,7 @@ pub fn find_usages(col: &Collection, name: &str) -> Vec<Usage> {
 
 fn folder(f: &Folder, name: &str, out: &mut Vec<Usage>) {
     let owner = if f.path.is_empty() {
-        "Collection".to_owned()
+        "Service folder".to_owned()
     } else {
         f.name.clone()
     };

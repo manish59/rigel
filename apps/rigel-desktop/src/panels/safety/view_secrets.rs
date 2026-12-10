@@ -518,7 +518,7 @@ impl SafetyView {
             empty_state_i(
                 "key",
                 "No secret variables",
-                "Add a reference to a secret in Vault, AWS, Azure, GCP, the OS keychain or an environment variable, or keep a value in the keychain. Nothing secret is written to the collection.",
+                "Add a reference to a secret in Vault, AWS, Azure, GCP, the OS keychain or an environment variable, or keep a value in the keychain. Nothing secret is written to the project.",
                 None,
                 p,
             )

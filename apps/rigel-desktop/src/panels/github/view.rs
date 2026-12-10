@@ -532,7 +532,7 @@ impl Render for RepoSheet {
                                         div()
                                             .text_size(s(font::S))
                                             .text_color(p.c(p.muted))
-                                            .child("Where do the collections live?"),
+                                            .child("Where do the projects live?"),
                                     )
                                     .child(
                                         div()
@@ -553,7 +553,7 @@ impl Render for RepoSheet {
                                             .child(
                                                 btn(
                                                     "gh-loc-ded",
-                                                    "A dedicated collections repo",
+                                                    "A dedicated projects repo",
                                                     p,
                                                     self.dedicated,
                                                 )

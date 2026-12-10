@@ -71,40 +71,15 @@ pub(crate) fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Ac
             .unwrap_or_default()
     };
     match target {
-        MenuTarget::Root => {
-            let mut v = vec![
-                ("New request".into(), Act::NewRequest(String::new()), false),
-                ("New folder".into(), Act::NewFolder(String::new()), false),
-                ("Run collection…".into(), Act::Run(None), false),
-            ];
-            v.extend(
-                crate::assure_ui::menu_entries("")
-                    .into_iter()
-                    .map(|(l, a)| (l, Act::Assure(a), false)),
-            );
-            v.extend([
-                ("Settings…".into(), Act::Settings(None), false),
-                (
-                    crate::ui::plat("Import…  (Shift+Cmd+I)"),
-                    Act::Tool(crate::panels::host::Tool::Import),
-                    false,
-                ),
-                (
-                    crate::ui::plat("Export collection…  (Shift+Cmd+E)"),
-                    Act::Tool(crate::panels::host::Tool::Export),
-                    false,
-                ),
-            ]);
-            // Every collection of the workspace at once (ADR 0029).
-            if view.in_workspace() {
-                v.push((
-                    "Export project…".into(),
-                    Act::Ws(crate::ws_view::WsAct::ExportWorkspace),
-                    false,
-                ));
-            }
-            v
-        }
+        MenuTarget::Root if view.ws_mode() => crate::ws_view::project_menu_items(),
+        MenuTarget::Root => vec![
+            ("New request".into(), Act::NewRequest(String::new()), false),
+            (
+                crate::ui::plat("Import…  (Shift+Cmd+I)"),
+                Act::Tool(crate::panels::host::Tool::Import),
+                false,
+            ),
+        ],
         MenuTarget::Row {
             path,
             is_folder: true,
@@ -141,6 +116,7 @@ pub(crate) fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Ac
             is_folder: false,
         } => vec![
             ("Open".into(), Act::Open(path.clone()), false),
+            ("Run…".into(), Act::Run(Some(path.clone())), false),
             ("Duplicate".into(), Act::Duplicate(path.clone()), false),
             ("Rename".into(), Act::Rename(path.clone()), false),
             (
@@ -916,7 +892,7 @@ impl AppView {
             ),
             Confirm::SaveAs { .. } => (
                 "Save as".to_owned(),
-                "Folder and name inside the collection, e.g. users/Get user.".to_owned(),
+                "Folder and name inside the current folder, e.g. users/Get user.".to_owned(),
                 "Save",
             ),
             Confirm::Unsaved { then, count } => (
@@ -925,8 +901,8 @@ impl AppView {
                     "{count} tab(s) have unsaved changes. Save them before {}?",
                     match then {
                         AfterUnsaved::Quit => "quitting",
-                        AfterUnsaved::Open(_) => "opening another collection",
-                        AfterUnsaved::Close(_) => "closing this collection",
+                        AfterUnsaved::Open(_) => "opening another project",
+                        AfterUnsaved::Close => "closing this project",
                     }
                 ),
                 "Discard",

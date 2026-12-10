@@ -62,7 +62,7 @@ pub fn diff_lines(summary: &ChangeSummary) -> Vec<DiffLine> {
             );
         }
         if c.settings_changed {
-            push('~', "collection settings".to_owned());
+            push('~', "folder settings".to_owned());
         }
     }
     out
@@ -462,7 +462,7 @@ mod tests {
                 "+ POST Create",
                 "~ GET List (url, headers)",
                 "- DELETE Old",
-                "~ collection settings"
+                "~ folder settings"
             ]
         );
     }

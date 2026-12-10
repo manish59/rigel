@@ -887,7 +887,7 @@ impl ConnPanel {
                             .text_color(p.c(p.muted))
                             .child(format!(
                                 "{var} is not set for this environment. It is stored in your OS \
-                                 keychain for this collection, never in the file."
+                                 keychain for this project, never in the file."
                             )),
                     )
                     .child(

@@ -606,7 +606,7 @@ impl SpecView {
         let rel = self.target.read(cx).value().trim().to_owned();
         if rel.is_empty() || rel.starts_with('/') || rel.split('/').any(|s| s == "..") {
             self.say(
-                "Choose a folder inside the collection, like tests/generated",
+                "Choose a folder inside the project, like tests/generated",
                 true,
                 cx,
             );
@@ -690,7 +690,7 @@ impl SpecView {
     pub fn write_docs(&mut self, cx: &mut Context<Self>) {
         let rel = self.docs_out.read(cx).value().trim().to_owned();
         if rel.is_empty() || rel.split('/').any(|s| s == "..") {
-            self.say("Choose an output folder inside the collection", true, cx);
+            self.say("Choose an output folder inside the project", true, cx);
             return;
         }
         let out = if Path::new(&rel).is_absolute() {

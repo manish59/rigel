@@ -67,7 +67,7 @@ impl AppView {
                 Ok(()) => {
                     this.toast(
                         format!(
-                            "{} is a project: its collections share its environments",
+                            "{} is a project: its folders share its environments",
                             crate::open_ui::folder_name(&folder)
                         ),
                         cx,

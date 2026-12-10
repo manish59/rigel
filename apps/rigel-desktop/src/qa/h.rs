@@ -9,7 +9,7 @@ use crate::panels::runner::model::RunPhase;
 pub fn cases() -> Vec<Case> {
     crate::qa_cases![
         ("H1.1", "Run one folder: every request passes", h1_1),
-        ("H1.2", "Run the whole collection", h1_2),
+        ("H1.2", "Run the whole folder", h1_2),
         ("H1.3", "Iterations: 2 runs every request twice", h1_3),
         ("H1.4", "Stop on first failure (bail)", h1_4),
         (
@@ -19,7 +19,7 @@ pub fn cases() -> Vec<Case> {
         ),
         (
             "H1.5",
-            "Run folder / Run collection from the sidebar; the Folder dropdown",
+            "Run folder / Run folder from the sidebar; the Folder dropdown",
             h1_5
         ),
     ]
@@ -167,7 +167,7 @@ async fn h1_2(q: &mut Qa, cx: &mut AsyncWindowContext) {
         .filter(|r| !r.1)
         .map(|r| r.0.clone())
         .collect();
-    q.note(format!("failed in a whole-collection run: {failed:?}"));
+    q.note(format!("failed in a whole-folder run: {failed:?}"));
     q.shot(cx, "collection").await;
 }
 
@@ -286,7 +286,7 @@ async fn h1_5(q: &mut Qa, cx: &mut AsyncWindowContext) {
     // folders one level deeper.
     let list = folder_list(q, cx);
     q.eq(
-        "the first entry is the whole collection",
+        "the first entry is the whole folder",
         list.first().map(|f| (f.0.clone(), f.2)),
         Some((None, 0)),
     );
@@ -357,26 +357,18 @@ async fn h1_5(q: &mut Qa, cx: &mut AsyncWindowContext) {
     }
     sleep(cx, 300).await;
     if !q
-        .context(
-            cx,
-            "sidebar-body",
-            "Run collection…",
-            Some("collection-menu"),
-        )
+        .context(cx, "sidebar-body", "Run folder…", Some("collection-menu"))
         .await
     {
         return;
     }
     let ok = q
-        .wait(cx, "the runner on the whole collection", 10, |v, cx| {
+        .wait(cx, "the runner on the whole folder", 10, |v, cx| {
             v.tools
                 .qa_runner()
                 .is_some_and(|r| r.read(cx).qa_state().1.is_none())
         })
         .await;
-    q.check(
-        "Run collection… opens the runner on the whole collection",
-        ok,
-    );
+    q.check("Run folder… opens the runner on the whole folder", ok);
     q.shot(cx, "runner-on-collection").await;
 }

@@ -361,7 +361,7 @@ impl RunnerView {
                     .text_size(s(font::S))
                     .text_color(p.c(p.muted))
                     .font_weight(FontWeight::NORMAL)
-                    .child("No *.test.js or *_test.py files in this collection.")
+                    .child("No *.test.js or *_test.py files in this project.")
             }))
     }
 

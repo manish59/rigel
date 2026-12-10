@@ -364,7 +364,7 @@ impl Render for ReportSheet {
                         .text_color(p.c(p.faint))
                         .child(
                             "Read-only. Tokens, keys, URL query strings, credential headers, \
-                             environment values and your home folder are masked. Collections, \
+                             environment values and your home folder are masked. Folders, \
                              request bodies and environment values are never included.",
                         ),
                 )
@@ -566,7 +566,7 @@ impl AppView {
         } else if let Some(t) = self.tools.open {
             format!("{t:?} window")
         } else if self.tabs.is_empty() {
-            "Collection (no tabs)".to_owned()
+            "Folder (no tabs)".to_owned()
         } else {
             format!("Request tab ({} open)", self.tabs.len())
         };

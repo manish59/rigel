@@ -259,10 +259,10 @@ impl AppView {
         let Some(ws) = self.ws.as_mut() else { return };
         match ws.trust.trust_now() {
             Ok(()) => self.toast(
-                "Collection trusted: scripts and request settings are active",
+                "Project trusted: scripts and request settings are active",
                 cx,
             ),
-            Err(e) => self.toast_error(format!("Cannot trust this collection: {e}"), cx),
+            Err(e) => self.toast_error(format!("Cannot trust this project: {e}"), cx),
         }
         cx.notify();
     }
@@ -353,6 +353,7 @@ impl Render for AppView {
         let ws_export = self.render_export_dialog(cx);
         let assure = self.render_assure_dialog(cx);
         let cross_wizard = self.render_cross_wizard(cx);
+        let project_settings = self.render_project_settings(cx);
         let var_complete = self.var_complete.clone();
         let env_overlays = self.render_env_overlays(cx);
 
@@ -425,12 +426,6 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &ToggleSplit, _, cx| this.toggle_split(cx)))
             .on_action(cx.listener(|this, _: &NextTab, w, cx| this.step_tab(1, w, cx)))
             .on_action(cx.listener(|this, _: &PrevTab, w, cx| this.step_tab(-1, w, cx)))
-            .on_action(
-                cx.listener(|this, _: &NextCollection, w, cx| this.step_collection(1, w, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &PrevCollection, w, cx| this.step_collection(-1, w, cx)),
-            )
             .on_action(cx.listener(|this, _: &PinTab, _, cx| {
                 let ix = this.active;
                 this.toggle_pin(ix, cx)
@@ -579,6 +574,7 @@ impl Render for AppView {
             .children(ws_export)
             .children(assure)
             .children(cross_wizard)
+            .children(project_settings)
             .children(self.render_git_drawer(cx))
             .children(self.render_cookie_drawer(cx))
             .children(self.render_compare_drawer(cx))

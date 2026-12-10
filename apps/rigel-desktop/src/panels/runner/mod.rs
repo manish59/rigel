@@ -1,7 +1,8 @@
-//! Collection runner panel: configure, run (streaming), filter, export.
+//! Runner panel: configure, run (streaming), filter, export.
 //!
-//! Construct with [`RunnerView::new`] and the loaded collection; the lead
-//! opens it from a palette command.
+//! A run targets the whole project, a top-level folder, a folder or a request
+//! (ADR 0035). Construct with [`RunnerView::new_project`] and the loaded top-level
+//! folders ([`Part`]); the whole project runs them one after the other.
 
 #[cfg(test)]
 mod e2e_hooks;
@@ -45,10 +46,45 @@ enum Msg {
     Missing(String),
 }
 
+/// What the Runner runs (ADR 0035).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// Every top-level folder of the project, one after the other.
+    Project,
+    /// The top-level folder at `root`, or `only` (a folder or request path) inside it.
+    Folder {
+        /// Root of the top-level folder.
+        root: PathBuf,
+        /// A folder or request path inside it (`None`: all of it).
+        only: Option<String>,
+    },
+}
+
+impl Target {
+    /// All of the top-level folder at `root`.
+    pub fn folder(root: PathBuf) -> Self {
+        Target::Folder { root, only: None }
+    }
+}
+
+/// One top-level folder of the project, loaded for a run.
+#[derive(Clone)]
+pub struct Part {
+    /// Its root.
+    pub root: PathBuf,
+    /// Its requests, folders, auth and scripts.
+    pub collection: Arc<Collection>,
+}
+
 /// The runner view entity.
 pub struct RunnerView {
+    /// The top-level folder selected (the first for a whole-project run).
     collection: Arc<Collection>,
     base_dir: PathBuf,
+    /// Every top-level folder of the project.
+    parts: Vec<Part>,
+    /// Index of the selected part in `parts`; `None`: the whole project.
+    part: Option<usize>,
     trust: rigel_engine::Trust,
     config: RunConfig,
     folders: Vec<model::FolderChoice>,
@@ -109,14 +145,52 @@ impl RunnerView {
         )
     }
 
-    /// Create a runner for `collection` rooted at `base_dir`.
+    /// Create a runner for one top-level folder, `collection` rooted at `base_dir`.
     pub fn new(
         collection: Arc<Collection>,
         base_dir: PathBuf,
         trust: rigel_engine::Trust,
         default_env: Option<String>,
     ) -> Self {
-        let folders = model::folder_choices(&collection);
+        let parts = vec![Part {
+            root: base_dir.clone(),
+            collection,
+        }];
+        let target = Target::Folder {
+            root: base_dir,
+            only: None,
+        };
+        Self::build(parts, target, trust, default_env)
+    }
+
+    /// Create a runner for the project's top-level folders `parts`, on `target`
+    /// (`None` when the project has no folder to run).
+    pub fn new_project(
+        parts: Vec<Part>,
+        target: Target,
+        trust: rigel_engine::Trust,
+        default_env: Option<String>,
+    ) -> Option<Self> {
+        (!parts.is_empty()).then(|| Self::build(parts, target, trust, default_env))
+    }
+
+    fn build(
+        parts: Vec<Part>,
+        target: Target,
+        trust: rigel_engine::Trust,
+        default_env: Option<String>,
+    ) -> Self {
+        let (part, only) = match &target {
+            Target::Project => (None, None),
+            Target::Folder { root, only } => (
+                parts.iter().position(|p| &p.root == root).or(Some(0)),
+                only.clone(),
+            ),
+        };
+        let first = &parts[part.unwrap_or(0).min(parts.len() - 1)];
+        let collection = first.collection.clone();
+        let base_dir = first.root.clone();
+        let folders = model::project_choices(&parts);
         let base_dir_for_scan = base_dir.clone();
         // One small file read (`rigel-project.toml`), like the collection load before it.
         let project = rigel_engine::scope::project_name(&base_dir);
@@ -127,9 +201,12 @@ impl RunnerView {
             fail_entry: None,
             collection,
             base_dir,
+            parts,
+            part,
             trust,
             config: RunConfig {
                 environment: default_env,
+                only,
                 ..RunConfig::default()
             },
             folders,
@@ -206,11 +283,36 @@ impl RunnerView {
         true
     }
 
-    /// Pre-select a folder or request path to run (`None`: the whole collection).
+    /// Pre-select a folder or request path of the selected top-level folder (`None`:
+    /// all of it).
     pub fn select_path(&mut self, path: Option<String>, cx: &mut Context<Self>) {
-        self.config.only = path;
+        let part = self.part.unwrap_or(0);
+        self.select(Some(part), path, cx);
+    }
+
+    /// Select what to run: `part` (`None`: the whole project) and a path inside it.
+    pub fn select(&mut self, part: Option<usize>, path: Option<String>, cx: &mut Context<Self>) {
+        let part = part.filter(|i| *i < self.parts.len());
+        self.part = part;
+        if let Some(p) = self.parts.get(part.unwrap_or(0)) {
+            if p.root != self.base_dir {
+                self.tests = Vec::new();
+            }
+            self.collection = p.collection.clone();
+            self.base_dir = p.root.clone();
+        }
+        self.config.only = if part.is_some() { path } else { None };
         self.folder_menu = false;
         cx.notify();
+    }
+
+    /// The label of what is selected ("Whole project", a folder's name, a path).
+    pub(crate) fn target_label(&self) -> String {
+        self.folders
+            .iter()
+            .find(|f| f.part == self.part && f.path == self.config.only)
+            .map(|f| f.label.trim().to_owned())
+            .unwrap_or_else(|| self.config.only.clone().unwrap_or_default())
     }
 
     /// The folder choices the dropdown lists (QA and tests): (path, label, depth).
@@ -244,7 +346,7 @@ impl RunnerView {
         if !self.folder_menu {
             return None;
         }
-        let current = self.config.only.clone();
+        let current = (self.part, self.config.only.clone());
         let mut list = crate::qa::idiv("run-folder-menu")
             .ml(s(120.))
             .w(s(320.))
@@ -261,13 +363,13 @@ impl RunnerView {
                 cx.notify();
             }));
         for (i, f) in self.folders.iter().enumerate() {
-            let check = (f.path == current).then_some("check");
-            let path = f.path.clone();
+            let check = ((f.part, f.path.clone()) == current).then_some("check");
+            let (part, path) = (f.part, f.path.clone());
             list = list.child(
                 crate::ui::menu_item(("run-folder-opt", i), check, &f.label, None, false, p)
                     .pl(s(8. + 16. * f.depth as f32))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_path(path.clone(), cx);
+                        this.select(part, path.clone(), cx);
                     })),
             );
         }
@@ -293,7 +395,22 @@ impl RunnerView {
         let id = self.run_id;
         self.missing = None;
         let ask_missing = !std::mem::take(&mut self.run_anyway);
-        let per_iter = model::planned_requests(&self.collection, self.config.only.as_deref());
+        // What runs: every top-level folder (whole project), or the selection in one.
+        let jobs: Vec<(Part, Option<String>)> = match self.part {
+            None => self.parts.iter().map(|p| (p.clone(), None)).collect(),
+            Some(_) => vec![(
+                Part {
+                    root: self.base_dir.clone(),
+                    collection: self.collection.clone(),
+                },
+                self.config.only.clone(),
+            )],
+        };
+        let whole_project = self.part.is_none();
+        let per_iter: Vec<usize> = jobs
+            .iter()
+            .map(|(p, only)| model::planned_requests(&p.collection, only.as_deref()))
+            .collect();
         self.sync_option_inputs(cx);
         let options = self.options.clone();
         self.state.start(0);
@@ -308,14 +425,10 @@ impl RunnerView {
         let (ctx, mut crx) = tokio::sync::oneshot::channel::<()>();
         self.cancel = Some(ctx);
 
-        let collection = self.collection.clone();
         let config = self.config.clone();
         let data_file = self.data_file.clone();
-        let base_dir = self.base_dir.clone();
         let trust = self.trust;
         let iterations = config.iterations;
-        let combos = config.matrix_combos(&collection);
-        let groups = combos.len().max(1);
         // The engine future is not `Send`: drive it on a blocking thread.
         runtime().spawn_blocking(move || {
             let data = match &data_file {
@@ -334,27 +447,46 @@ impl RunnerView {
                     }
                 }
             };
-            let _ = tx.send(Msg::Started(
-                model::expected_results(per_iter, iterations, data.len()) * groups,
-            ));
-            let mut base = config.to_options(&collection, data, &base_dir, trust);
-            if let Err(e) = options.apply(&mut base) {
-                let _ = tx.send(Msg::Error(e));
-                return;
-            }
-            // Secret values from the keychain and the personal overlay, as Send fills them.
-            let filled = crate::panels::env::host::fill_run_secrets(&base_dir, &mut base);
-            if ask_missing
-                && let Some(m) = crate::panels::env::host::run_missing(&collection, &base)
-            {
-                let _ = tx.send(Msg::Missing(m));
-                return;
-            }
-            // Held until the run ends; dropping it stops the capture servers.
-            let _capture = if options.capture {
-                match tokio::runtime::Handle::current().block_on(options::start_capture(&mut base))
+            // Every part is prepared (and checked for missing values) before any runs.
+            let mut prepared = Vec::with_capacity(jobs.len());
+            let mut expected = 0;
+            for ((part, only), per_iter) in jobs.into_iter().zip(per_iter) {
+                let mut cfg = config.clone();
+                cfg.only = only;
+                let combos = cfg.matrix_combos(&part.collection);
+                expected +=
+                    model::expected_results(per_iter, iterations, data.len()) * combos.len().max(1);
+                let mut base = cfg.to_options(&part.collection, data.clone(), &part.root, trust);
+                if let Err(e) = options.apply(&mut base) {
+                    let _ = tx.send(Msg::Error(e));
+                    return;
+                }
+                // Secret values from the keychain and the personal overlay, as Send fills them.
+                let filled = crate::panels::env::host::fill_run_secrets(&part.root, &mut base);
+                if ask_missing
+                    && let Some(m) = crate::panels::env::host::run_missing(&part.collection, &base)
                 {
-                    Ok(c) => Some(c),
+                    let _ = tx.send(Msg::Missing(m));
+                    return;
+                }
+                prepared.push((part, cfg, base, filled, combos));
+            }
+            let _ = tx.send(Msg::Started(expected));
+            // Held until the run ends; dropping it stops the capture servers. One set of
+            // servers serves every part of a whole-project run.
+            let _capture = if options.capture {
+                let Some((_, _, first, _, _)) = prepared.first_mut() else {
+                    return;
+                };
+                match tokio::runtime::Handle::current().block_on(options::start_capture(first)) {
+                    Ok(c) => {
+                        let (service, run_id) = (first.capture.clone(), first.run_id.clone());
+                        for (_, _, b, _, _) in prepared.iter_mut().skip(1) {
+                            b.capture = service.clone();
+                            b.run_id = run_id.clone();
+                        }
+                        Some(c)
+                    }
                     Err(e) => {
                         let _ = tx.send(Msg::Error(e));
                         return;
@@ -364,74 +496,89 @@ impl RunnerView {
                 None
             };
             let runner = Runner::default();
-            let tx2 = tx.clone();
-            // Every run lands in the run history (`.rigel/runs/`).
-            let writer = std::cell::RefCell::new(
-                rigel_engine::run_store::RunWriter::begin(&base_dir, None, filled).ok(),
-            );
-            // Keep each response too, so runs can be diffed and pinned as a baseline.
-            if let Some(w) = writer.borrow_mut().as_mut() {
-                base.responses =
-                    w.response_sink(rigel_engine::run_store::responses::load_settings(&base_dir));
-            }
-            tokio::runtime::Handle::current().block_on(async move {
-                // A matrix runs the collection once per combination, one group each.
-                let runs: Vec<Option<rigel_engine::matrix::Combo>> = if combos.is_empty() {
-                    vec![None]
-                } else {
-                    combos.into_iter().map(Some).collect()
-                };
-                let environment = base.environment.clone();
+            // The run being recorded (`.rigel/runs/` of its top-level folder).
+            let writer: std::cell::RefCell<Option<rigel_engine::run_store::RunWriter>> =
+                std::cell::RefCell::new(None);
+            tokio::runtime::Handle::current().block_on(async {
                 let work = async {
                     let mut all: Vec<RequestResult> = Vec::new();
                     let mut last = None;
                     let mut total_ms = 0;
-                    let mut secrets = Vec::new();
-                    for combo in runs {
-                        let mut opts = base.clone();
-                        let label = combo.as_ref().map(|c| {
-                            opts.environment_overrides.extend(c.iter().cloned());
-                            c.iter()
-                                .map(|(k, v)| format!("{k}={v}"))
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        });
-                        let tx3 = tx2.clone();
-                        let label2 = label.clone();
-                        let (summary, runtime) = runner
-                            .run_full(&collection, &opts, |r| {
-                                let mut r = r.clone();
-                                if let Some(l) = &label2 {
+                    let many = prepared.len() > 1;
+                    for (part, cfg, mut base, filled, combos) in prepared {
+                        let base_dir = part.root.clone();
+                        let collection = part.collection.clone();
+                        // Every run lands in the run history of its top-level folder.
+                        *writer.borrow_mut() =
+                            rigel_engine::run_store::RunWriter::begin(&base_dir, None, filled).ok();
+                        // Keep each response too, so runs can be diffed and pinned.
+                        if let Some(w) = writer.borrow_mut().as_mut() {
+                            base.responses = w.response_sink(
+                                rigel_engine::run_store::responses::load_settings(&base_dir),
+                            );
+                        }
+                        // In a whole-project run, results say which top-level folder.
+                        let part_label = many.then(|| collection.meta.name.clone());
+                        // A matrix runs the folder once per combination, one group each.
+                        let runs: Vec<Option<rigel_engine::matrix::Combo>> = if combos.is_empty() {
+                            vec![None]
+                        } else {
+                            combos.into_iter().map(Some).collect()
+                        };
+                        let environment = base.environment.clone();
+                        let mut part_all: Vec<RequestResult> = Vec::new();
+                        let mut part_last = None;
+                        let mut part_ms = 0;
+                        let mut secrets = Vec::new();
+                        for combo in runs {
+                            let mut opts = base.clone();
+                            let label = combo.as_ref().map(|c| {
+                                opts.environment_overrides.extend(c.iter().cloned());
+                                c.iter()
+                                    .map(|(k, v)| format!("{k}={v}"))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            });
+                            let tx3 = tx.clone();
+                            let (label2, part2) = (label.clone(), part_label.clone());
+                            let (summary, runtime) = runner
+                                .run_full(&collection, &opts, |r| {
+                                    let mut r = r.clone();
+                                    if let Some(l) = &label2 {
+                                        r.folders.insert(0, l.clone());
+                                    }
+                                    if let Some(w) = writer.borrow_mut().as_mut() {
+                                        w.push(&r);
+                                    }
+                                    if let Some(pl) = &part2 {
+                                        r.folders.insert(0, pl.clone());
+                                    }
+                                    let _ = tx3.send(Msg::Result(Box::new(r)));
+                                })
+                                .await;
+                            secrets.extend(runtime.secrets);
+                            part_ms += summary.duration_ms;
+                            for mut r in summary.results.iter().cloned() {
+                                if let Some(l) = &label {
                                     r.folders.insert(0, l.clone());
                                 }
-                                if let Some(w) = writer.borrow_mut().as_mut() {
-                                    w.push(&r);
-                                }
-                                let _ = tx3.send(Msg::Result(Box::new(r)));
-                            })
-                            .await;
-                        secrets.extend(runtime.secrets);
-                        total_ms += summary.duration_ms;
-                        for mut r in summary.results.iter().cloned() {
-                            if let Some(l) = &label {
-                                r.folders.insert(0, l.clone());
+                                part_all.push(r);
                             }
-                            all.push(r);
+                            part_last = Some(summary);
                         }
-                        last = Some(summary);
-                    }
-                    if let Some(mut s) = last {
-                        s.stats = model::stats_of(&all);
-                        s.results = all;
-                        s.duration_ms = total_ms;
-                        // `<project> / <env>` and "what this tests" for the reports and the panel.
-                        s.project = Some(project);
-                        if let Ok(plain) = rigel_assure::summarize(
-                            &collection,
-                            config.only.as_deref().unwrap_or(""),
-                        ) {
+                        let Some(mut s) = part_last else { continue };
+                        s.stats = model::stats_of(&part_all);
+                        s.results = part_all;
+                        s.duration_ms = part_ms;
+                        // `<project> / <env>` and "what this tests" for the reports.
+                        s.project = Some(project.clone());
+                        if let Ok(plain) =
+                            rigel_assure::summarize(&collection, cfg.only.as_deref().unwrap_or(""))
+                        {
                             s.plain_summary = plain.lines();
-                            let _ = tx.send(Msg::Plain(Box::new(plain)));
+                            if !many {
+                                let _ = tx.send(Msg::Plain(Box::new(plain)));
+                            }
                         }
                         if let Some(w) = writer.borrow_mut().take() {
                             let info = rigel_engine::run_store::RunInfo {
@@ -458,14 +605,31 @@ impl RunnerView {
                                 }
                             }
                         }
-                        let trends = rigel_engine::trends::load(&base_dir, None, 20);
-                        if let Some(h) = rigel_engine::trends::hint(&trends) {
-                            let _ = tx.send(Msg::Hint(h));
+                        if !many {
+                            let trends = rigel_engine::trends::load(&base_dir, None, 20);
+                            if let Some(h) = rigel_engine::trends::hint(&trends) {
+                                let _ = tx.send(Msg::Hint(h));
+                            }
+                            let flaky = flaky_paths_of(&trends);
+                            if !flaky.is_empty() {
+                                let _ = tx.send(Msg::Flaky(flaky));
+                            }
                         }
-                        let flaky = flaky_paths_of(&trends);
-                        if !flaky.is_empty() {
-                            let _ = tx.send(Msg::Flaky(flaky));
+                        total_ms += s.duration_ms;
+                        for mut r in s.results.iter().cloned() {
+                            if let Some(pl) = &part_label {
+                                r.folders.insert(0, pl.clone());
+                            }
+                            all.push(r);
                         }
+                        last = Some(s);
+                    }
+                    if let Some(mut s) = last {
+                        if whole_project {
+                            s.stats = model::stats_of(&all);
+                            s.duration_ms = total_ms;
+                        }
+                        s.results = all;
                         let _ = tx.send(Msg::Done(Box::new(s)));
                     }
                 };
@@ -509,12 +673,7 @@ impl RunnerView {
             .into_iter()
             .map(|(_, c)| c)
             .collect();
-        let scope = self
-            .folders
-            .iter()
-            .find(|f| f.path == self.config.only)
-            .map(|f| f.label.trim().to_owned())
-            .unwrap_or_else(|| "Whole collection".to_owned());
+        let scope = self.target_label();
         let base = match &self.config.environment {
             Some(e) => format!("{scope} - {e}"),
             None => scope,
@@ -744,12 +903,7 @@ impl RunnerView {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let running = self.state.is_running();
-        let folder_label = self
-            .folders
-            .iter()
-            .find(|f| f.path == self.config.only)
-            .map(|f| f.label.trim().to_owned())
-            .unwrap_or_else(|| self.config.only.clone().unwrap_or_default());
+        let folder_label = self.target_label();
         let env_label = self
             .config
             .environment

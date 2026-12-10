@@ -135,13 +135,13 @@ async fn mock_window_without_examples_fails_correctly(cx: &mut TestAppContext) {
     let col = mock_collection(false);
     let (app, vcx) = open_mock(cx, &col.dir);
     let m = mock_of(vcx, &app);
-    wait_until(vcx, "the collection to load", |c| {
+    wait_until(vcx, "the project to load", |c| {
         m.read_with(c, |m, _| m.loaded())
     });
     vcx.update(|_, a| m.update(a, |m, cx| m.start(cx)));
     vcx.run_until_parked();
     let (running, status) = m.read_with(vcx, |m, _| (m.running(), m.status().map(str::to_owned)));
-    assert!(!running, "a collection without examples must not start");
+    assert!(!running, "a folder without examples must not start");
     assert!(status.unwrap().contains("no saved examples"));
 }
 
@@ -266,7 +266,7 @@ async fn mock_window_record_passes(cx: &mut TestAppContext) {
     col.env("local", &[("base", &format!("http://127.0.0.1:{port}"))]);
     let (app, vcx) = open_mock(cx, &col.dir);
     let m = mock_of(vcx, &app);
-    wait_until(vcx, "the collection to load", |c| {
+    wait_until(vcx, "the project to load", |c| {
         m.read_with(c, |m, _| m.loaded())
     });
     assert!(m.read_with(vcx, |m, _| m.routes().is_empty()));

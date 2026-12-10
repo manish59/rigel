@@ -161,7 +161,7 @@ impl SafetyView {
                     if self.scan.scanned {
                         "Rescan"
                     } else {
-                        "Scan collection"
+                        "Scan folder"
                     },
                     Some("search"),
                     BtnKind::Primary,
@@ -175,7 +175,7 @@ impl SafetyView {
             empty_state_i(
                 "search",
                 "Look for committed secrets",
-                "Scans the collection files, environments and scripts for API keys, tokens and private keys. Findings are redacted: the secret itself is never shown.",
+                "Scans the project files, environments and scripts for API keys, tokens and private keys. Findings are redacted: the secret itself is never shown.",
                 None,
                 p,
             )

@@ -1400,11 +1400,11 @@ impl BodyPanel {
                 .border_color(p.c(p.warn))
                 .text_size(s(font::S))
                 .text_color(p.c(p.text))
-                .child(div().child(format!("{name} is outside the collection.")))
+                .child(div().child(format!("{name} is outside the project.")))
                 .child(
                     button(
                         "body-copy-in",
-                        "Copy into collection",
+                        "Copy into the project",
                         None,
                         BtnKind::Primary,
                         BtnSize::Sm,
@@ -1482,8 +1482,8 @@ impl BodyPanel {
                 .text_size(s(font::S))
                 .text_color(p.c(p.text))
                 .child(div().flex_1().child(format!(
-                    "{name} is outside the collection and not allowed on this computer, \
-                     so sending it is refused. Allow it only if you trust this collection."
+                    "{name} is outside the project and not allowed on this computer, \
+                     so sending it is refused. Allow it only if you trust this project."
                 )))
                 .child(
                     button(
@@ -1550,7 +1550,7 @@ impl TRow {
 const TYPE_W: f32 = 92.0;
 const CT_W: f32 = 210.0;
 
-const OUTSIDE_NOTE: &str = "Uses the file from where it is: it sends from this computer only. Copy it into the collection so teammates and CI get it.";
+const OUTSIDE_NOTE: &str = "Uses the file from where it is: it sends from this computer only. Copy it into the project so teammates and CI get it.";
 
 /// A selectable segment.
 fn chip(id: impl Into<ElementId>, text: &str, on: bool, p: Palette) -> Stateful<Div> {

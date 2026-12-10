@@ -14,20 +14,16 @@ pub fn cases() -> Vec<Case> {
     crate::qa_cases![
         ("A1.1", "Welcome screen on first run", a1_1),
         ("A1.2", "Just start: a scratch request sends", a1_2),
-        ("A1.3", "New collection: create and open", a1_3),
-        ("A1.4", "New collection: empty name is refused", a1_4),
+        ("A1.3", "New folder: create and open", a1_3),
+        ("A1.4", "New folder: empty name is refused", a1_4),
         (
             "A1.5",
             "Templates picker: every template creates and opens",
             a1_5
         ),
         ("A1.6", "Open recent from the welcome screen", a1_6),
-        ("A2.1", "Open folder: one collection", a2_1),
-        (
-            "A2.2",
-            "Open folder: several collections show a chooser",
-            a2_2
-        ),
+        ("A2.1", "Open folder: one folder", a2_1),
+        ("A2.2", "Open folder: several folders show a chooser", a2_2),
         ("A2.3", "Open folder: empty folder says so", a2_3),
         ("A2.4", "Open folder: missing folder shows an error", a2_4),
         (
@@ -46,10 +42,10 @@ pub fn cases() -> Vec<Case> {
             a3_1
         ),
         ("A3.2", "Project menu: opens and Escape closes it", a3_2),
-        ("A3.3", "Open collections: restart restores them", a3_3),
+        ("A3.3", "Open folders: restart restores them", a3_3),
         (
             "A3.4",
-            "Open collections: next/previous by keyboard, palette and tooltip",
+            "Open folders: next/previous by keyboard, palette and tooltip",
             a3_4
         ),
         (
@@ -74,7 +70,7 @@ pub fn cases() -> Vec<Case> {
 
 async fn a1_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
     let welcome = q.read(cx, |v, _| v.ws.is_none() && v.tabs.is_empty());
-    q.check("no collection is open on first run", welcome == Some(true));
+    q.check("no folder is open on first run", welcome == Some(true));
     for key in [
         "w-new",
         "w-scratch",
@@ -91,7 +87,7 @@ async fn a1_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
 
 async fn a1_2(q: &mut Qa, cx: &mut AsyncWindowContext) {
     q.click(cx, "w-scratch").await;
-    q.wait(cx, "the scratch collection with a blank tab", 15, |v, _| {
+    q.wait(cx, "the scratch folder with a blank tab", 15, |v, _| {
         v.is_scratch() && !v.tabs.is_empty()
     })
     .await;
@@ -111,7 +107,7 @@ async fn new_dialog(q: &mut Qa, cx: &mut AsyncWindowContext, button: &str, name:
         return false;
     }
     let ok = q
-        .wait(cx, "the New collection dialog", 5, |v, _| {
+        .wait(cx, "the New folder dialog", 5, |v, _| {
             v.welcome.new_collection.is_some()
         })
         .await;
@@ -133,7 +129,7 @@ async fn a1_3(q: &mut Qa, cx: &mut AsyncWindowContext) {
     new_dialog(q, cx, "w-new", "QA Shop").await;
     q.shot(cx, "dialog").await;
     q.click(cx, "nc-create").await;
-    q.wait(cx, "the new collection to open", 20, |v, _| {
+    q.wait(cx, "the new folder to open", 20, |v, _| {
         v.opening.is_none()
             && v.ws.as_ref().is_some_and(|w| {
                 w.root
@@ -168,7 +164,7 @@ async fn a1_4(q: &mut Qa, cx: &mut AsyncWindowContext) {
         })
         .flatten()
         .unwrap_or_default();
-    q.contains("error under the name", &err, "Give the collection a name");
+    q.contains("error under the name", &err, "Give the project a name");
     let none = q.read(cx, |v, _| v.ws.is_none()) == Some(true);
     q.check("nothing opened", none);
     q.shot(cx, "empty-name").await;
@@ -233,13 +229,11 @@ async fn a1_5(q: &mut Qa, cx: &mut AsyncWindowContext) {
                 q.shot(cx, "first-template").await;
             }
         }
-        // Back to the welcome screen: the project menu's x on the open collection.
-        let open = q
-            .read(cx, |v, _| v.settings.open_collections.len())
-            .unwrap_or(0);
-        if open > 0 {
+        // Back to the welcome screen: the project menu's Close project.
+        let open = q.read(cx, |v, _| v.ws.is_some()).unwrap_or(false);
+        if open {
             q.click(cx, "proj-switch").await;
-            q.click(cx, &format!("coll-close-{}", open - 1)).await;
+            q.click(cx, "proj-close").await;
         }
         q.wait(cx, "the welcome screen", 10, |v, _| v.ws.is_none())
             .await;
@@ -258,13 +252,13 @@ async fn a1_6(q: &mut Qa, cx: &mut AsyncWindowContext) {
     let want = q.collection();
     let ix = recent.iter().position(|p| super::same(p, &want));
     q.check(
-        "the collection is listed under Recent workspaces",
+        "the project is listed under Recent workspaces",
         ix.is_some(),
     );
     q.shot(cx, "recent").await;
     if let Some(i) = ix {
         q.click(cx, &format!("recent-{i}")).await;
-        q.wait(cx, "the recent collection to open", 20, |v, _| {
+        q.wait(cx, "the recent folder to open", 20, |v, _| {
             v.ws.is_some() && v.opening.is_none()
         })
         .await;
@@ -322,7 +316,7 @@ async fn a2_2(q: &mut Qa, cx: &mut AsyncWindowContext) {
             _ => vec![],
         })
         .unwrap_or_default();
-    q.eq("collections offered", found.len(), 3);
+    q.eq("folders offered", found.len(), 3);
     q.shot(cx, "chooser").await;
     if let Some(i) = found.iter().position(|r| r.ends_with("billing-api")) {
         q.click(cx, &format!("open-choice-{i}")).await;
@@ -341,7 +335,7 @@ async fn a2_3(q: &mut Qa, cx: &mut AsyncWindowContext) {
     let empty = q.scratch().join("empty-folder");
     let _ = std::fs::create_dir_all(&empty);
     open_folder(q, cx, empty);
-    q.wait(cx, "the no-collection message", 20, |v, _| {
+    q.wait(cx, "the no-folder message", 20, |v, _| {
         matches!(v.opening, Some(OpenState::NoCollection { .. }))
     })
     .await;
@@ -349,7 +343,7 @@ async fn a2_3(q: &mut Qa, cx: &mut AsyncWindowContext) {
     q.check("nothing opened", none);
     q.shot(cx, "no-collection").await;
     let offered = q.shown(cx, "open-create-here").await;
-    q.check("it offers to create a collection here", offered);
+    q.check("it offers to create a folder here", offered);
 }
 
 async fn a2_4(q: &mut Qa, cx: &mut AsyncWindowContext) {
@@ -367,7 +361,7 @@ async fn a2_4(q: &mut Qa, cx: &mut AsyncWindowContext) {
         .flatten();
     let want = q.collection();
     q.check(
-        "Dismiss keeps the open collection",
+        "Dismiss keeps the open project",
         still.is_some_and(|r| super::same(&r, &want)),
     );
 }
@@ -400,9 +394,11 @@ async fn wait_root(q: &mut Qa, cx: &mut AsyncWindowContext, name: &str) -> bool 
 async fn a3_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
     three(q, cx).await;
     let n = q
-        .read(cx, |v, _| v.settings.open_collections.len())
+        .read(cx, |v, _| {
+            v.wsh.view.as_ref().map_or(0, |w| w.members.len())
+        })
         .unwrap_or(0);
-    q.eq("open collections", n, 3);
+    q.eq("open folders", n, 3);
     // A draft in "users" (the open one).
     q.open(cx, "01-public/01-health.req.toml").await;
     q.set_url(cx, "{{base_url}}/health?draft=kept").await;
@@ -434,9 +430,11 @@ async fn a3_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
     q.click(cx, "coll-close-1").await;
     sleep(cx, 300).await;
     let n = q
-        .read(cx, |v, _| v.settings.open_collections.len())
+        .read(cx, |v, _| {
+            v.wsh.view.as_ref().map_or(0, |w| w.members.len())
+        })
         .unwrap_or(0);
-    q.eq("open collections after closing one", n, 2);
+    q.eq("open folders after closing one", n, 2);
     q.shot(cx, "closed-one").await;
 }
 
@@ -475,8 +473,8 @@ async fn a3_4(q: &mut Qa, cx: &mut AsyncWindowContext) {
         sleep(cx, 200).await;
     }
     for (title, keys) in [
-        ("Next collection", "ctrl-secondary-]"),
-        ("Previous collection", "ctrl-secondary-["),
+        ("Next folder", "ctrl-secondary-]"),
+        ("Previous folder", "ctrl-secondary-["),
     ] {
         let shown = crate::palette::COMMANDS
             .iter()
@@ -516,9 +514,11 @@ async fn a3_3(q: &mut Qa, cx: &mut AsyncWindowContext) {
     // Phase 2: a fresh process with the same settings restores by itself.
     wait_root(q, cx, "payments").await;
     let n = q
-        .read(cx, |v, _| v.settings.open_collections.len())
+        .read(cx, |v, _| {
+            v.wsh.view.as_ref().map_or(0, |w| w.members.len())
+        })
         .unwrap_or(0);
-    q.eq("open collections after restart", n, 3);
+    q.eq("open folders after restart", n, 3);
     q.wait(cx, "the request tab to come back", 10, |v, _| {
         v.tabs
             .iter()

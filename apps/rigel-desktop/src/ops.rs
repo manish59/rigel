@@ -172,7 +172,7 @@ fn read_folder_meta(dir: &Path) -> Res<FolderMeta> {
 pub fn rename_folder(root: &Path, rel: &str, name: &str) -> Res<String> {
     guard(rel)?;
     if rel.is_empty() {
-        return Err("the collection root cannot be renamed here".into());
+        return Err("the folder root cannot be renamed here".into());
     }
     let dir = join(root, rel);
     let mut meta = read_folder_meta(&dir)?;
@@ -255,7 +255,7 @@ pub fn duplicate_request(root: &Path, rel: &str) -> Res<String> {
 pub fn delete(root: &Path, rel: &str) -> Res<()> {
     guard(rel)?;
     if rel.is_empty() {
-        return Err("refusing to delete the collection root".into());
+        return Err("refusing to delete the folder root".into());
     }
     let p = join(root, rel);
     if p.is_dir() {

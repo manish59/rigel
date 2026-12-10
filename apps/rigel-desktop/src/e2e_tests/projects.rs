@@ -50,7 +50,7 @@ fn open(view: &Entity<AppView>, cx: &mut VisualTestContext, dir: &Path) {
     let d = dir.to_path_buf();
     cx.update(|window, app| view.update(app, |v, cx| v.open_workspace(d, window, cx)));
     let want = rigel_model::portable::canonicalize(dir).unwrap();
-    wait_until(cx, "the collection", |c| {
+    wait_until(cx, "the project", |c| {
         view.read_with(c, |v, _| {
             v.ws.as_ref().is_some_and(|w| w.root == want) && v.opening.is_none()
         })
@@ -125,7 +125,7 @@ fn folder_of_collections_asks_to_become_a_project(cx: &mut TestAppContext) {
         _ => unreachable!(),
     });
     cx.update(|window, app| view.update(app, |v, cx| v.make_project(root, window, cx)));
-    wait_until(cx, "a collection of the new project", |c| {
+    wait_until(cx, "a folder of the new project", |c| {
         view.read_with(c, |v, _| v.ws.is_some() && v.opening.is_none())
     });
     assert!(d.path().join(rigel_model::project::PROJECT_FILE).is_file());

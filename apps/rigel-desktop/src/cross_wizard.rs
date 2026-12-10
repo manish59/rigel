@@ -511,7 +511,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let Some(ws) = self.ws.as_ref() else {
-            self.toast("Open a collection first", cx);
+            self.toast("Open a project first", cx);
             return;
         };
         let root = ws.root.clone();
@@ -883,7 +883,7 @@ impl AppView {
             ),
         };
         let where_ = if w.parent.is_empty() {
-            "the collection root".to_owned()
+            "the folder root".to_owned()
         } else {
             format!("`{}`", w.parent)
         };

@@ -679,7 +679,7 @@ impl LoadView {
         cx: &mut Context<Self>,
     ) {
         let (Some(ctx), Some(collection)) = (self.ctx.clone(), self.collection.clone()) else {
-            return self.note("The collection is still loading", cx);
+            return self.note("The project is still loading", cx);
         };
         if self.running.is_some() || self.preparing {
             return;

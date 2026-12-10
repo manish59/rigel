@@ -117,7 +117,7 @@ impl CollSettingsView {
         let name = cx.new(|cx| InputState::new(window, cx).default_value(name_text));
         let description = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("What this collection is for")
+                .placeholder("What this folder is for")
                 .default_value(desc_text)
         });
         let is_collection = target == Target::Collection;
@@ -229,14 +229,14 @@ impl CollSettingsView {
         if self.target == Target::Collection {
             card = card.child(settings_row(
                 "Description",
-                Some("What this collection is for."),
+                Some("What this folder is for."),
                 false,
                 boxed(&self.description),
                 p,
             ));
         }
         let (title, desc) = if self.target == Target::Collection {
-            ("General", "Name and description of the collection.")
+            ("General", "Name and description of the folder.")
         } else {
             (
                 "General",

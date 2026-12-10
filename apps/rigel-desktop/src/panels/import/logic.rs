@@ -353,7 +353,7 @@ pub fn load_github(url: &str, dest: &Path) -> Result<Loaded, String> {
             return read_text_file(&p).map(|t| Loaded::Path(p, t));
         }
     }
-    Err("No Rigel, Postman or OpenAPI collection found in that repository".into())
+    Err("No Rigel, Postman or OpenAPI folder found in that repository".into())
 }
 
 /// Resolve any source to something importable (blocking; run off the UI thread).

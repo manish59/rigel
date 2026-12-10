@@ -1,7 +1,6 @@
-//! Workspace view (ADR 0029): a folder of collections in one sidebar, the Workspace |
-//! Collection toggle, the large-workspace prompt, the filter across collections, the
-//! bulk Postman import, workspace and request exports. A single collection opens
-//! exactly as before.
+//! The project tree (ADR 0035): every top-level folder of a project in one sidebar tree,
+//! no view switch and no prompt, the filter across folders, an empty project, the bulk
+//! Postman import, project and request exports.
 
 use std::path::{Path, PathBuf};
 
@@ -9,7 +8,6 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 
 use super::{open_app, open_view, wait_until};
 use crate::app::AppView;
-use crate::model::SidebarView;
 use crate::ws_view::WsItem;
 
 /// A collection `name` in `dir` with `reqs` requests (`<prefix> <n>`).
@@ -120,7 +118,7 @@ fn foreign_row(view: &Entity<AppView>, cx: &mut VisualTestContext, i: usize, lab
             .iter()
             .position(|it| matches!(it, WsItem::Row(m, r) if *m == i && r.label == label))
     })
-    .unwrap_or_else(|| panic!("no row {label} of collection {i}"))
+    .unwrap_or_else(|| panic!("no row {label} of folder {i}"))
 }
 
 fn member_ix(view: &Entity<AppView>, cx: &mut VisualTestContext, root: &Path) -> usize {
@@ -138,19 +136,22 @@ fn opening_a_workspace_shows_every_collection(cx: &mut TestAppContext) {
     open_workspace(&view, cx, &folder);
     assert_eq!(coll_names(&view, cx), ["Alpha", "Beta"]);
     view.read_with(cx, |v, _| {
-        assert_eq!(v.ws.as_ref().unwrap().root, a, "the first collection opens");
+        assert_eq!(v.ws.as_ref().unwrap().root, a, "the first folder opens");
         assert_eq!(v.ws_request_total(), 5);
         assert!(matches!(v.wsh.items[0], WsItem::Coll(0)));
         assert!(
             v.wsh.items.iter().any(|it| matches!(it, WsItem::Live(_))),
-            "the open collection's rows show under its node"
+            "the open folder's rows show under its node"
         );
-        assert!(!v.ws_large_prompt(), "a small workspace is not large");
     });
     redraw(cx);
     assert!(cx.debug_bounds("ws-coll-0").is_some());
     assert!(cx.debug_bounds("ws-coll-1").is_some());
-    assert!(cx.debug_bounds("sb-view-ws").is_some(), "the toggle shows");
+    assert!(
+        cx.debug_bounds("sb-view").is_none(),
+        "no Project | Folder switch"
+    );
+    assert!(cx.debug_bounds("ws-empty").is_none(), "no empty hint");
     // Expanding Beta lists its requests (from its own index, no switch).
     click(cx, "ws-coll-1");
     let ix = foreign_row(&view, cx, 1, "beta 2");
@@ -162,9 +163,9 @@ fn opening_a_workspace_shows_every_collection(cx: &mut TestAppContext) {
     let _ = b;
 }
 
-/// Alpha has an unsaved draft; clicking a request of Beta opens Beta (the project's
-/// environments in the picker, its request in a tab, a title-bar tab), with no prompt;
-/// back in Alpha the draft is still there and the file on disk untouched.
+/// Alpha has an unsaved draft; clicking a request of Beta makes Beta current (the
+/// project's environments in the picker, its request in a tab next to Alpha's), with no
+/// prompt; back in Alpha the draft is still there and the file on disk untouched.
 #[gpui::test]
 fn a_request_of_another_collection_switches_and_keeps_drafts(cx: &mut TestAppContext) {
     let t = tempfile::tempdir().unwrap();
@@ -205,15 +206,13 @@ fn a_request_of_another_collection_switches_and_keeps_drafts(cx: &mut TestAppCon
                 .map(|e| e.name.as_str())
                 .collect();
         assert_eq!(envs, ["dev", "prod"], "Beta has the project's environments");
-        assert!(v.ws_mode(), "still the workspace view");
-        let tabs: Vec<PathBuf> = v
-            .settings
-            .open_collections
-            .iter()
-            .map(|c| c.path.clone())
-            .collect();
-        assert_eq!(tabs, [a.clone(), b.clone()], "title-bar tabs follow");
-        assert_eq!(v.coll_active(), Some(1));
+        assert!(v.ws_mode(), "still the project tree");
+        let folders: Vec<PathBuf> = v.tabs.iter().filter_map(|t| t.folder.clone()).collect();
+        assert_eq!(
+            folders,
+            [a.clone(), b.clone()],
+            "tabs of both folders stay open"
+        );
     });
     redraw(cx);
     click(cx, "env-switch");
@@ -250,38 +249,46 @@ fn a_request_of_another_collection_switches_and_keeps_drafts(cx: &mut TestAppCon
     let _ = std::fs::remove_file(crate::model::settings_path());
 }
 
-/// The toggle switches views and is remembered for the workspace folder.
+/// A new project with no top-level folder opens on an empty tree with a hint; New
+/// request makes the first folder (`collections/api`) and opens the request in it.
 #[gpui::test]
-fn the_toggle_switches_views(cx: &mut TestAppContext) {
+fn an_empty_project_opens_and_new_request_makes_the_first_folder(cx: &mut TestAppContext) {
     let t = tempfile::tempdir().unwrap();
-    let (folder, _, _) = two(t.path());
+    crate::test_project::make(t.path());
+    let root = rigel_model::portable::canonicalize(t.path()).unwrap();
     let (view, cx) = app(cx, false);
-    open_workspace(&view, cx, &folder);
-    click(cx, "sb-view-coll");
-    view.read_with(cx, |v, _| {
-        assert!(!v.ws_mode());
-        assert!(v.wsh.items.is_empty());
-        let p = v
-            .settings
-            .projects
-            .iter()
-            .find(|w| w.path == folder)
-            .unwrap();
-        assert_eq!(p.view, SidebarView::Collection);
+    let r = root.clone();
+    cx.update(|window, app| view.update(app, |v, cx| v.open_workspace(r, window, cx)));
+    wait_until(cx, "the empty project", |c| {
+        view.read_with(c, |v, _| v.opening.is_none() && v.ws_mode())
     });
-    // (gpui keeps debug bounds of earlier frames: absence is checked on the state.)
+    view.read_with(cx, |v, _| {
+        assert!(!v.has_folder(), "no top-level folder yet");
+        assert_eq!(v.wsh.view.as_ref().map_or(0, |w| w.members.len()), 0);
+        assert!(v.toast.as_deref().is_none_or(|t| !t.contains("collection")));
+    });
+    redraw(cx);
+    assert!(cx.debug_bounds("ws-empty").is_some(), "the hint shows");
     assert!(
-        view.read_with(cx, |v, _| v.in_workspace()),
-        "the toggle stays"
+        cx.debug_bounds("open-card").is_none(),
+        "no 'no folder here' card"
     );
-    click(cx, "sb-view-ws");
-    assert!(view.read_with(cx, |v, _| v.ws_mode()));
+    click(cx, "ws-empty-request");
+    wait_until(cx, "the first folder", |c| {
+        view.read_with(c, |v, _| v.has_folder() && !v.tabs.is_empty())
+    });
+    assert!(root.join("collections/api/rigel.toml").is_file());
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.wsh.view.as_ref().map_or(0, |w| w.members.len()), 1);
+        let api = rigel_model::portable::canonicalize(&root.join("collections/api")).unwrap();
+        assert_eq!(v.ws.as_ref().unwrap().root, api);
+    });
 }
 
-/// More than 15 collections: the banner shows; each of its three buttons does what it
-/// says and the answer is remembered.
+/// Many top-level folders: one tree, no prompt; Run on a folder's menu targets that
+/// folder; its Settings… opens the folder settings.
 #[gpui::test]
-fn the_large_workspace_banner(cx: &mut TestAppContext) {
+fn many_folders_one_tree_run_and_settings(cx: &mut TestAppContext) {
     let t = tempfile::tempdir().unwrap();
     for i in 0..16 {
         coll(
@@ -294,42 +301,56 @@ fn the_large_workspace_banner(cx: &mut TestAppContext) {
     let folder = rigel_model::portable::canonicalize(t.path()).unwrap();
     let (view, cx) = app(cx, false);
     open_workspace(&view, cx, &folder);
-    assert!(view.read_with(cx, |v, _| v.ws_large_prompt()));
+    assert_eq!(
+        view.read_with(cx, |v, _| v
+            .wsh
+            .view
+            .as_ref()
+            .map_or(0, |w| w.members.len())),
+        16
+    );
     redraw(cx);
-    assert!(cx.debug_bounds("ws-large").is_some());
-
-    click(cx, "ws-large-switch");
+    assert!(
+        cx.debug_bounds("ws-coll-15").is_some(),
+        "every folder is drawn"
+    );
+    let labels: Vec<String> = view.read_with(cx, |v, _| {
+        crate::ws_view::coll_menu_items(2, v)
+            .into_iter()
+            .map(|(l, _, _)| l)
+            .collect()
+    });
+    assert!(labels.iter().any(|l| l == "Settings…"), "{labels:?}");
+    assert!(labels.iter().any(|l| l == "Run folder…"), "{labels:?}");
+    assert!(
+        labels
+            .iter()
+            .all(|l| !l.to_lowercase().contains("collection")),
+        "{labels:?}"
+    );
+    let project: Vec<String> = crate::ws_view::project_menu_items()
+        .into_iter()
+        .map(|(l, _, _)| l)
+        .collect();
+    assert!(project.iter().any(|l| l == "Run project…"), "{project:?}");
+    // Settings… of the third folder: it becomes current and its settings open.
+    cx.update(|window, app| {
+        view.update(app, |v, cx| {
+            v.run_ws_act(crate::ws_view::WsAct::Settings(2), window, cx)
+        })
+    });
+    wait_until(cx, "the folder settings", |c| {
+        view.read_with(c, |v, _| {
+            v.tools.open == Some(crate::panels::host::Tool::Settings)
+        })
+    });
     view.read_with(cx, |v, _| {
-        assert!(!v.ws_mode(), "Switch: Collection view");
-        assert!(!v.ws_large_prompt());
-    });
-
-    // Ask again (as for a new workspace), then Keep.
-    let reset = |v: &mut AppView| {
-        if let Some(p) = v.settings.projects.iter_mut().find(|w| w.path == folder) {
-            p.large_answered = false;
-            p.view = SidebarView::Workspace;
-        }
-    };
-    view.update(cx, |v, cx| {
-        reset(v);
-        v.rebuild_rows(cx);
-    });
-    click(cx, "ws-large-keep");
-    view.read_with(cx, |v, _| {
-        assert!(v.ws_mode(), "Keep: Workspace view");
-        assert!(!v.ws_large_prompt());
-    });
-
-    view.update(cx, |v, cx| {
-        reset(v);
-        v.rebuild_rows(cx);
-    });
-    click(cx, "ws-large-never");
-    view.read_with(cx, |v, _| {
-        assert!(v.ws_mode());
-        assert!(!v.settings.ask_large_workspace, "never asks again");
-        assert!(!v.ws_large_prompt());
+        let w = v.wsh.view.as_ref().unwrap();
+        assert_eq!(
+            v.ws.as_ref().unwrap().root,
+            w.members[2].root,
+            "the folder is current"
+        );
     });
 }
 
@@ -365,7 +386,7 @@ fn the_filter_searches_every_collection(cx: &mut TestAppContext) {
             .iter()
             .filter(|it| matches!(it, WsItem::Coll(_)))
             .count();
-        assert_eq!(colls, 1, "only collections with matches");
+        assert_eq!(colls, 1, "only folders with matches");
         assert!(matches!(v.wsh.items[0], WsItem::Coll(1)));
     });
     // A query in both: both nodes.
@@ -411,7 +432,7 @@ fn bulk_postman_import_opens_a_workspace(cx: &mut TestAppContext) {
     redraw(cx);
     assert!(
         cx.debug_bounds("bulk-row-2").is_some(),
-        "three collections previewed"
+        "three folders previewed"
     );
     click(cx, "bulk-import-go");
     loaded(&view, cx);
@@ -433,34 +454,28 @@ fn bulk_postman_import_opens_a_workspace(cx: &mut TestAppContext) {
     let toast = view
         .read_with(cx, |v, _| v.toast.clone())
         .unwrap_or_default();
-    assert!(toast.contains("Imported 3 collections"), "{toast}");
+    assert!(toast.contains("Imported 3 folders"), "{toast}");
     assert!(
-        toast.contains("Staging") && toast.contains("shared by every collection"),
+        toast.contains("Staging") && toast.contains("shared by every folder"),
         "{toast}"
     );
 }
 
-/// Opening one collection: Collection view exactly as before (no toggle, no banner,
-/// no workspace lines).
+/// A project that is itself its only folder: the tree shows that one folder; no switch.
 #[gpui::test]
-fn a_single_collection_is_unchanged(cx: &mut TestAppContext) {
-    // A collection that is its own project (ADR 0030: a collection below a project root
-    // shows in Project view).
+fn a_project_that_is_one_folder(cx: &mut TestAppContext) {
     let t = tempfile::tempdir().unwrap();
     let a = coll(&t.path().join("alpha"), "Alpha", "alpha", 2);
     crate::test_project::make(&a);
     let (view, cx) = open_app(cx, &a);
     redraw(cx);
     view.read_with(cx, |v, _| {
-        assert!(v.wsh.view.is_none());
-        assert!(!v.ws_mode());
-        assert!(v.wsh.items.is_empty());
-        assert!(!v.ws_large_prompt());
-        assert!(!v.in_workspace());
+        assert!(v.ws_mode());
+        assert!(v.has_folder());
+        assert_eq!(v.wsh.view.as_ref().map_or(0, |w| w.members.len()), 1);
     });
     assert!(cx.debug_bounds("sb-view").is_none());
-    assert!(cx.debug_bounds("ws-large").is_none());
-    assert!(cx.debug_bounds("ws-coll-0").is_none());
+    assert!(cx.debug_bounds("ws-empty").is_none());
 }
 
 /// Export workspace (header button) and Export request… (context menu): files written,

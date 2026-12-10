@@ -421,8 +421,8 @@ impl Render for SafetyView {
 pub(crate) fn needs_collection(what: &str, p: Palette) -> AnyElement {
     empty_state_i(
         "folder-open",
-        "No collection open",
-        &format!("Open a collection to {what}."),
+        "No project open",
+        &format!("Open a project to {what}."),
         None,
         p,
     )

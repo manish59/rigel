@@ -18,7 +18,7 @@ use crate::panels::vcs::VcsView;
 /// The cases of this suite.
 pub fn cases() -> Vec<Case> {
     crate::qa_cases![
-        ("O1.1", "Clone a collection by URL (file://)", o1_1),
+        ("O1.1", "Clone a folder by URL (file://)", o1_1),
         ("O1.2", "Git panel: request changes, commit and push", o1_2),
         (
             "O1.3",
@@ -174,7 +174,7 @@ async fn o1_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
     // the other.
     let data = data.canonicalize().unwrap_or(data);
     let ok = q
-        .wait(cx, "the cloned collection to open", 30, move |v, _| {
+        .wait(cx, "the cloned folder to open", 30, move |v, _| {
             v.opening.is_none()
                 && v.ws.as_ref().is_some_and(|w| {
                     w.root.canonicalize().is_ok_and(|r| r.starts_with(&data))
@@ -185,7 +185,7 @@ async fn o1_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
     q.check("the clone opened from the app's data folder", ok);
     let rows = q.read(cx, |v, _| v.rows.len()).unwrap_or(0);
     q.check(
-        format!("the sidebar lists the collection ({rows} rows)"),
+        format!("the sidebar lists the project ({rows} rows)"),
         rows >= 4,
     );
     q.shot(cx, "cloned").await;

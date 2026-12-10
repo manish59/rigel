@@ -265,7 +265,7 @@ impl MockView {
             return;
         }
         let Some(root) = self.root.clone() else {
-            self.status = Some("Cannot record: open a collection first".into());
+            self.status = Some("Cannot record: open a project first".into());
             cx.notify();
             return;
         };
@@ -415,7 +415,7 @@ impl MockView {
                     Err(e) => {
                         this.loaded = None;
                         this.routes.clear();
-                        this.status = Some(format!("Cannot load the collection: {e}"));
+                        this.status = Some(format!("Cannot load the project: {e}"));
                     }
                 }
                 cx.notify();
@@ -531,7 +531,7 @@ impl MockView {
             return;
         }
         let Some(l) = &self.loaded else {
-            self.status = Some("Open a collection or a spec first".into());
+            self.status = Some("Open a project or a spec first".into());
             cx.notify();
             return;
         };
@@ -545,7 +545,7 @@ impl MockView {
         };
         let mut mock = Mock::new(&l.collection, &l.dir);
         if mock.is_empty() {
-            self.status = Some("The collection has no saved examples to serve".into());
+            self.status = Some("The project has no saved examples to serve".into());
             cx.notify();
             return;
         }
@@ -789,7 +789,7 @@ impl MockView {
                 .as_ref()
                 .and_then(|r| r.file_name())
                 .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "No collection".into()),
+                .unwrap_or_else(|| "No folder".into()),
             Source::File(n) => n.clone(),
         };
         let url = self.base_url();
@@ -905,7 +905,7 @@ impl MockView {
                     p,
                 )
                 .tooltip(crate::ui::tip(
-                    "Send the collection once to the real API and save each response as an example (secrets redacted)",
+                    "Send the project once to the real API and save each response as an example (secrets redacted)",
                 ))
                 .on_click(cx.listener(|this, _, _, cx| this.record(cx))),
             )
@@ -920,7 +920,7 @@ impl MockView {
                     p,
                 )
                 .tooltip(crate::ui::tip(
-                    "Serve an OpenAPI spec, Postman collection, HAR file or collection folder",
+                    "Serve an OpenAPI spec, Postman collection, HAR file or folder",
                 ))
                 .on_click(cx.listener(|this, _, _, cx| this.pick_file(cx))),
             )
@@ -934,7 +934,7 @@ impl MockView {
                     false,
                     p,
                 )
-                .tooltip(crate::ui::tip("Reload the collection's examples"))
+                .tooltip(crate::ui::tip("Reload the project's examples"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     if this.running.is_none() {
                         this.use_collection(cx)
@@ -996,7 +996,7 @@ impl MockView {
             } else if self.loaded.is_none() {
                 (
                     "Nothing to serve",
-                    "Open a collection with saved examples, or use Mock from file (OpenAPI, Postman, HAR), then start the server.",
+                    "Open a project with saved examples, or use Mock from file (OpenAPI, Postman, HAR), then start the server.",
                 )
             } else {
                 (

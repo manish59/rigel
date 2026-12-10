@@ -24,7 +24,7 @@ pub struct OutLine {
 /// The lines one script printed, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
-    /// "Collection · Pre-request", "Folder Users · Tests", "Request · Tests", "Rigel".
+    /// "Service folder · Pre-request", "Folder Users · Tests", "Request · Tests", "Rigel".
     pub title: String,
     /// Its lines.
     pub lines: Vec<OutLine>,
@@ -58,7 +58,7 @@ fn title_of(source: Option<&str>) -> String {
         _ => (src, ""),
     };
     let owner = if owner == "collection" {
-        "Collection".to_owned()
+        "Service folder".to_owned()
     } else if owner == "request" {
         "Request".to_owned()
     } else if let Some(name) = owner.strip_prefix("folder ") {
@@ -290,7 +290,7 @@ mod tests {
         assert_eq!(
             titles,
             [
-                "Collection · Pre-request",
+                "Service folder · Pre-request",
                 "Folder Users · Pre-request",
                 "Request · Pre-request",
                 "Request · Tests"

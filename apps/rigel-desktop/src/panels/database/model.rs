@@ -920,7 +920,7 @@ pub fn field_hint(kind: &str, field: Field, existing_secret: bool) -> String {
         Field::File => "e.g. /path/to/app.sqlite".into(),
         Field::User => "e.g. app_user".into(),
         Field::Password if existing_secret => "e.g. DB_PASSWORD (name of a secret variable)".into(),
-        Field::Password => "saved in the OS keychain, never in the collection".into(),
+        Field::Password => "saved in the OS keychain, never in the project".into(),
         Field::Url if existing_secret => "e.g. DB_URL (name of a secret variable)".into(),
         Field::Url if kind == "redis" => {
             "e.g. redis://user:pass@host:6379 (saved in the keychain)".into()
@@ -1508,7 +1508,7 @@ pub fn is_db_kind(kind: &str) -> bool {
 
 /// An item names a connection that has no `databases/<name>.toml` in its collection.
 pub fn missing_conn_message(name: &str) -> String {
-    format!("Connection '{name}' is not in this collection")
+    format!("Connection '{name}' is not in this project")
 }
 
 pub fn missing_var_message(var: &str, env: Option<&str>) -> String {

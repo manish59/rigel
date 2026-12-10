@@ -39,9 +39,9 @@ impl Format {
     /// Label for the picker.
     pub fn label(self) -> &'static str {
         match self {
-            Format::Postman => "Postman Collection v2.1",
+            Format::Postman => "Postman Folder v2.1",
             Format::Insomnia => "Insomnia v4",
-            Format::Bruno => "Bruno collection",
+            Format::Bruno => "Bruno folder",
             Format::Curl => "cURL commands",
             Format::OpenApi => "OpenAPI 3.1 (JSON)",
             Format::OpenApiYaml => "OpenAPI 3.1 (YAML)",
@@ -169,7 +169,7 @@ fn export_clean(c: &Collection, format: Format, env: Option<&str>) -> Output {
         Format::PostmanEnv => {
             let mut warnings = Vec::new();
             if c.environments.is_empty() {
-                warnings.push("this collection has no environments to export".into());
+                warnings.push("this project has no environments to export".into());
             }
             let mut used = std::collections::HashSet::new();
             for env in &c.environments {

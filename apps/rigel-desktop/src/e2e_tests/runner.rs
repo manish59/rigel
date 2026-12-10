@@ -260,7 +260,7 @@ async fn run_folder_from_the_sidebar_menu(cx: &mut TestAppContext) {
     assert_eq!(
         r.read_with(vcx, |r, _| r.folder_list()),
         vec![
-            (None, "Whole collection".to_owned(), 0),
+            (None, "Whole folder".to_owned(), 0),
             (Some("one".to_owned()), "One".to_owned(), 1),
             (Some("one/two".to_owned()), "Two".to_owned(), 2),
         ]
@@ -304,9 +304,9 @@ async fn run_folder_from_the_sidebar_menu(cx: &mut TestAppContext) {
     vcx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::default());
     vcx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::default());
     vcx.run_until_parked();
-    let i = menu_ix(&view, vcx, "Run collection…");
+    let i = menu_ix(&view, vcx, "Run folder…");
     click(vcx, &format!("ctx-{i}"));
-    wait_until(vcx, "the runner on the whole collection", |c| {
+    wait_until(vcx, "the runner on the whole folder", |c| {
         runner(&view, c).is_some_and(|r| r.read_with(c, |r, _| r.qa_state().1.is_none()))
     });
 }

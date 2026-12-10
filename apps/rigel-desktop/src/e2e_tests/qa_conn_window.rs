@@ -174,7 +174,7 @@ async fn qa_i11_grid_and_test_each_cell(cx: &mut TestAppContext) {
             "broken",
             "bus"
         ],
-        "only the open collection"
+        "only the open project"
     );
     let envs = win.read_with(vcx, |w, _| {
         w.grid()

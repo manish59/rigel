@@ -40,11 +40,18 @@ const SYNC_FILTER_NODES: usize = 5_000;
 /// Number of root renders (diagnostics for the idle benchmark).
 pub static RENDERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// An open collection.
+/// The open project (ADR 0035): its environments, connections, trust and run values,
+/// and the **current top-level folder** (on disk a collection, `collections/<service>/`).
+///
+/// Every top-level folder of the project is in the sidebar tree (`wsh.view.members`,
+/// `ws_view.rs`), each with its own index. The current one is the folder of the active
+/// tab (or of the last sidebar action); its index is mirrored here so request, send and
+/// panel code can keep reading `root`/`index`/`tree`. Switching it is instant
+/// ([`AppView::switch_folder`]): no tab closes and nothing is re-read.
 pub struct Workspace {
-    /// Collection root directory.
+    /// Root of the current top-level folder; the project root while the project has none.
     pub root: PathBuf,
-    /// Sidebar index (shared: background revalidation reads it without a copy).
+    /// Sidebar index of the current folder (shared: revalidation reads it without a copy).
     pub index: Arc<WorkspaceIndex>,
     /// Flat search index of `index` for the sidebar rows and filter.
     pub tree: Arc<crate::sidebar_index::TreeIndex>,
@@ -64,7 +71,7 @@ pub struct Workspace {
     pub run: Vec<Variable>,
     /// Git branch, if the root is in a repository.
     pub branch: Option<String>,
-    /// Workspace trust (restricted until the user trusts the collection).
+    /// Trust of the project (restricted until the user trusts it; covers every folder).
     pub trust: crate::trust::WorkspaceTrust,
 }
 
@@ -93,8 +100,10 @@ pub struct Live {
 pub struct Tab {
     /// Unique id.
     pub id: u64,
-    /// Request path in the collection (`None` for scratch requests).
+    /// Request path inside its top-level folder (`None` for scratch requests).
     pub src: Option<String>,
+    /// Root of the top-level folder `src` belongs to (`None` for scratch requests).
+    pub folder: Option<PathBuf>,
     /// Display title.
     pub title: String,
     /// Method for the badge.
@@ -233,8 +242,8 @@ pub enum AfterUnsaved {
     Quit,
     /// Open another collection.
     Open(PathBuf),
-    /// Close this collection's title-bar tab (see `coll_tabs.rs`).
-    Close(PathBuf),
+    /// Close the project (see `coll_tabs.rs`).
+    Close,
 }
 
 /// Inline rename state.
@@ -387,8 +396,7 @@ pub struct AppView {
     reval_running: Option<u64>,
     /// A slow background re-scan is running ("Refreshing" in the status bar).
     pub(crate) reval_shown: bool,
-    /// The project switcher in the title bar: transient UI state (the list of open
-    /// collections itself is `settings.open_collections`).
+    /// The project switcher in the title bar: transient UI state.
     pub(crate) colls: crate::coll_tabs::CollTabsUi,
     /// The navigation rail and its sidebar sections (`rail.rs`, ADR 0032).
     pub(crate) nav: crate::rail::NavState,
@@ -627,9 +635,9 @@ impl AppView {
         if let Some(root) = root {
             this.open_workspace(root, window, cx);
         } else if !ephemeral && !cfg!(test) {
-            // The collection tabs of the last run come back; the active one opens.
-            // (Tests call `restore_collection_tabs` themselves.)
-            this.restore_collection_tabs(window, cx);
+            // The project open at quit opens again.
+            // (Tests call `restore_last_project` themselves.)
+            this.restore_last_project(window, cx);
         }
         this
     }
@@ -722,13 +730,46 @@ impl AppView {
 
     // ---- workspace ---------------------------------------------------------
 
-    /// Open a collection folder: index from cache, session restore,
-    /// background revalidation. The window has already painted.
+    /// Open a project, given its root or one of its top-level folders: index from cache,
+    /// session restore, background revalidation. The window has already painted.
     ///
-    /// With unsaved tabs open it asks first (Save all / Discard / Cancel),
-    /// unless their drafts are safely in the session store (they come back when
-    /// the collection's title-bar tab is activated again).
+    /// A top-level folder of the project already open only becomes the current folder
+    /// (instant, nothing closes). Another project asks first when tabs have unsaved
+    /// changes (Save all / Discard / Cancel), unless their drafts are safely in the
+    /// session store (they come back when the project opens again).
     pub fn open_workspace(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.opening.is_none() && self.ws.is_some() {
+            let canon = rigel_model::portable::canonicalize(&root).unwrap_or(root.clone());
+            if self.ws_member_ix(&canon).is_some() {
+                self.switch_folder(&canon, cx);
+                self.after_open_new_collection(&canon, window, cx);
+                cx.notify();
+                return;
+            }
+            // A top-level folder just made in this project (import, new folder): it
+            // joins the tree.
+            let project = self.ws.as_ref().map(|w| w.project.project_root.clone());
+            if !self.is_scratch()
+                && project.is_some_and(|p| canon.starts_with(&p) && canon != p)
+                && rigel_workspace::is_collection(&canon)
+            {
+                let name = std::fs::read_to_string(canon.join(rigel_model::fs::COLLECTION_FILE))
+                    .ok()
+                    .and_then(|t| toml::from_str::<rigel_model::CollectionMeta>(&t).ok())
+                    .map(|m| m.name)
+                    .unwrap_or_default();
+                self.ws_adopt(&canon, &name, cx);
+                self.after_open_new_collection(&canon, window, cx);
+                return;
+            }
+            if self
+                .ws
+                .as_ref()
+                .is_some_and(|w| w.project.project_root == canon)
+            {
+                return;
+            }
+        }
         let count = self.dirty_count();
         // Scratch tabs are kept in the session store, so leaving needs no prompt.
         if self.ws.is_some() && count > 0 && !self.is_scratch() && !self.drafts_parked(cx) {
@@ -740,6 +781,11 @@ impl AppView {
             return;
         }
         self.open_workspace_now(root, window, cx);
+    }
+
+    /// Make a running re-scan of the current folder stale (its result is ignored).
+    pub(crate) fn reval_bump(&mut self) {
+        self.reval_gen += 1;
     }
 
     /// Make any running open stale (its result is then ignored).
@@ -759,8 +805,6 @@ impl AppView {
         // Windows: `C:\…`, not `\\?\C:\…`, in titles, recents and session keys.
         let root = rigel_model::portable::canonicalize(&root).unwrap_or(root);
         let cache_dir = self.cache_dir.clone();
-        let session_path = session_file(&cache_dir, &root);
-        let legacy_path = cache_dir.join("session.bin");
         let r2 = root.clone();
         self.open_gen += 1;
         let gen_ = self.open_gen;
@@ -783,6 +827,19 @@ impl AppView {
                     rigel_workspace::FindLimits::default(),
                     &cancel2,
                 );
+                // A project without any top-level folder yet opens as it is: an empty
+                // tree with "New folder", "New request" and "Import…" (ADR 0035).
+                if found.found.is_empty()
+                    && let Some(pr) = rigel_model::project::find_project(&r2)
+                {
+                    let same =
+                        pr == r2 || rigel_model::portable::canonicalize(&pr).is_ok_and(|p| p == r2);
+                    if same {
+                        return load_project(&r2, false, &cache_dir, ephemeral);
+                    }
+                    // A folder inside a project with nothing in it: the project opens.
+                    return Opened::Project(pr);
+                }
                 // A folder of projects (each collection in its own) shows the chooser; any
                 // other folder outside a project is asked to become one (ADR 0033).
                 let ask = rigel_model::project::find_project(&r2).is_none()
@@ -793,48 +850,7 @@ impl AppView {
                             .any(|c| rigel_model::project::find_project(&c.root).is_none()));
                 return Opened::NotACollection(found, ask);
             }
-            // The sidebar shows from the cached index first; the legacy
-            // migration (a walk of the whole tree) runs in the first
-            // revalidation, which then picks up what it converted.
-            let idx = match WorkspaceIndex::open(&r2, &cache_dir) {
-                Ok((i, _fresh)) => {
-                    let tree = Arc::new(crate::sidebar_index::TreeIndex::build(&i));
-                    (Arc::new(i), tree)
-                }
-                Err(e) => return Opened::Failed(e.to_string()),
-            };
-            let mut session = rigel_workspace::load_session(&session_path);
-            if session.tabs.is_empty() {
-                // Sessions written before they were keyed per collection.
-                let old = rigel_workspace::load_session(&legacy_path);
-                if old.collections.first() == Some(&r2) {
-                    session = old;
-                }
-            }
-            // A collection lives in a project (ADR 0030); outside one, offer to create it.
-            let Ok(project) = rigel_model::project::context_for(&r2) else {
-                return Opened::NotInProject;
-            };
-            let mut envs = load_envs(&r2);
-            crate::panels::env::host::fill_workspace_secrets(&r2, &mut envs);
-            let overlays = load_overlays(&project, &envs);
-            let branch = rigel_vcs::Repo::open(&r2)
-                .ok()
-                .and_then(|r| r.current_branch());
-            let trust = if ephemeral {
-                crate::trust::WorkspaceTrust::session_trusted(&r2)
-            } else {
-                crate::trust::WorkspaceTrust::open(&r2)
-            };
-            Opened::Ready(Box::new(Loaded {
-                idx,
-                session,
-                envs,
-                branch,
-                trust,
-                project,
-                overlays,
-            }))
+            load_project(&r2, true, &cache_dir, ephemeral)
         });
         self.begin_opening(&root, gen_, cancel, window, cx);
         cx.spawn_in(window, async move |this, cx| {
@@ -865,9 +881,12 @@ impl AppView {
         let loaded = match res {
             Opened::Ready(l) => l,
             Opened::Failed(message) => {
-                self.coll_open_failed(&root);
                 self.open_failed(root, message, window, cx);
-                self.coll_drop_closed(cx);
+                return;
+            }
+            Opened::Project(project_root) => {
+                self.opening = None;
+                self.open_workspace_now(project_root, window, cx);
                 return;
             }
             Opened::NotInProject => {
@@ -877,7 +896,6 @@ impl AppView {
                     collection: true,
                 });
                 self.restore_window_title(window);
-                self.coll_drop_closed(cx);
                 cx.notify();
                 return;
             }
@@ -909,7 +927,6 @@ impl AppView {
                     }
                 });
                 self.restore_window_title(window);
-                self.coll_drop_closed(cx);
                 cx.notify();
                 return;
             }
@@ -925,15 +942,13 @@ impl AppView {
             overlays,
         } = *loaded;
         let active_env = self.initial_env(&project, &envs);
-        self.coll_opened(&root, &index.collection_name);
         if !self.ephemeral && !crate::scratch::is_scratch_root(&root) {
             self.settings.push_recent(&root);
             self.settings.push_recent_project(&project.project_root);
         }
+        self.project_opened(&project.project_root);
         self.save_settings();
-        window.set_window_title(&format!("{} — Rigel", index.collection_name.clone()));
-        // Workspace view: the collection being left keeps its tree and folders.
-        self.ws_leaving();
+        window.set_window_title(&format!("{} — Rigel", project.name()));
         self.ws = Some(Workspace {
             root: root.clone(),
             index,
@@ -962,7 +977,6 @@ impl AppView {
         self.rebuild_rows(cx);
         self.restore_session(session, window, cx);
         self.after_open_new_collection(&root, window, cx);
-        self.ws_after_open(&root, window, cx);
         self.revalidate_with(true, cx);
         cx.notify();
     }
@@ -975,6 +989,12 @@ impl AppView {
     /// [`Self::revalidate`]; with `migrate`, first turn earlier `*.ws.toml`
     /// connections into ordinary saved items (once per open).
     fn revalidate_with(&mut self, migrate: bool, cx: &mut Context<Self>) {
+        // The other top-level folders re-scan too (each off the UI thread).
+        self.ws_refresh_members(cx);
+        if !self.has_folder() {
+            // A project without top-level folders: nothing to re-scan here.
+            return;
+        }
         let Some(ws) = &self.ws else { return };
         let (root, index) = (ws.root.clone(), ws.index.clone());
         let cache_dir = self.cache_dir.clone();
@@ -1036,25 +1056,13 @@ impl AppView {
                 {
                     ws.index = Arc::new(new);
                     ws.tree = tree;
+                    let index = ws.index.clone();
                     let changed: Vec<String> =
                         delta.changed.iter().map(|r| r.path.clone()).collect();
                     let removed: Vec<String> = delta.removed;
                     this.rebuild_rows(cx);
-                    // Files changed outside the app: reload clean tabs, ask about edited ones.
-                    this.disk_changed(&changed, cx);
-                    // Refresh titles/methods of open tabs from the new index.
-                    this.sync_tab_titles();
-                    for path in removed {
-                        // Keep the tab (it may hold edits); it becomes a scratch.
-                        for t in this
-                            .tabs
-                            .iter_mut()
-                            .filter(|t| t.src.as_ref() == Some(&path))
-                        {
-                            t.src = None;
-                            t.dirty = true;
-                        }
-                    }
+                    this.folder_files_changed(&root, &changed, &removed, cx);
+                    this.sync_tab_titles(&root, &index);
                     cx.notify();
                 }
             })
@@ -1063,16 +1071,44 @@ impl AppView {
         .detach();
     }
 
-    fn sync_tab_titles(&mut self) {
-        let Some(ws) = &self.ws else { return };
+    /// Request files of the top-level folder `root` changed on disk (`changed`) or went
+    /// away (`removed`): reload clean tabs, ask about edited ones, refresh tab titles.
+    pub(crate) fn folder_files_changed(
+        &mut self,
+        root: &Path,
+        changed: &[String],
+        removed: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        // Files changed outside the app: reload clean tabs, ask about edited ones.
+        self.disk_changed(root, changed, cx);
+        for path in removed {
+            // Keep the tab (it may hold edits); it becomes a scratch.
+            for t in self
+                .tabs
+                .iter_mut()
+                .filter(|t| t.src.as_ref() == Some(path) && t.folder.as_deref() == Some(root))
+            {
+                t.src = None;
+                t.folder = None;
+                t.dirty = true;
+            }
+        }
+    }
+
+    /// Refresh titles and methods of the clean tabs of `root` from its `index`.
+    pub(crate) fn sync_tab_titles(&mut self, root: &Path, index: &WorkspaceIndex) {
         // By path: a linear scan per tab is 50 tabs x 50k requests.
-        let reqs: HashMap<&str, &rigel_workspace::IndexRequest> = ws
-            .index
+        let reqs: HashMap<&str, &rigel_workspace::IndexRequest> = index
             .requests()
             .into_iter()
             .map(|r| (r.path.as_str(), r))
             .collect();
-        for t in &mut self.tabs {
+        for t in self
+            .tabs
+            .iter_mut()
+            .filter(|t| t.folder.as_deref() == Some(root))
+        {
             if let Some(src) = &t.src
                 && let Some(r) = reqs.get(src.as_str())
                 && !t.dirty
@@ -1303,9 +1339,14 @@ impl AppView {
     // ---- tabs ----------------------------------------------------------------
 
     fn push_tab(&mut self, src: Option<String>, req: Request, dirty: bool) -> usize {
+        // A request file belongs to the current top-level folder.
+        let folder = src
+            .as_ref()
+            .and_then(|_| self.ws.as_ref().map(|w| w.root.clone()));
         let t = Tab {
             id: self.next_id,
             src,
+            folder,
             title: if req.name.is_empty() {
                 "Untitled".into()
             } else {
@@ -1327,13 +1368,22 @@ impl AppView {
         self.push_tab(src, req, dirty)
     }
 
-    /// Open (or focus) the tab for a collection request.
-    pub fn open_request(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ix) = self
-            .tabs
+    /// The tab of request `src` of the top-level folder at `root`, if open.
+    pub fn find_tab(&self, root: &Path, src: &str) -> Option<usize> {
+        self.tabs
             .iter()
-            .position(|t| t.src.as_deref() == Some(path))
-        {
+            .position(|t| t.src.as_deref() == Some(src) && t.folder.as_deref() == Some(root))
+    }
+
+    /// The tab of request `src` of the current top-level folder, if open.
+    pub fn find_tab_here(&self, src: &str) -> Option<usize> {
+        let root = self.ws.as_ref()?.root.as_path();
+        self.find_tab(root, src)
+    }
+
+    /// Open (or focus) the tab for request `path` of the current top-level folder.
+    pub fn open_request(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.find_tab_here(path) {
             self.activate(ix, window, cx);
             return;
         }
@@ -1380,6 +1430,10 @@ impl AppView {
         self.active = ix;
         self.method_open = false;
         self.menu = None;
+        // The current top-level folder follows the active tab (instant, ADR 0035).
+        if let Some(f) = self.tabs[ix].folder.clone() {
+            self.switch_folder(&f, cx);
+        }
         self.ensure_live(ix, window, cx);
         if let Some(live) = &self.tabs[ix].live {
             // Each tab owns its URL input: switching never calls `set_value`.
@@ -1401,7 +1455,10 @@ impl AppView {
         if self.tabs[ix].live.is_some() {
             return;
         }
-        let root = self.ws.as_ref().map(|w| w.root.clone());
+        let root = self.tabs[ix]
+            .folder
+            .clone()
+            .or_else(|| self.ws.as_ref().map(|w| w.root.clone()));
         let t = &mut self.tabs[ix];
         let req = match t.pending.take() {
             Some(r) => r,
@@ -1413,10 +1470,10 @@ impl AppView {
         };
         let id = t.id;
         let dirty = t.dirty;
-        if let Some(src) = t.src.clone()
-            && !self.disk.seen_has(&src)
+        if let (Some(src), Some(root)) = (t.src.clone(), root)
+            && !self.disk.seen_has(&root.join(&src))
         {
-            self.note_disk(&src);
+            self.note_disk(&root, &src);
         }
         let hosted = crate::panels::protocols::tab::ProtoView::hosts(req.kind);
         let proto_req = hosted.then(|| req.clone());
@@ -1948,14 +2005,17 @@ impl AppView {
 
     /// Write tab `ix` to its file (a scratch tab gets a new file at the root).
     fn save_tab(&mut self, ix: usize, cx: &mut Context<Self>) -> Result<(), String> {
-        let root = self
-            .ws
-            .as_ref()
-            .map(|w| w.root.clone())
-            .ok_or("Open a collection first")?;
+        if self.ws.is_none() {
+            return Err("Open a project first".into());
+        }
         if let Some(why) = self.disk_blocks_save(ix) {
             return Err(why);
         }
+        let root = match self.tabs.get(ix).and_then(|t| t.folder.clone()) {
+            Some(r) => r,
+            // A new file goes into the current folder (the first one is made if needed).
+            None => self.ensure_folder(cx)?,
+        };
         let tab = self.tabs.get(ix).ok_or("no such tab")?;
         let req = match (&tab.live, &tab.pending) {
             (Some(l), _) => match &l.proto {
@@ -1978,7 +2038,8 @@ impl AppView {
             None => ops::new_request(&root, "", &req.name, 1, "")?,
         };
         rigel_model::fs::save_request(&root.join(&path), &req).map_err(|e| e.to_string())?;
-        self.note_disk(&path);
+        self.note_disk(&root, &path);
+        self.tabs[ix].folder = Some(root);
         self.mark_saved(ix, path, &req.name, cx);
         self.proto_saved(ix, &req, cx);
         Ok(())
@@ -2029,7 +2090,7 @@ impl AppView {
             return;
         };
         if self.ws.is_none() {
-            self.toast("Open a collection first", cx);
+            self.toast("Open a project first", cx);
             return;
         }
         let folder = tab
@@ -2067,8 +2128,15 @@ impl AppView {
 
     /// Write the active tab to `folder/name` (new folders are created).
     pub fn save_as(&mut self, text: &str, cx: &mut Context<Self>) {
-        let Some(root) = self.root().map(Path::to_owned) else {
+        if self.ws.is_none() {
             return;
+        }
+        let root = match self.ensure_folder(cx) {
+            Ok(r) => r,
+            Err(e) => {
+                self.toast(format!("Save failed: {e}"), cx);
+                return;
+            }
         };
         let ix = self.active;
         let Some((folders, name)) = crate::model::split_save_as(text) else {
@@ -2105,6 +2173,7 @@ impl AppView {
         })();
         match res {
             Ok(path) => {
+                self.tabs[ix].folder = Some(root);
                 self.mark_saved(ix, path, &name, cx);
                 self.toast("Saved", cx);
                 self.expanded.extend(opened);
@@ -2164,13 +2233,21 @@ impl AppView {
                 cx.quit();
             }
             AfterUnsaved::Open(root) => self.open_workspace_now(root, window, cx),
-            AfterUnsaved::Close(root) => self.close_collection_now(&root, window, cx),
+            AfterUnsaved::Close => self.close_project_now(window, cx),
         }
     }
 
-    /// A request or folder moved: keep open tabs attached to its new path.
+    /// A request or folder of the current top-level folder moved: keep its open tabs
+    /// attached to the new path.
     pub fn remap_tabs(&mut self, from: &str, to: &str) {
-        for t in &mut self.tabs {
+        let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
+            return;
+        };
+        for t in self
+            .tabs
+            .iter_mut()
+            .filter(|t| t.folder.as_deref() == Some(root.as_path()))
+        {
             if let Some(n) = t.src.as_deref().and_then(|s| remap_path(s, from, to)) {
                 t.src = Some(n);
             }
@@ -2225,10 +2302,22 @@ impl AppView {
             return None;
         }
         let ws = self.ws.as_ref()?;
+        // The top-level folders the tabs belong to (a tab points into this list).
+        let mut collections: Vec<PathBuf> = Vec::new();
         let tabs = self
             .tabs
             .iter()
             .map(|t| {
+                let collection = match &t.folder {
+                    Some(f) => match collections.iter().position(|c| c == f) {
+                        Some(i) => i,
+                        None => {
+                            collections.push(f.clone());
+                            collections.len() - 1
+                        }
+                    },
+                    None => usize::MAX,
+                };
                 let draft = match &t.live {
                     Some(l) => {
                         let d = l.draft.read(cx);
@@ -2242,7 +2331,7 @@ impl AppView {
                 };
                 TabState {
                     request_path: t.src.clone(),
-                    collection: 0,
+                    collection,
                     draft,
                     scroll: (0.0, 0.0),
                     response: t.resp_ref.clone(),
@@ -2251,11 +2340,15 @@ impl AppView {
             .collect();
         let state = SessionState {
             version: 1,
-            collections: vec![ws.root.clone()],
+            collections,
             tabs,
             active: (!self.tabs.is_empty()).then_some(self.active),
         };
-        Some((session_file(&self.cache_dir, &ws.root), state))
+        // One session per project: tabs of every top-level folder come back together.
+        Some((
+            session_file(&self.cache_dir, &ws.project.project_root),
+            state,
+        ))
     }
 
     /// Persist tabs and drafts (to app data, never into the collection): the
@@ -2308,13 +2401,25 @@ impl AppView {
 
     fn restore_session(&mut self, s: SessionState, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ws) = &self.ws else { return };
-        if s.collections.first() != Some(&ws.root) {
-            return;
-        }
-        // Only the restored tabs' requests (not a map of every request).
+        let project = ws.project.project_root.clone();
+        // Tabs of folders that left the project (moved, deleted) are dropped.
+        let folder_of = |ts: &TabState| -> Option<Option<PathBuf>> {
+            match &ts.request_path {
+                None => Some(None),
+                Some(_) => s
+                    .collections
+                    .get(ts.collection)
+                    .filter(|c| c.starts_with(&project) && c.is_dir())
+                    .map(|c| Some(c.clone())),
+            }
+        };
+        let here = ws.root.clone();
+        // Only the restored tabs' requests of the current folder (titles of the others
+        // follow once their folder has loaded).
         let wanted: HashSet<&str> = s
             .tabs
             .iter()
+            .filter(|t| s.collections.get(t.collection) == Some(&here))
             .filter_map(|t| t.request_path.as_deref())
             .collect();
         let reqs: HashMap<&str, &rigel_workspace::IndexRequest> = if wanted.is_empty() {
@@ -2327,12 +2432,17 @@ impl AppView {
                 .map(|r| (r.path.as_str(), r))
                 .collect()
         };
-        for ts in s.tabs {
+        for ts in &s.tabs {
+            let Some(folder) = folder_of(ts) else {
+                continue;
+            };
+            let ts = ts.clone();
             let (title, method) = match &ts.request_path {
                 Some(p) => reqs
                     .get(p.as_str())
+                    .filter(|_| folder.as_ref() == Some(&here))
                     .map(|r| (r.name.clone(), crate::proto_tab::badge_case(&r.method)))
-                    .unwrap_or_else(|| (p.clone(), "GET".into())),
+                    .unwrap_or_else(|| (title_of_path(p), "GET".into())),
                 None => ("Untitled".into(), "GET".into()),
             };
             let (title, method) = match &ts.draft {
@@ -2345,6 +2455,7 @@ impl AppView {
             self.tabs.push(Tab {
                 id,
                 src: ts.request_path,
+                folder,
                 title,
                 method,
                 pinned: false,
@@ -2437,11 +2548,56 @@ enum Opened {
     NotACollection(rigel_workspace::FindResult, bool),
     /// A collection in no project.
     NotInProject,
+    /// A folder inside this project (with no top-level folder in it): open the project.
+    Project(PathBuf),
     /// Cannot open (the message says why).
     Failed(String),
 }
 
-/// A collection loaded off the UI thread.
+/// Load the project of `root` off the UI thread: `root` is one of its top-level folders
+/// (`folder`), else the project root of a project without any. The session, the trust
+/// and the environments are the project's.
+fn load_project(root: &Path, folder: bool, cache_dir: &Path, ephemeral: bool) -> Opened {
+    // A collection lives in a project (ADR 0030); outside one, offer to create it.
+    let Ok(project) = rigel_model::project::context_for(root) else {
+        return Opened::NotInProject;
+    };
+    // The sidebar shows from the cached index first; the legacy migration (a walk of
+    // the whole tree) runs in the first revalidation, which then picks up what it
+    // converted.
+    let index = if folder {
+        match WorkspaceIndex::open(root, cache_dir) {
+            Ok((i, _fresh)) => i,
+            Err(e) => return Opened::Failed(e.to_string()),
+        }
+    } else {
+        WorkspaceIndex::empty(root, "")
+    };
+    let tree = Arc::new(crate::sidebar_index::TreeIndex::build(&index));
+    let session = rigel_workspace::load_session(&session_file(cache_dir, &project.project_root));
+    let mut envs = load_envs(root);
+    crate::panels::env::host::fill_workspace_secrets(root, &mut envs);
+    let overlays = load_overlays(&project, &envs);
+    let branch = rigel_vcs::Repo::open(root)
+        .ok()
+        .and_then(|r| r.current_branch());
+    let trust = if ephemeral {
+        crate::trust::WorkspaceTrust::session_trusted(&project.project_root)
+    } else {
+        crate::trust::WorkspaceTrust::open(&project.project_root)
+    };
+    Opened::Ready(Box::new(Loaded {
+        idx: (Arc::new(index), tree),
+        session,
+        envs,
+        branch,
+        trust,
+        project,
+        overlays,
+    }))
+}
+
+/// A project loaded off the UI thread.
 struct Loaded {
     idx: (Arc<WorkspaceIndex>, Arc<crate::sidebar_index::TreeIndex>),
     session: SessionState,
@@ -2485,6 +2641,13 @@ pub(crate) fn load_envs(root: &Path) -> Vec<Environment> {
             .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
+}
+
+/// A readable tab title from a request path until its folder's index is known
+/// (`users/get-user.req.toml` → `get-user`).
+fn title_of_path(p: &str) -> String {
+    let file = p.rsplit('/').next().unwrap_or(p);
+    file.strip_suffix(".req.toml").unwrap_or(file).to_owned()
 }
 
 fn status_text(code: u16) -> String {

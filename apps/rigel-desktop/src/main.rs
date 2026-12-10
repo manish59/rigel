@@ -39,6 +39,7 @@ mod outside_files;
 mod palette;
 mod panels;
 mod paths;
+mod project_settings;
 mod project_ui;
 mod proto_tab;
 mod qa;
@@ -96,7 +97,7 @@ fn menus() -> Vec<Menu> {
             items: vec![
                 MenuItem::action("New Project…", NewProject),
                 MenuItem::action("Open Project…", OpenFolder),
-                MenuItem::action("New Collection…", NewCollection),
+                MenuItem::action("New Folder…", NewCollection),
                 MenuItem::action("New Request", NewRequest),
                 MenuItem::action("New Folder", NewFolder),
                 MenuItem::separator(),
@@ -104,7 +105,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Save As…", SaveAs),
                 MenuItem::separator(),
                 MenuItem::action("Import…", ToggleImport),
-                MenuItem::action("Export Collection…", ToggleExport),
+                MenuItem::action("Export Folder…", ToggleExport),
                 MenuItem::separator(),
                 MenuItem::action("Close Tab", CloseTab),
             ],
@@ -127,7 +128,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Toggle Sidebar", ToggleSidebar),
                 MenuItem::action("Toggle Layout", ToggleSplit),
                 MenuItem::separator(),
-                MenuItem::action("Collections", ShowCollections),
+                MenuItem::action("Project", ShowCollections),
                 MenuItem::action("Environments", ShowEnvironments),
                 MenuItem::action("Connections", ShowConnections),
                 MenuItem::action("History", ShowHistory),
@@ -242,7 +243,7 @@ fn main() {
                 root = Some(std::env::var_os("RIGEL_DEMO_ROOT").map_or(dir, PathBuf::from));
             }
             Err(e) => {
-                eprintln!("cannot write demo collection: {e}");
+                eprintln!("cannot write demo folder: {e}");
                 std::process::exit(1);
             }
         }

@@ -101,7 +101,7 @@ impl Plan {
             }
             if !trusted && !root.is_some_and(|r| rigel_model::portable::is_within(f, r)) {
                 return Err(format!(
-                    "{} is outside the collection; the workspace is not trusted, so only \
+                    "{} is outside the project; the workspace is not trusted, so only \
                      files inside it are read",
                     f.display()
                 ));
