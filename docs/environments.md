@@ -58,6 +58,13 @@ There are no collection variables and no globals. `pm.environment.get`,
 `pm.collectionVariables.get` and `pm.globals.get` all use this lookup; their `set`, `unset` and
 `clear` change run values only. The last two exist so Postman scripts run unchanged.
 
+The desktop app uses two words for these (ADR 0035): **Environment** (layer 3) and **From
+earlier steps** (layer 1: what a step or script passes to the next steps, or a value you typed
+with "Use until I close Rigel"); the data row shows as **Test data**. Hovering a `{{name}}`
+names its source and what a click does ("Click to change", "Click to set a value"); a run or a
+new cross test stops on a value nothing gives ("`order_id` is used in step 2 but nothing gives
+it a value"), with Add to environment and Pick a step to pass it.
+
 ## Personal values
 
 `environments/.local/staging.toml` has the same format as `environments/staging.toml`. Its
