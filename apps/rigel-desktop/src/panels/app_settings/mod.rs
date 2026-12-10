@@ -12,7 +12,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use rigel_model::{ProxyMode, ScriptLang, TlsVersion};
 
 use super::request::settings::form::parse_timeout;
-use crate::model::{EDITOR_PX_RANGE, OutsideFiles, ThemeMode};
+use crate::model::{AutosaveMode, EDITOR_PX_RANGE, OutsideFiles, ThemeMode};
 use crate::theme::{font, pal, radius, s};
 use crate::ui::{
     BtnKind, BtnSize, button, field_box, icon, menu_item, reset_link, select_trigger,
@@ -46,6 +46,8 @@ pub enum AppSettingsEvent {
     ReportProblem,
     /// Language of new scripts.
     ScriptLang(ScriptLang),
+    /// When edited requests are saved to their files.
+    Autosave(AutosaveMode),
 }
 
 /// The values shown when the window opens.
@@ -65,6 +67,8 @@ pub struct AppSettingsInit {
     pub open_updates: bool,
     /// Language of new scripts.
     pub script_lang: ScriptLang,
+    /// When edited requests are saved to their files.
+    pub autosave: AutosaveMode,
 }
 
 /// Which text input a field is.
@@ -91,6 +95,7 @@ pub struct AppSettingsView {
     editor_px: f32,
     outside_files: OutsideFiles,
     script_lang: ScriptLang,
+    autosave: AutosaveMode,
     inputs: Vec<(Field, Entity<InputState>, Subscription)>,
     proxy_err: Option<String>,
     timeout_err: Option<String>,
@@ -116,6 +121,7 @@ impl AppSettingsView {
             editor_px: init.editor_px,
             outside_files: init.outside_files,
             script_lang: init.script_lang,
+            autosave: init.autosave,
             inputs: Vec::new(),
             proxy_err: None,
             timeout_err: None,
@@ -321,6 +327,10 @@ impl Section {
 const OUTSIDE_MODES: [OutsideFiles; 3] =
     [OutsideFiles::Ask, OutsideFiles::Copy, OutsideFiles::InPlace];
 
+/// The "Save edits to files automatically" choices, in menu order.
+const AUTOSAVE_MODES: [AutosaveMode; 3] =
+    [AutosaveMode::Pause, AutosaveMode::Switch, AutosaveMode::Off];
+
 /// Network log memory budgets offered (MiB) and their labels.
 const NETLOG_MEM_MB: [u32; 7] = [8, 16, 24, 32, 64, 128, 256];
 const NETLOG_MEM_LABELS: [&str; 7] = [
@@ -335,6 +345,11 @@ fn menu_options(key: &str) -> &'static [&'static str] {
         "channel" => &["Stable", "Beta"],
         "outside" => &["Ask", "Copy into the project", "Use in place"],
         "script_lang" => &["Python", "JavaScript"],
+        "autosave" => &[
+            "After a pause",
+            "When you switch tabs or leave the app",
+            "Off",
+        ],
         "netlog_mem" => &NETLOG_MEM_LABELS,
         _ => &["Default (1.2)", "1.2", "1.3"],
     }
@@ -358,6 +373,12 @@ impl AppSettingsView {
                 let m = OUTSIDE_MODES[ix];
                 self.outside_files = m;
                 cx.emit(AppSettingsEvent::OutsideFiles(m));
+                cx.notify();
+            }
+            "autosave" => {
+                let m = AUTOSAVE_MODES[ix];
+                self.autosave = m;
+                cx.emit(AppSettingsEvent::Autosave(m));
                 cx.notify();
             }
             "netlog_mem" => {
@@ -872,6 +893,22 @@ impl AppSettingsView {
             .position(|m| *m == self.outside_files)
             .unwrap_or(0);
         let outside_ctl = self.select("outside", outside_ix, p, cx);
+        let autosave_ix = AUTOSAVE_MODES
+            .iter()
+            .position(|m| *m == self.autosave)
+            .unwrap_or(0);
+        let autosave_ctl = div()
+            .flex()
+            .items_center()
+            .gap(s(8.))
+            .w_full()
+            .when(autosave_ix != 0, |d| {
+                d.child(
+                    reset_link("autosave-reset", p)
+                        .on_click(cx.listener(|this, _, _, cx| this.choose("autosave", 0, cx))),
+                )
+            })
+            .child(self.select("autosave", autosave_ix, p, cx));
         let log = crate::panels::netlog::service::netlog();
         let mem_mb = log.memory_mb();
         let mem_ix = NETLOG_MEM_MB
@@ -901,6 +938,16 @@ impl AppSettingsView {
                     Some("Applies to requests that do not set their own redirect handling."),
                     false,
                     redirect_ctl,
+                    p,
+                ))
+                .child(settings_row(
+                    "Save edits to files automatically",
+                    Some(
+                        "Saved requests only. A file changed on disk by someone else is never \
+                         overwritten: you choose Reload or Keep mine first.",
+                    ),
+                    false,
+                    autosave_ctl,
                     p,
                 ))
                 .child(settings_row(

@@ -124,6 +124,78 @@ impl AppView {
         })
     }
 
+    /// Rigel rewrote these files of the current folder itself (reorder, rename): the open
+    /// tabs on them take the new bytes as their baseline, so it is not an outside change.
+    pub(crate) fn note_disk_open_tabs(&mut self, paths: &[String]) {
+        let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
+            return;
+        };
+        let open: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|t| t.folder.as_deref() == Some(root.as_path()))
+            .filter_map(|t| t.src.clone())
+            .filter(|s| paths.contains(s))
+            .collect();
+        for s in open {
+            self.note_disk(&root, &s);
+        }
+    }
+
+    /// Forget what was seen of a file no tab has open any more.
+    pub(crate) fn disk_forget_file(&mut self, root: &Path, rel: &str) {
+        let still_open = self
+            .tabs
+            .iter()
+            .any(|t| t.src.as_deref() == Some(rel) && t.folder.as_deref() == Some(root));
+        if !still_open {
+            self.disk.seen.remove(&root.join(rel));
+        }
+    }
+
+    /// Forget the conflict state of a closed tab.
+    pub(crate) fn disk_forget(&mut self, id: u64) {
+        self.disk.conflicts.remove(&id);
+        self.disk.reload.remove(&id);
+    }
+
+    /// Last look before writing tab `ix` to its file: the file on disk must still be the
+    /// version the app last read or wrote. A file that differs (an agent, an editor or
+    /// git wrote it meanwhile, no re-scan has noticed yet) becomes a conflict: nothing is
+    /// written and the banner asks Reload or Keep mine.
+    pub(crate) fn disk_check_before_write(
+        &mut self,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if let Some(why) = self.disk_blocks_save(ix) {
+            return Err(why);
+        }
+        let Some(t) = self.tabs.get(ix) else {
+            return Ok(());
+        };
+        let (Some(src), Some(root)) = (t.src.as_deref(), t.folder.as_deref()) else {
+            return Ok(());
+        };
+        let path = root.join(src);
+        // A file that is gone is simply written again.
+        let Some(now) = file_hash(&path) else {
+            return Ok(());
+        };
+        match self.disk.seen.get(&path) {
+            Some(h) if *h == now => return Ok(()),
+            // A restored draft that was never opened has no baseline; saving it is the
+            // user's explicit act (autosave never takes this path for it).
+            None if t.live.is_none() => return Ok(()),
+            _ => {}
+        }
+        let why =
+            format!("{src} changed on disk since you opened it: choose Reload or Keep mine first");
+        self.disk.conflicts.insert(t.id);
+        cx.notify();
+        Err(why)
+    }
+
     /// Replace the tab's edits with the file on disk.
     pub(crate) fn disk_reload(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.tabs.iter().position(|t| t.id == id) else {
@@ -156,6 +228,8 @@ impl AppView {
             // Acknowledged: this version on disk is the one the user chose to replace.
             self.note_disk(&root, &src);
         }
+        // The edits the user chose to keep are saved by autosave as usual.
+        self.autosave_after_edit(id, cx);
         cx.notify();
     }
 

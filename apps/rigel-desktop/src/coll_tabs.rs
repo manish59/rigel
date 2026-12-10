@@ -89,6 +89,7 @@ impl AppView {
         if self.ws.is_none() {
             return;
         }
+        self.autosave_flush(cx);
         let count = self.dirty_count();
         if count > 0 && !self.is_scratch() && !self.drafts_parked(cx) {
             // The drafts could not be kept: ask, as when quitting.

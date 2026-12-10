@@ -794,6 +794,20 @@ impl AppView {
         }
     }
 
+    /// Test hook: drop request `path` of the current folder onto request `target`.
+    #[cfg(test)]
+    pub(crate) fn drop_for_test(&mut self, path: &str, target: &str, cx: &mut Context<Self>) {
+        if let Some(root) = self.root().map(|r| r.to_owned()) {
+            let d = DragRow {
+                root,
+                path: path.to_owned(),
+                is_folder: false,
+                label: path.to_owned().into(),
+            };
+            self.drop_on(&d, target, false, cx);
+        }
+    }
+
     /// A row was dropped onto `target`.
     fn drop_on(
         &mut self,
@@ -852,6 +866,9 @@ impl AppView {
                 let paths: Vec<&str> = order.iter().map(|(p, _)| p.as_str()).collect();
                 std::sync::Arc::make_mut(&mut ws.index).invalidate(&paths);
             }
+            // Rigel's own `seq` rewrite is not an outside change for open tabs.
+            let paths: Vec<String> = order.iter().map(|(p, _)| p.clone()).collect();
+            self.note_disk_open_tabs(&paths);
             res
         })();
         // Open tabs and saved references follow the file (a failed reorder after a
