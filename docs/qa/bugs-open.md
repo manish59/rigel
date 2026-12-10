@@ -295,3 +295,21 @@ for `localhost`) and say which address failed instead of a bare transport failur
 - **Done when:** a username written in the file stays in the file on save (only fields the user
   marked secret, or passwords, go to the keychain); saving keeps comments and key order
   (`toml_edit`); a test edits only the host of a hand-written connection and diffs the file.
+
+## BUG-022: the Kafka request's Connection tab crams everything into one row
+
+- **Reported:** 2026-12-09 by the owner (screenshot), installed build from `32cbc28`.
+- **Area:** `apps/rigel-desktop/src/panels/protocols/kafka/` (request tab Connection sub-tab);
+  check the other protocol tabs (messaging, Redis, MQTT, …) for the same layout.
+- **What happens:** brokers field, TLS checkbox, the SASL segmented control (No SASL / PLAIN /
+  SCRAM-256 / SCRAM-512 / OAuth), the Schema Registry URL and a second Connect button sit in one
+  row with no labels; placeholders are cut off ("localhost:9092 or {{kafka_br…",
+  "Schema Registry URL, optic…"); the rest of the page is empty. "Item fields" / "events" chips
+  do not say what they mean. Two Connect buttons (top bar and inline).
+- **Fix:** a labelled vertical form (one field per row, full-width inputs, helper text) like the
+  Connections editor; one Connect button (the top bar's) with the status next to it; the
+  connection choice reads "Use a saved connection: events" vs "Custom for this request", and a
+  saved connection shows its values read-only with "Edit in Connections" (connection policy:
+  requests reference connections by name).
+- **Done when:** at 900 px and at the minimum window width every field has a label and an
+  uncut placeholder, there is one Connect button, and a test checks the layout bounds.
