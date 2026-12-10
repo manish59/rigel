@@ -1,0 +1,24 @@
+name = "Search this run's products by name"
+seq = 3
+method = "GET"
+url = "{{base_url}}/catalog/products"
+
+[[params]]
+key = "q"
+value = "{{$runId}}"
+
+[[params]]
+key = "sort"
+value = "price_desc"
+
+[scripts.tests]
+lang = "python"
+code = '''
+b = pm.response.json()
+@pm.test("both run products, the dearer first")
+def _():
+    assert pm.response.code == 200
+    assert b["total"] == 2, str(b["total"])
+    assert b["items"][0]["sku"] == pm.variables.get("po_sku_a"), "A costs more than B"
+    assert b["items"][0]["price_cents"] > b["items"][1]["price_cents"]
+'''

@@ -1,0 +1,43 @@
+name = "Place the order (random card and coupon)"
+seq = 5
+method = "POST"
+url = "{{base_url}}/orders"
+
+[[headers]]
+key = "Idempotency-Key"
+value = "{{fk_idem}}"
+
+[auth]
+type = "bearer"
+token = "{{fk_buyer_token}}"
+
+[body]
+type = "json"
+text = '''
+{"shipping_address": {"name": "{{fk_ship_name}}", "line1": "{{fk_ship_line1}}", "city": "{{fk_ship_city}}", "postal_code": "{{fk_ship_zip}}", "country": "US"}, "payment": {"card_token": "{{fk_card}}"}{{fk_coupon_json}}}
+'''
+
+[scripts.pre_request]
+lang = "python"
+code = '''
+pm.environment.set("fk_idem", "fake-" + pm.faker.uuid())
+pm.environment.set("fk_ship_name", pm.faker.name())
+pm.environment.set("fk_ship_line1", pm.faker.address())
+pm.environment.set("fk_ship_city", pm.faker.city())
+pm.environment.set("fk_ship_zip", pm.faker.digits(5))
+pm.environment.set("fk_card", pm.faker.choice(["tok_visa", "tok_visa", "tok_visa", "tok_mastercard", "tok_declined"]))
+pm.environment.set("fk_coupon_json", pm.faker.choice(["", "", ', "coupon": "WELCOME10"']))
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("201 PENDING")
+def _():
+    assert pm.response.code == 201, pm.response.text()
+    assert pm.response.json()["status"] == "PENDING"
+o = pm.response.json()
+pm.environment.set("fk_order", o["id"])
+pm.environment.set("fk_orders", (pm.variables.get("fk_orders") or "") + "," + o["id"])
+print("order " + o["id"] + " for " + o["email"] + ": $" + str(o["total_cents"] / 100) + " with " + pm.variables.get("fk_card"))
+'''

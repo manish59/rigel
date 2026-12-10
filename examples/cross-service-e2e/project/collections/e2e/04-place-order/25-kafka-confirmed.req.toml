@@ -1,0 +1,29 @@
+name = "Kafka: order.confirmed"
+seq = 25
+kind = "message"
+
+[message]
+source = "kafka:order-events"
+connection = "events"
+
+[message.wait]
+from = "earliest"
+timeout_ms = 15000
+
+[message.wait.filter]
+json_path = "$.order_id"
+json_value = '"{{po_order_id}}"'
+body_contains = "order.confirmed"
+
+[scripts.retry]
+retries = 3
+delay_ms = 1000
+
+[scripts.tests]
+lang = "python"
+code = '''
+m = pm.response.json()["messages"]
+@pm.test("order.confirmed with the total")
+def _():
+    assert len(m) == 1 and m[0]["json"]["total_cents"] == int(pm.variables.get("po_total"))
+'''

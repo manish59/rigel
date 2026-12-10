@@ -1,0 +1,28 @@
+name = "Kafka: inventory.reserved"
+seq = 20
+kind = "message"
+
+[message]
+source = "kafka:inventory-events"
+connection = "events"
+
+[message.wait]
+from = "earliest"
+timeout_ms = 15000
+
+[message.wait.filter]
+json_path = "$.order_id"
+json_value = '"{{po_order_id}}"'
+body_contains = "inventory.reserved"
+
+[scripts.retry]
+retries = 3
+delay_ms = 1000
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("inventory.reserved for the order")
+def _():
+    assert len(pm.response.json()["messages"]) == 1
+'''

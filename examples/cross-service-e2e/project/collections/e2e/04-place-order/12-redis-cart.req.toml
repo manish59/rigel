@@ -1,0 +1,22 @@
+name = "Redis: cart:<user_id> holds sku -> quantity"
+seq = 12
+kind = "db"
+
+[db]
+connection = "cache"
+sql = '''
+SELECT {"op": "hgetall", "target": "cart:{{po_user_id}}"}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+from lib import shop
+rows = pm.response.json()["rows"]
+h = shop.hash_rows(rows)
+@pm.test("hash has A=2 and B=3")
+def _():
+    assert str(h.get(pm.variables.get("po_sku_a"))) == "2", str(rows)
+    assert str(h.get(pm.variables.get("po_sku_b"))) == "3", str(rows)
+    assert len(h) == 2
+'''

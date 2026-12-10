@@ -1,0 +1,19 @@
+name = "Redis: the cache entry lives at most 300 s"
+seq = 6
+kind = "db"
+
+[db]
+connection = "cache"
+sql = '''
+SELECT {"op": "ttl", "target": "product:{{ca_sku}}"}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+from lib import shop
+v = shop.val(pm.response.json()["rows"])
+@pm.test("TTL between 1 and 300")
+def _():
+    assert 0 < int(v) <= 300, str(v)
+'''

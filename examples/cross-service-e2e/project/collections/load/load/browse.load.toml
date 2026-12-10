@@ -1,0 +1,26 @@
+name = "Browse"
+description = "Catalog reads through the gateway: list, search, detail (Redis cache) and categories."
+executor = "vus"
+think = "50ms-200ms"
+timeout_ms = 10000
+
+[target]
+path = "browse"
+
+[[stages]]
+duration = "10s"
+target = 20
+
+[[stages]]
+duration = "40s"
+target = 20
+
+[[stages]]
+duration = "5s"
+target = 0
+
+[[thresholds]]
+expr = "p95<400ms"
+
+[[thresholds]]
+expr = "error_rate<1%"

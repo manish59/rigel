@@ -1,0 +1,22 @@
+# Test services for ShopKit: the desktop "Test services" panel and `rigel services up` read
+# this file. The mail catcher listens on 2525 because the app's notifications service sends
+# to host.docker.internal:2525 (SMTP_PORT in app/.env). `rigel run --capture --smtp ...`
+# in run.sh uses the same port.
+[mail]
+enabled = true
+port = 2525
+
+[sms]
+enabled = false
+
+[webhooks]
+enabled = false
+
+[http]
+port = 18025
+
+[oidc]
+enabled = false
+
+[mock]
+enabled = false

@@ -1,0 +1,19 @@
+name = "Redis: the code expires within 15 minutes"
+seq = 5
+kind = "db"
+
+[db]
+connection = "cache"
+sql = '''
+SELECT {"op": "ttl", "target": "verify:{{sg_email}}"}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+from lib import shop
+v = shop.val(pm.response.json()["rows"])
+@pm.test("TTL is set and at most 900 s")
+def _():
+    assert 0 < int(v) <= 900, str(v)
+'''

@@ -1,0 +1,20 @@
+name = "The cart was emptied by the order"
+seq = 27
+method = "GET"
+url = "{{base_url}}/cart"
+
+[auth]
+type = "bearer"
+token = "{{po_token}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("no items")
+def _():
+    assert pm.response.code == 200 and pm.response.json()["items"] == []
+@pm.test("Redis cart key is gone")
+def _():
+    rows = pm.db.query("cache", 'SELECT {"op": "hgetall", "target": "cart:' + pm.variables.get("po_user_id") + '"}')
+    assert len(rows) == 0, str(rows)
+'''

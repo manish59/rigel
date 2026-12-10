@@ -1,0 +1,31 @@
+name = "Backoffice (OAuth2 client credentials) lists the order"
+seq = 32
+method = "GET"
+url = "{{base_url}}/admin/orders"
+
+[[params]]
+key = "email"
+value = "{{po_email_q}}"
+
+[[params]]
+key = "limit"
+value = "10"
+
+[auth]
+type = "oauth2"
+grant = "client_credentials"
+token_url = "{{base_url}}/oauth/token"
+client_id = "{{backoffice_client_id}}"
+client_secret = "{{backoffice_client_secret}}"
+scope = "orders:read orders:admin"
+
+[scripts.tests]
+lang = "python"
+code = '''
+b = pm.response.json()
+@pm.test("200 and the order is in the list")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    ids = [o["id"] for o in b["items"]]
+    assert pm.variables.get("po_order_id") in ids, str(ids)
+'''

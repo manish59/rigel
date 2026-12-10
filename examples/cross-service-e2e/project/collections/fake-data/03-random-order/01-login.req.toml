@@ -1,0 +1,30 @@
+name = "Log in as a random seeded customer (customer01..50)"
+seq = 1
+method = "POST"
+url = "{{base_url}}/auth/login"
+
+[body]
+type = "json"
+text = '''
+{"email": "{{fk_buyer}}", "password": "{{customer_password}}"}
+'''
+
+[[extract]]
+name = "fk_buyer_token"
+from = "json"
+path = "access_token"
+
+[scripts.pre_request]
+lang = "python"
+code = '''
+n = pm.faker.int(1, 50)
+pm.environment.set("fk_buyer", "customer" + ("0" if n < 10 else "") + str(n) + "@shop.test")
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("200")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+'''

@@ -1,0 +1,24 @@
+name = "Update the shipping address (PATCH)"
+seq = 31
+method = "PATCH"
+url = "{{base_url}}/orders/{{po_order_id}}"
+
+[auth]
+type = "bearer"
+token = "{{po_token}}"
+
+[body]
+type = "json"
+text = '''
+{"shipping_address": {"name": "{{po_ship_name}}", "line1": "{{po_ship_line1}}", "city": "Springfield", "postal_code": "{{po_ship_zip}}", "country": "US"}}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("200 and the database has the new city")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    row = pm.db.one("orders-db", "SELECT shipping_address->>'city' AS city FROM orders WHERE id = $1", [pm.variables.get("po_order_id")])
+    assert row["city"] == "Springfield", str(row)
+'''

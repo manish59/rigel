@@ -1,0 +1,22 @@
+name = "IDOR: Bob changes Alice's address: 404"
+seq = 8
+method = "PATCH"
+url = "{{base_url}}/orders/{{sec_order}}"
+
+[auth]
+type = "bearer"
+token = "{{sec_b_token}}"
+
+[body]
+type = "json"
+text = '''
+{"shipping_address": {"name": "Eve", "line1": "1 Evil St", "city": "Nowhere", "postal_code": "00000", "country": "US"}}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("status 404")
+def _():
+    assert pm.response.code == 404, pm.response.text()
+'''

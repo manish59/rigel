@@ -1,0 +1,17 @@
+name = "Viewer can read (GET is public)"
+seq = 15
+method = "GET"
+url = "{{base_url}}/catalog/products/{{ca_sku}}"
+
+[auth]
+type = "basic"
+username = "{{viewer_user}}"
+password = "{{viewer_password}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("200")
+def _():
+    assert pm.response.code == 200
+'''

@@ -1,0 +1,23 @@
+name = "Add the sold-out seeded product: 409"
+seq = 2
+method = "POST"
+url = "{{base_url}}/cart/items"
+
+[auth]
+type = "bearer"
+token = "{{un_token}}"
+
+[body]
+type = "json"
+text = '''
+{"sku": "TEST-SOLDOUT", "quantity": 1}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("status 409 insufficient_stock")
+def _():
+    assert pm.response.code == 409, pm.response.text()
+    assert pm.response.json()["error"]["code"] == "insufficient_stock", pm.response.text()
+'''

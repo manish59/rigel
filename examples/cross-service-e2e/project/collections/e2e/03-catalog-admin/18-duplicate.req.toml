@@ -1,0 +1,27 @@
+name = "Creating the same SKU again is 409 sku_taken"
+seq = 18
+method = "POST"
+url = "{{base_url}}/catalog/products"
+
+[auth]
+type = "basic"
+username = "{{admin_user}}"
+password = "{{admin_password}}"
+
+[body]
+type = "json"
+text = '''
+{"sku": "{{ca_sku}}", "name": "dup", "description": "dup", "category": "toys", "price_cents": 100, "stock": 1}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("409 and error code sku_taken")
+def _():
+    assert pm.response.json()["error"]["code"] == "sku_taken", pm.response.text()
+
+@pm.test("status 409")
+def _():
+    assert pm.response.code == 409
+'''

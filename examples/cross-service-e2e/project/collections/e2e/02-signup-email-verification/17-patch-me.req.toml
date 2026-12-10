@@ -1,0 +1,33 @@
+name = "PATCH /auth/me renames the user"
+seq = 17
+method = "PATCH"
+url = "{{base_url}}/auth/me"
+
+[auth]
+type = "bearer"
+token = "{{sg_token}}"
+
+[body]
+type = "json"
+text = '''
+{"name": "{{sg_new_name}}"}
+'''
+
+[scripts.pre_request]
+lang = "python"
+code = '''
+pm.environment.set("sg_new_name", pm.faker.name() + " (renamed)")
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("200 with the new name")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert pm.response.json()["name"] == pm.variables.get("sg_new_name")
+@pm.test("identity-db has the new name")
+def _():
+    row = pm.db.one("identity-db", "SELECT name FROM users WHERE email = $1", [pm.variables.get("sg_email")])
+    assert row["name"] == pm.variables.get("sg_new_name")
+'''

@@ -1,0 +1,31 @@
+name = "Admin lists users (Basic): both run users are present"
+seq = 23
+method = "GET"
+url = "{{base_url}}/users"
+
+[[params]]
+key = "limit"
+value = "100"
+
+[[params]]
+key = "offset"
+value = "0"
+
+[auth]
+type = "basic"
+username = "{{admin_user}}"
+password = "{{admin_password}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+b = pm.response.json()
+@pm.test("200 with items and total")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert b["total"] >= 52 and len(b["items"]) > 0
+@pm.test("the same data is in identity-db (count of this run's users)")
+def _():
+    row = pm.db.one("identity-db", "SELECT count(*) AS n FROM users WHERE email LIKE $1", ["run-" + pm.run.id + "+%"])
+    assert int(row["n"]) == 2, str(row)
+'''

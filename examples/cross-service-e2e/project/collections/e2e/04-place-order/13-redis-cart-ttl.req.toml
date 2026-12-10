@@ -1,0 +1,19 @@
+name = "Redis: the cart expires in at most 7 days"
+seq = 13
+kind = "db"
+
+[db]
+connection = "cache"
+sql = '''
+SELECT {"op": "ttl", "target": "cart:{{po_user_id}}"}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+from lib import shop
+v = shop.val(pm.response.json()["rows"])
+@pm.test("TTL set, <= 604800 s")
+def _():
+    assert 0 < int(v) <= 604800, str(v)
+'''

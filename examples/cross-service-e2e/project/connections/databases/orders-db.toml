@@ -1,0 +1,12 @@
+kind = "postgres"
+host = "127.0.0.1"
+port = 25432
+database = "orders"
+user = "shop"
+password_var = "SHOP_DB_PASSWORD"
+# Teardown sweeps the run's own rows (run-unique emails and SKUs), so writes are on.
+allow_writes = true
+
+[env.docker]
+host = "postgres"
+port = 5432

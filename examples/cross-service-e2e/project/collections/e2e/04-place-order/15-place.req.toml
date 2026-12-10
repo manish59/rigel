@@ -1,0 +1,61 @@
+name = "Place the order: coupon WELCOME10, tok_visa, Idempotency-Key"
+seq = 15
+method = "POST"
+url = "{{base_url}}/orders"
+
+[[headers]]
+key = "Idempotency-Key"
+value = "{{po_idem}}"
+
+[auth]
+type = "bearer"
+token = "{{po_token}}"
+
+[body]
+type = "json"
+text = '''
+{"shipping_address": {"name": "{{po_ship_name}}", "line1": "{{po_ship_line1}}", "city": "{{po_ship_city}}", "postal_code": "{{po_ship_zip}}", "country": "US"},
+ "payment": {"card_token": "tok_visa"}, "coupon": "WELCOME10"}
+'''
+
+[scripts.pre_request]
+lang = "python"
+code = '''
+from lib import shop
+pm.environment.set("po_idem", "idem-" + pm.faker.uuid())
+pm.environment.set("po_ship_name", pm.faker.name())
+pm.environment.set("po_ship_line1", pm.faker.address())
+pm.environment.set("po_ship_city", pm.faker.city())
+pm.environment.set("po_ship_zip", pm.faker.digits(5))
+t = shop.totals([(int(pm.variables.get("po_price_a")), 2), (int(pm.variables.get("po_price_b")), 3)], 10)
+pm.environment.set("po_subtotal", t["subtotal"])
+pm.environment.set("po_discount", t["discount"])
+pm.environment.set("po_shipping", t["shipping"])
+pm.environment.set("po_total", t["total"])
+pm.messages.listen("kafka:order-events", profile="events")
+pm.messages.listen("kafka:inventory-events", profile="events")
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+b = pm.response.json()
+@pm.test("201 PENDING with the contract's pricing")
+def _():
+    assert pm.response.code == 201, pm.response.text()
+    assert b["status"] == "PENDING"
+    assert b["subtotal_cents"] == int(pm.variables.get("po_subtotal")), str(b["subtotal_cents"])
+    assert b["discount_cents"] == int(pm.variables.get("po_discount")), "10% floor discount: " + str(b["discount_cents"])
+    assert b["shipping_cents"] == int(pm.variables.get("po_shipping")), "free shipping from $50 after discount"
+    assert b["total_cents"] == int(pm.variables.get("po_total")), str(b["total_cents"])
+    assert b["coupon"] == "WELCOME10" and b["currency"] == "USD"
+    assert b["email"] == pm.variables.get("po_email")
+@pm.test("the order lists both lines")
+def _():
+    by = {}
+    for i in b["items"]:
+        by[i["sku"]] = i
+    assert by[pm.variables.get("po_sku_a")]["quantity"] == 2
+    assert by[pm.variables.get("po_sku_b")]["quantity"] == 3
+pm.environment.set("po_order_id", b["id"])
+'''

@@ -1,0 +1,19 @@
+name = "catalog-db: reservations are RESERVED"
+seq = 23
+kind = "db"
+
+[db]
+connection = "catalog-db"
+sql = "SELECT sku, quantity, status FROM reservations WHERE order_id = $1 ORDER BY sku"
+params = ["{{po_order_id}}"]
+
+[scripts.tests]
+lang = "python"
+code = '''
+rows = pm.response.json()["rows"]
+@pm.test("two RESERVED reservations")
+def _():
+    assert len(rows) == 2, str(rows)
+    for r in rows:
+        assert r["status"] == "RESERVED"
+'''

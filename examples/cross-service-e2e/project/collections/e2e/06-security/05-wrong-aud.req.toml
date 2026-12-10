@@ -1,0 +1,18 @@
+name = "Right secret but wrong audience: 401"
+seq = 5
+method = "GET"
+url = "{{base_url}}/orders"
+
+[auth]
+type = "jwt"
+algorithm = "HS256"
+secret = "{{jwt_secret}}"
+payload = "{\"sub\": \"{{sec_a_id}}\", \"email\": \"{{sec_a_email}}\", \"name\": \"Forged\", \"role\": \"customer\", \"scope\": \"customer\", \"iss\": \"shopkit-identity\", \"aud\": \"someone-else\", \"exp\": 4102444800}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("status 401")
+def _():
+    assert pm.response.code == 401, pm.response.text()
+'''

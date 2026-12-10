@@ -1,0 +1,26 @@
+name = "Backoffice (orders:admin) refunds the order"
+seq = 17
+method = "POST"
+url = "{{base_url}}/admin/orders/{{sec_order}}/refund"
+
+[auth]
+type = "oauth2"
+grant = "client_credentials"
+token_url = "{{base_url}}/oauth/token"
+client_id = "{{backoffice_client_id}}"
+client_secret = "{{backoffice_client_secret}}"
+scope = "orders:read orders:admin"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("200 CANCELLED / REFUNDED")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    b = pm.response.json()
+    assert b["status"] == "CANCELLED" and b["payment_status"] == "REFUNDED", str(b)
+@pm.test("orders-db agrees")
+def _():
+    row = pm.db.one("orders-db", "SELECT o.status, p.status AS payment FROM orders o JOIN payments p ON p.order_id = o.id WHERE o.id = $1", [pm.variables.get("sec_order")])
+    assert row["status"] == "CANCELLED" and row["payment"] == "REFUNDED", str(row)
+'''

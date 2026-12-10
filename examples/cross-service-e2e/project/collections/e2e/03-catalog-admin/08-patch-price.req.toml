@@ -1,0 +1,30 @@
+name = "Admin raises the price (PATCH)"
+seq = 8
+method = "PATCH"
+url = "{{base_url}}/catalog/products/{{ca_sku}}"
+
+[auth]
+type = "basic"
+username = "{{admin_user}}"
+password = "{{admin_password}}"
+
+[body]
+type = "json"
+text = '''
+{"price_cents": {{ca_new_price}}}
+'''
+
+[scripts.pre_request]
+lang = "python"
+code = '''
+pm.environment.set("ca_new_price", int(pm.variables.get("ca_price")) + 500)
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("200 with the new price")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert pm.response.json()["price_cents"] == int(pm.variables.get("ca_new_price"))
+'''

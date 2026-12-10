@@ -1,0 +1,19 @@
+name = "Signing up the same address again is 409 email_taken"
+seq = 2
+method = "POST"
+url = "{{base_url}}/auth/signup"
+
+[body]
+type = "json"
+text = '''
+{"email": "{{sg_email}}", "password": "{{sg_password}}", "name": "{{sg_name}}"}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("409 email_taken")
+def _():
+    assert pm.response.code == 409, pm.response.text()
+    assert pm.response.json()["error"]["code"] == "email_taken"
+'''

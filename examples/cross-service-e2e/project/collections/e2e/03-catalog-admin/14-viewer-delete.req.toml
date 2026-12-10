@@ -1,0 +1,18 @@
+name = "Viewer cannot DELETE either (403)"
+seq = 14
+method = "DELETE"
+url = "{{base_url}}/catalog/products/{{ca_sku}}"
+
+[auth]
+type = "basic"
+username = "{{viewer_user}}"
+password = "{{viewer_password}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("403 and the product is still there")
+def _():
+    assert pm.response.code == 403, pm.response.text()
+    assert len(pm.db.query("catalog-db", "SELECT sku FROM products WHERE sku = $1", [pm.variables.get("ca_sku")])) == 1
+'''

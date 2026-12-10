@@ -1,0 +1,16 @@
+name = "02 Signup and email verification"
+seq = 2
+
+[scripts.teardown]
+lang = "python"
+code = '''
+from lib import shop
+for who in ["sg", "sg2"]:
+    email = pm.variables.get(who + "_email")
+    pw = pm.variables.get(who + "_password")
+    if email and pw:
+        try:
+            shop.delete_user(shop.login(email, pw))
+        except Exception as e:
+            print("cleanup of " + email + " skipped: " + str(e))
+'''

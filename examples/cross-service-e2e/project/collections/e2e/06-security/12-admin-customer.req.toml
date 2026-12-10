@@ -1,0 +1,17 @@
+name = "A customer token on /admin/orders: 403"
+seq = 12
+method = "GET"
+url = "{{base_url}}/admin/orders"
+
+[auth]
+type = "bearer"
+token = "{{sec_a_token}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("status 403 forbidden")
+def _():
+    assert pm.response.code == 403, pm.response.text()
+    assert pm.response.json()["error"]["code"] == "forbidden", pm.response.text()
+'''

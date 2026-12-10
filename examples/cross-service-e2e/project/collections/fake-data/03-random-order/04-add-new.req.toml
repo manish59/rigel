@@ -1,0 +1,31 @@
+name = "Add the product created in this iteration (when it is in stock)"
+seq = 4
+method = "POST"
+url = "{{base_url}}/cart/items"
+
+[auth]
+type = "bearer"
+token = "{{fk_buyer_token}}"
+
+[body]
+type = "json"
+text = '''
+{"sku": "{{fk_item_sku}}", "quantity": 1}
+'''
+
+[scripts.pre_request]
+lang = "python"
+code = '''
+if int(pm.variables.get("fk_stock")) >= 1:
+    pm.environment.set("fk_item_sku", pm.variables.get("fk_sku"))
+else:
+    pm.environment.set("fk_item_sku", "ELEC-001")
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("added (201)")
+def _():
+    assert pm.response.code == 201, pm.response.text()
+'''

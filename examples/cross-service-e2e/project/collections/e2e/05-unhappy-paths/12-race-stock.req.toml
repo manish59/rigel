@@ -1,0 +1,17 @@
+name = "catalog-db: stock unchanged (0) and nothing reserved"
+seq = 12
+kind = "db"
+
+[db]
+connection = "catalog-db"
+sql = "SELECT (SELECT stock FROM products WHERE sku = $1) AS stock, (SELECT count(*) FROM reservations WHERE order_id = $2) AS reservations"
+params = ["{{un_sku_l}}", "{{un_race_order}}"]
+
+[scripts.tests]
+lang = "python"
+code = '''
+r = pm.response.json()["rows"][0]
+@pm.test("stock is still 0, no reservation rows")
+def _():
+    assert int(r["stock"]) == 0 and int(r["reservations"]) == 0, str(r)
+'''

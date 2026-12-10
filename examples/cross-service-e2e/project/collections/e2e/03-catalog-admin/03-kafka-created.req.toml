@@ -1,0 +1,33 @@
+name = "Kafka: product.created"
+seq = 3
+kind = "message"
+
+[message]
+source = "kafka:catalog-events"
+connection = "events"
+
+[message.wait]
+from = "earliest"
+timeout_ms = 15000
+
+[message.wait.filter]
+json_path = "$.sku"
+json_value = '"{{ca_sku}}"'
+body_contains = "product.created"
+
+[scripts.retry]
+retries = 3
+delay_ms = 1000
+
+[scripts.tests]
+lang = "python"
+code = '''
+m = pm.response.json()["messages"]
+@pm.test("product.created with name, price and stock")
+def _():
+    assert len(m) == 1, "no product.created event"
+    e = m[0]["json"]
+    assert e["price_cents"] == int(pm.variables.get("ca_price")) and e["stock"] == 25
+    assert e["name"] == pm.variables.get("ca_name")
+    assert m[0]["key"] == pm.variables.get("ca_sku"), "the Kafka key is the sku"
+'''

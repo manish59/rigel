@@ -1,0 +1,20 @@
+name = "Redis stream orders:audit records the status changes"
+seq = 28
+kind = "db"
+
+[db]
+connection = "cache"
+sql = '''
+SELECT {"op": "xrevrange", "target": "orders:audit", "args": ["+", "-", "COUNT", "500"]}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+from lib import shop
+rows = pm.response.json()["rows"]
+@pm.test("PENDING and CONFIRMED entries for this order")
+def _():
+    st = shop.audit_statuses(rows, pm.variables.get("po_order_id"))
+    assert "PENDING" in st and "CONFIRMED" in st, str(st)
+'''

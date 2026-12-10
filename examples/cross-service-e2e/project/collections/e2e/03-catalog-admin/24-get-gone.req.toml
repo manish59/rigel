@@ -1,0 +1,19 @@
+name = "GET after delete is 404 not_found"
+seq = 24
+method = "GET"
+url = "{{base_url}}/catalog/products/{{ca_sku}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+from lib import shop
+@pm.test("404 not_found")
+def _():
+    assert pm.response.code == 404, pm.response.text()
+    assert pm.response.json()["error"]["code"] == "not_found"
+@pm.test("catalog-db has no such row and Redis has no cache")
+def _():
+    assert len(pm.db.query("catalog-db", "SELECT sku FROM products WHERE sku = $1", [pm.variables.get("ca_sku")])) == 0
+    v = shop.redis_get("product:" + pm.variables.get("ca_sku"))
+    assert not v, str(v)
+'''

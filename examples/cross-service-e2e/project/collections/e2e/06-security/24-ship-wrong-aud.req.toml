@@ -1,0 +1,24 @@
+name = "Internal ship, wrong audience: 401"
+seq = 24
+method = "POST"
+url = "{{base_url}}/internal/orders/{{sec_order}}/ship"
+
+[auth]
+type = "jwt"
+algorithm = "HS256"
+secret = "{{internal_jwt_secret}}"
+payload = "{\"iss\": \"warehouse\", \"aud\": \"shopkit\"}"
+
+[body]
+type = "json"
+text = '''
+{"carrier": "UPS", "tracking_number": "1Z0000000000"}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("status 401")
+def _():
+    assert pm.response.code == 401, pm.response.text()
+'''

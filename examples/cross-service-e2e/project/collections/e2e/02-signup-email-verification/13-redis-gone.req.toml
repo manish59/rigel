@@ -1,0 +1,19 @@
+name = "Redis: the verify key is gone"
+seq = 13
+kind = "db"
+
+[db]
+connection = "cache"
+sql = '''
+SELECT {"op": "get", "target": "verify:{{sg_email}}"}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+from lib import shop
+v = shop.val(pm.response.json()["rows"])
+@pm.test("no verify key any more")
+def _():
+    assert v is None, str(v)
+'''

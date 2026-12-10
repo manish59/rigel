@@ -1,0 +1,28 @@
+name = "Viewer cannot write: POST is 403"
+seq = 13
+method = "POST"
+url = "{{base_url}}/catalog/products"
+
+[auth]
+type = "basic"
+username = "{{viewer_user}}"
+password = "{{viewer_password}}"
+
+[body]
+type = "json"
+text = '''
+{"sku": "{{ca_sku}}-V", "name": "nope", "description": "nope", "category": "toys", "price_cents": 100, "stock": 1}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("403 forbidden")
+def _():
+    assert pm.response.code == 403, pm.response.text()
+    assert pm.response.json()["error"]["code"] == "forbidden"
+@pm.test("nothing was created")
+def _():
+    rows = pm.db.query("catalog-db", "SELECT sku FROM products WHERE sku = $1", [pm.variables.get("ca_sku") + "-V"])
+    assert len(rows) == 0
+'''

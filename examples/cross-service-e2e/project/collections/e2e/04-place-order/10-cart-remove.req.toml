@@ -1,0 +1,18 @@
+name = "Remove ELEC-001 again (DELETE a line)"
+seq = 10
+method = "DELETE"
+url = "{{base_url}}/cart/items/ELEC-001"
+
+[auth]
+type = "bearer"
+token = "{{po_token}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+b = pm.response.json()
+@pm.test("200 and only product A is left")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert [i["sku"] for i in b["items"]] == [pm.variables.get("po_sku_a")]
+'''

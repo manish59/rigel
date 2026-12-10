@@ -1,0 +1,15 @@
+name = "No token on /admin/orders: 401"
+seq = 13
+method = "GET"
+url = "{{base_url}}/admin/orders"
+
+[auth]
+type = "none"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("status 401")
+def _():
+    assert pm.response.code == 401, pm.response.text()
+'''

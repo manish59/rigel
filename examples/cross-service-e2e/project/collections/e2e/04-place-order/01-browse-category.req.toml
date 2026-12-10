@@ -1,0 +1,30 @@
+name = "Browse electronics, cheapest first"
+seq = 1
+method = "GET"
+url = "{{base_url}}/catalog/products"
+
+[[params]]
+key = "category"
+value = "electronics"
+
+[[params]]
+key = "sort"
+value = "price_asc"
+
+[[params]]
+key = "limit"
+value = "5"
+
+[scripts.tests]
+lang = "python"
+code = '''
+b = pm.response.json()
+@pm.test("5 of at least 8 electronics, ascending by price")
+def _():
+    assert pm.response.code == 200
+    assert b["limit"] == 5 and b["total"] >= 8 and len(b["items"]) == 5, str(b["total"])
+    prices = [p["price_cents"] for p in b["items"]]
+    assert prices == sorted(prices), str(prices)
+    for p in b["items"]:
+        assert p["category"] == "electronics"
+'''

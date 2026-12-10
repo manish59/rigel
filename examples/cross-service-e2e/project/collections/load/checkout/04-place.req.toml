@@ -1,0 +1,37 @@
+name = "Place the order (tok_visa)"
+seq = 4
+method = "POST"
+url = "{{base_url}}/orders"
+
+[[headers]]
+key = "Idempotency-Key"
+value = "{{ld_idem}}"
+
+[auth]
+type = "bearer"
+token = "{{ld_token}}"
+
+[body]
+type = "json"
+text = '''
+{"shipping_address": {"name": "Load Tester", "line1": "1 Load St", "city": "Springfield", "postal_code": "12345", "country": "US"}, "payment": {"card_token": "tok_visa"}}
+'''
+
+[[extract]]
+name = "ld_order"
+from = "json"
+path = "id"
+
+[scripts.pre_request]
+lang = "python"
+code = '''
+pm.environment.set("ld_idem", "load-" + pm.faker.uuid())
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("201")
+def _():
+    assert pm.response.code == 201
+'''

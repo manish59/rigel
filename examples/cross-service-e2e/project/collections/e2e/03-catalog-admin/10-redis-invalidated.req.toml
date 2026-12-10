@@ -1,0 +1,19 @@
+name = "Redis: the cache key was deleted by the change"
+seq = 10
+kind = "db"
+
+[db]
+connection = "cache"
+sql = '''
+SELECT {"op": "get", "target": "product:{{ca_sku}}"}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+from lib import shop
+v = shop.val(pm.response.json()["rows"])
+@pm.test("no cache entry after the PATCH")
+def _():
+    assert v is None, str(v)
+'''

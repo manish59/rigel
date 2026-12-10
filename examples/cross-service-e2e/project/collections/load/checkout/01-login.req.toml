@@ -1,0 +1,23 @@
+name = "Log in a seeded customer (one per virtual user)"
+seq = 1
+method = "POST"
+url = "{{base_url}}/auth/login"
+
+[body]
+type = "json"
+text = '''
+{"email": "{{customer_email}}", "password": "{{customer_password}}"}
+'''
+
+[[extract]]
+name = "ld_token"
+from = "json"
+path = "access_token"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("200")
+def _():
+    assert pm.response.code == 200
+'''

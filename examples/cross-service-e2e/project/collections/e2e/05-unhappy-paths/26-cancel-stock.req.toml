@@ -1,0 +1,17 @@
+name = "catalog-db: stock is restored to 5"
+seq = 26
+kind = "db"
+
+[db]
+connection = "catalog-db"
+sql = "SELECT stock FROM products WHERE sku = $1"
+params = ["{{un_sku_r}}"]
+
+[scripts.tests]
+lang = "python"
+code = '''
+from lib import shop
+@pm.test("stock back to 5 once inventory.released is consumed")
+def _():
+    shop.wait_stock(pm.variables.get("un_sku_r"), 5)
+'''

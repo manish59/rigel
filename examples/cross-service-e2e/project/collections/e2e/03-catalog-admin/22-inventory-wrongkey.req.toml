@@ -1,0 +1,22 @@
+name = "Inventory with a wrong key is 401"
+seq = 22
+method = "GET"
+url = "{{base_url}}/catalog/inventory"
+
+[[params]]
+key = "skus"
+value = "ELEC-001"
+
+[auth]
+type = "api_key"
+key = "X-API-Key"
+value = "{{wrong_secret}}"
+location = "header"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("401")
+def _():
+    assert pm.response.code == 401, pm.response.text()
+'''

@@ -1,0 +1,27 @@
+name = "Add a seeded product (ELEC-001) as a second line"
+seq = 9
+method = "POST"
+url = "{{base_url}}/cart/items"
+
+[auth]
+type = "bearer"
+token = "{{po_token}}"
+
+[body]
+type = "json"
+text = '''
+{"sku": "ELEC-001", "quantity": 1}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+b = pm.response.json()
+@pm.test("two lines, ELEC-001 at 4999")
+def _():
+    assert pm.response.code == 201, pm.response.text()
+    by = {}
+    for i in b["items"]:
+        by[i["sku"]] = i
+    assert len(by) == 2 and by["ELEC-001"]["unit_price_cents"] == 4999
+'''

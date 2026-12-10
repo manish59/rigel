@@ -1,0 +1,17 @@
+name = "Admin deletes the product (DELETE)"
+seq = 23
+method = "DELETE"
+url = "{{base_url}}/catalog/products/{{ca_sku}}"
+
+[auth]
+type = "basic"
+username = "{{admin_user}}"
+password = "{{admin_password}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("204 No Content")
+def _():
+    assert pm.response.code == 204, pm.response.text()
+'''

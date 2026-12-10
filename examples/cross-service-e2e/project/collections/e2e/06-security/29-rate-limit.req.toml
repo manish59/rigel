@@ -1,0 +1,31 @@
+name = "Six bad logins lock the account: 429 too_many_attempts"
+seq = 29
+method = "GET"
+url = "{{base_url}}/auth/health"
+
+[auth]
+type = "none"
+
+[scripts.tests]
+lang = "python"
+code = '''
+from lib import shop
+@pm.test("5 x 401, then 429")
+def _():
+    email = pm.variables.get("sec_b_email")
+    codes = []
+    last = None
+    for i in range(6):
+        last = shop.call("POST", "/auth/login", {"email": email, "password": pm.variables.get("wrong_secret")})
+        codes.append(last.code)
+    assert codes == [401, 401, 401, 401, 401, 429], str(codes)
+    assert last.json()["error"]["code"] == "too_many_attempts", last.text()
+@pm.test("Redis login_fail:<email> counted the failures")
+def _():
+    v = shop.redis_get("login_fail:" + pm.variables.get("sec_b_email"))
+    assert v is not None and int(v) >= 5, str(v)
+@pm.test("even the right password is refused while locked")
+def _():
+    r = shop.call("POST", "/auth/login", {"email": pm.variables.get("sec_b_email"), "password": pm.variables.get("sec_b_password")})
+    assert r.code == 429, str(r.code)
+'''

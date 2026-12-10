@@ -1,0 +1,23 @@
+name = "orders-db: one order_items row per line"
+seq = 18
+kind = "db"
+
+[db]
+connection = "orders-db"
+sql = "SELECT sku, quantity, unit_price_cents, line_total_cents FROM order_items WHERE order_id = $1 ORDER BY sku"
+params = ["{{po_order_id}}"]
+
+[scripts.tests]
+lang = "python"
+code = '''
+rows = pm.response.json()["rows"]
+@pm.test("A x2 and B x3 at the catalog prices")
+def _():
+    by = {}
+    for r in rows:
+        by[r["sku"]] = r
+    a = by[pm.variables.get("po_sku_a")]
+    b = by[pm.variables.get("po_sku_b")]
+    assert int(a["quantity"]) == 2 and int(a["unit_price_cents"]) == int(pm.variables.get("po_price_a"))
+    assert int(b["quantity"]) == 3 and int(b["line_total_cents"]) == 3 * int(pm.variables.get("po_price_b"))
+'''

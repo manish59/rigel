@@ -1,0 +1,38 @@
+name = "Replay the same Idempotency-Key"
+seq = 16
+method = "POST"
+url = "{{base_url}}/orders"
+
+[[headers]]
+key = "Idempotency-Key"
+value = "{{po_idem}}"
+
+[auth]
+type = "bearer"
+token = "{{po_token}}"
+
+[body]
+type = "json"
+text = '''
+{"shipping_address": {"name": "{{po_ship_name}}", "line1": "{{po_ship_line1}}", "city": "{{po_ship_city}}", "postal_code": "{{po_ship_zip}}", "country": "US"},
+ "payment": {"card_token": "tok_visa"}, "coupon": "WELCOME10"}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("200, the same order, Idempotent-Replay: true")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert pm.response.json()["id"] == pm.variables.get("po_order_id")
+    assert pm.response.headers.get("Idempotent-Replay") == "true", str(pm.response.headers.get("Idempotent-Replay"))
+@pm.test("Redis idem:<user>:<key> maps to the order")
+def _():
+    from lib import shop
+    v = shop.redis_get("idem:" + pm.variables.get("po_user_id") + ":" + pm.variables.get("po_idem"))
+    assert pm.variables.get("po_order_id") in str(v), str(v)
+@pm.test("still exactly one order row")
+def _():
+    row = pm.db.one("orders-db", "SELECT count(*) AS n FROM orders WHERE user_id = $1", [pm.variables.get("po_user_id")])
+    assert int(row["n"]) == 1, str(row)
+'''

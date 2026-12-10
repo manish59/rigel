@@ -1,0 +1,34 @@
+name = "05 Unhappy paths: stock, declined cards, cancel, bad input"
+seq = 5
+
+[scripts.setup]
+lang = "python"
+code = '''
+from lib import shop
+sku_l = shop.run_sku("LIM")
+sku_r = shop.run_sku("REG")
+shop.create_product(sku_l, "Rigel Limited " + pm.run.id, "toys", 1500, 2, "Only two in stock")
+shop.create_product(sku_r, "Rigel Regular " + pm.run.id, "toys", 1000, 5, "Five in stock")
+c = shop.make_customer("unhappy")
+pm.environment.set("un_sku_l", sku_l)
+pm.environment.set("un_sku_r", sku_r)
+pm.environment.set("un_email", c["email"])
+pm.environment.set("un_user_id", c["id"])
+pm.environment.set("un_token", c["token"])
+pm.environment.set("un_ship_name", pm.faker.name())
+pm.environment.set("un_ship_line1", pm.faker.address())
+pm.environment.set("un_ship_city", pm.faker.city())
+pm.environment.set("un_ship_zip", pm.faker.digits(5))
+'''
+
+[scripts.teardown]
+lang = "python"
+code = '''
+from lib import shop
+for key in ["un_sku_l", "un_sku_r"]:
+    sku = pm.variables.get(key)
+    if sku:
+        pm.db.exec("catalog-db", "DELETE FROM reservations WHERE sku = $1", [sku])
+        shop.delete_product(sku)
+shop.delete_user(pm.variables.get("un_token"))
+'''

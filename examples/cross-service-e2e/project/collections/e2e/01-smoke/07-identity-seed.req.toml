@@ -1,0 +1,21 @@
+name = "identity-db: 50 seeded customers and 2 OAuth clients"
+seq = 7
+kind = "db"
+
+[db]
+connection = "identity-db"
+sql = '''
+SELECT (SELECT count(*) FROM users WHERE email LIKE 'customer%@shop.test' AND verified) AS customers, (SELECT count(*) FROM oauth_clients) AS clients
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+row = pm.response.json()["rows"][0]
+@pm.test("50 verified seeded customers")
+def _():
+    assert int(row["customers"]) >= 50, str(row)
+@pm.test("2 OAuth clients")
+def _():
+    assert int(row["clients"]) >= 2, str(row)
+'''

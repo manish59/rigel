@@ -1,0 +1,17 @@
+name = "No token: 401 with a Bearer challenge"
+seq = 1
+method = "GET"
+url = "{{base_url}}/orders"
+
+[auth]
+type = "none"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("status 401 unauthorized")
+def _():
+    assert pm.response.code == 401, pm.response.text()
+    assert pm.response.json()["error"]["code"] == "unauthorized", pm.response.text()
+    assert "Bearer" in str(pm.response.headers.get("WWW-Authenticate")), str(pm.response.headers.get("WWW-Authenticate"))
+'''

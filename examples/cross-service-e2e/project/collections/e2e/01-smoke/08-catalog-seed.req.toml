@@ -1,0 +1,23 @@
+name = "catalog-db: 6 categories, 48 seeded products, the two test products"
+seq = 8
+kind = "db"
+
+[db]
+connection = "catalog-db"
+sql = '''
+SELECT (SELECT count(*) FROM categories) AS categories, (SELECT count(*) FROM products WHERE sku ~ '^(ELEC|BOOK|HOME|TOYS|SPRT|GROC)-[0-9][0-9][0-9]$') AS products, (SELECT stock FROM products WHERE sku = 'TEST-LIMITED') AS limited, (SELECT stock FROM products WHERE sku = 'TEST-SOLDOUT') AS soldout
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+row = pm.response.json()["rows"][0]
+@pm.test("6 categories, 48 seeded products")
+def _():
+    assert int(row["categories"]) == 6, str(row)
+    assert int(row["products"]) == 48, str(row)
+@pm.test("TEST-LIMITED has at most its 3 units and TEST-SOLDOUT has none")
+def _():
+    assert 0 <= int(row["limited"]) <= 3, str(row)
+    assert int(row["soldout"]) == 0, str(row)
+'''

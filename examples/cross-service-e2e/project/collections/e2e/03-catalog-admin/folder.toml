@@ -1,0 +1,11 @@
+name = "03 Catalog administration: Basic, API key, cache, events"
+seq = 3
+
+[scripts.teardown]
+lang = "python"
+code = '''
+from lib import shop
+sku = pm.variables.get("ca_sku")
+if sku:
+    shop.delete_product(sku)   # 404 when the test already deleted it: that is fine
+'''

@@ -1,0 +1,17 @@
+name = "orders-db: the payment row is DECLINED"
+seq = 16
+kind = "db"
+
+[db]
+connection = "orders-db"
+sql = "SELECT status, amount_cents, card_token FROM payments WHERE order_id = $1"
+params = ["{{un_decl_order}}"]
+
+[scripts.tests]
+lang = "python"
+code = '''
+rows = pm.response.json()["rows"]
+@pm.test("DECLINED for tok_declined")
+def _():
+    assert len(rows) == 1 and rows[0]["status"] == "DECLINED" and rows[0]["card_token"] == "tok_declined", str(rows)
+'''

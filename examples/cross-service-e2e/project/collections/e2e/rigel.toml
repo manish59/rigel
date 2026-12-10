@@ -1,0 +1,13 @@
+name = "ShopKit end to end"
+format = 1
+description = "The ShopKit demo (gateway, identity, catalog, cart, orders, notifications) tested across HTTP, PostgreSQL, Kafka, Redis and captured mail. Run: rigel run project/collections/e2e --trust --capture --smtp 127.0.0.1:2525 --timeout-script 30000"
+
+[scripts.teardown]
+lang = "python"
+code = '''
+# Safety net: remove whatever this run left in the databases (folders already clean up through the API).
+from lib import shop
+@pm.test("sweep: this run's rows are removed")
+def _():
+    shop.sweep_run()
+'''

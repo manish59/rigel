@@ -1,0 +1,19 @@
+name = "Clear the cart (DELETE /cart)"
+seq = 35
+method = "DELETE"
+url = "{{base_url}}/cart"
+
+[auth]
+type = "bearer"
+token = "{{un_token}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+from lib import shop
+@pm.test("204 and the cart is empty")
+def _():
+    assert pm.response.code == 204
+    c = shop.call("GET", "/cart", auth=shop.bearer(pm.variables.get("un_token"))).json()
+    assert c["items"] == [], str(c)
+'''

@@ -1,0 +1,17 @@
+name = "Mail: the verification mail arrives with the same code"
+seq = 7
+method = "GET"
+url = "{{base_url}}/auth/health"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("mail 'Verify your ShopKit account' with the code from Redis")
+def _():
+    m = pm.mail.wait_for({"to": pm.variables.get("sg_email"), "subject": "^Verify your ShopKit account"}, timeout=20000)
+    code = m.otp(6)
+    assert code == pm.variables.get("sg_code_redis"), "mail code " + str(code) + " != Redis code"
+    assert "no-reply@shopkit.test" in m["from"], str(m["from"])
+    assert m.link("/auth/verify-link"), "no verify link: " + str(m["links"])
+    pm.environment.set("sg_code", code)
+'''

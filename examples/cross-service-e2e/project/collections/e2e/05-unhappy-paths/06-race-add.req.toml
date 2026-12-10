@@ -1,0 +1,22 @@
+name = "Race: add both remaining units (2 of 2)"
+seq = 6
+method = "POST"
+url = "{{base_url}}/cart/items"
+
+[auth]
+type = "bearer"
+token = "{{un_token}}"
+
+[body]
+type = "json"
+text = '''
+{"sku": "{{un_sku_l}}", "quantity": 2}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("status 201")
+def _():
+    assert pm.response.code == 201, pm.response.text()
+'''

@@ -1,0 +1,16 @@
+name = "Bob's order list does not contain Alice's order"
+seq = 10
+method = "GET"
+url = "{{base_url}}/orders"
+
+[auth]
+type = "bearer"
+token = "{{sec_b_token}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("empty list")
+def _():
+    assert pm.response.code == 200 and pm.response.json()["total"] == 0, pm.response.text()
+'''

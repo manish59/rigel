@@ -1,0 +1,18 @@
+name = "Cancel flow: wait until CONFIRMED"
+seq = 23
+method = "GET"
+url = "{{base_url}}/orders/{{un_cancel_order}}"
+
+[auth]
+type = "bearer"
+token = "{{un_token}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+from lib import shop
+@pm.test("CONFIRMED and one unit reserved (stock 4)")
+def _():
+    shop.wait_status_db(pm.variables.get("un_cancel_order"), "CONFIRMED")
+    shop.wait_stock(pm.variables.get("un_sku_r"), 4)
+'''

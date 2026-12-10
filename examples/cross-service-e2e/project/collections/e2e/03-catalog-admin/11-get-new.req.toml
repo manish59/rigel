@@ -1,0 +1,13 @@
+name = "GET shows the new price (MISS, fresh)"
+seq = 11
+method = "GET"
+url = "{{base_url}}/catalog/products/{{ca_sku}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("new price served from the database")
+def _():
+    assert pm.response.json()["price_cents"] == int(pm.variables.get("ca_new_price"))
+    assert pm.response.headers.get("X-Cache") == "MISS"
+'''

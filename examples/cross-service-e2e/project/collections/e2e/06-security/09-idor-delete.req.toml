@@ -1,0 +1,21 @@
+name = "IDOR: Bob cancels Alice's order: 404"
+seq = 9
+method = "DELETE"
+url = "{{base_url}}/orders/{{sec_order}}"
+
+[auth]
+type = "bearer"
+token = "{{sec_b_token}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("status 404")
+def _():
+    assert pm.response.code == 404, pm.response.text()
+
+@pm.test("Alice's order is untouched in the database")
+def _():
+    row = pm.db.one("orders-db", "SELECT status, email FROM orders WHERE id = $1", [pm.variables.get("sec_order")])
+    assert row["status"] != "CANCELLED" and row["email"] == pm.variables.get("sec_a_email"), str(row)
+'''

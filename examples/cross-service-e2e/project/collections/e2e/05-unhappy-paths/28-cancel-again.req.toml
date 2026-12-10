@@ -1,0 +1,17 @@
+name = "Cancelling twice is 409 invalid_state"
+seq = 28
+method = "DELETE"
+url = "{{base_url}}/orders/{{un_cancel_order}}"
+
+[auth]
+type = "bearer"
+token = "{{un_token}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("status 409 invalid_state")
+def _():
+    assert pm.response.code == 409, pm.response.text()
+    assert pm.response.json()["error"]["code"] == "invalid_state", pm.response.text()
+'''

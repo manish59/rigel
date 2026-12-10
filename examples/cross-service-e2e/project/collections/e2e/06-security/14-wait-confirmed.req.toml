@@ -1,0 +1,17 @@
+name = "Wait until Alice's order is CONFIRMED (needed for the refund)"
+seq = 14
+method = "GET"
+url = "{{base_url}}/orders/{{sec_order}}"
+
+[auth]
+type = "bearer"
+token = "{{sec_a_token}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+from lib import shop
+@pm.test("CONFIRMED")
+def _():
+    shop.wait_status_db(pm.variables.get("sec_order"), "CONFIRMED")
+'''

@@ -1,0 +1,21 @@
+name = "Reporting client may not refund: 403"
+seq = 16
+method = "POST"
+url = "{{base_url}}/admin/orders/{{sec_order}}/refund"
+
+[auth]
+type = "oauth2"
+grant = "client_credentials"
+token_url = "{{base_url}}/oauth/token"
+client_id = "{{reporting_client_id}}"
+client_secret = "{{reporting_client_secret}}"
+scope = "orders:read"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("status 403 forbidden")
+def _():
+    assert pm.response.code == 403, pm.response.text()
+    assert pm.response.json()["error"]["code"] == "forbidden", pm.response.text()
+'''

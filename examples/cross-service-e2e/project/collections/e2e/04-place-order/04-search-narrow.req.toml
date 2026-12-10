@@ -1,0 +1,21 @@
+name = "Search again with min_price: only product A"
+seq = 4
+method = "GET"
+url = "{{base_url}}/catalog/products"
+
+[[params]]
+key = "q"
+value = "{{$runId}}"
+
+[[params]]
+key = "min_price"
+value = "{{po_price_a}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+b = pm.response.json()
+@pm.test("one hit")
+def _():
+    assert b["total"] == 1 and b["items"][0]["sku"] == pm.variables.get("po_sku_a"), str(b["total"])
+'''

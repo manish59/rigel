@@ -1,0 +1,19 @@
+name = "Verify with the code from the mail"
+seq = 10
+method = "POST"
+url = "{{base_url}}/auth/verify"
+
+[body]
+type = "json"
+text = '''
+{"email": "{{sg_email}}", "code": "{{sg_code}}"}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("200 verified")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert pm.response.json()["verified"] == True
+'''

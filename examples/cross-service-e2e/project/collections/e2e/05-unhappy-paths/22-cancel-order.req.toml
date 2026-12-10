@@ -1,0 +1,35 @@
+name = "Cancel flow: place a small order (shipping applies)"
+seq = 22
+method = "POST"
+url = "{{base_url}}/orders"
+
+[auth]
+type = "bearer"
+token = "{{un_token}}"
+
+[body]
+type = "json"
+text = '''
+{"shipping_address": {"name": "{{un_ship_name}}", "line1": "{{un_ship_line1}}", "city": "{{un_ship_city}}", "postal_code": "{{un_ship_zip}}", "country": "US"},
+ "payment": {"card_token": "tok_visa"}}
+'''
+
+[scripts.pre_request]
+lang = "python"
+code = '''
+pm.messages.listen("kafka:order-events", profile="events")
+pm.messages.listen("kafka:inventory-events", profile="events")
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+from lib import shop
+t = shop.totals([(1000, 1)])
+@pm.test("201 with subtotal 1000 + shipping 499")
+def _():
+    b = pm.response.json()
+    assert pm.response.code == 201, pm.response.text()
+    assert b["subtotal_cents"] == t["subtotal"] and b["shipping_cents"] == t["shipping"] and b["total_cents"] == t["total"] == 1499
+pm.environment.set("un_cancel_order", pm.response.json()["id"])
+'''

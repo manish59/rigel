@@ -1,0 +1,14 @@
+name = "Product detail"
+seq = 5
+method = "GET"
+url = "{{base_url}}/catalog/products/{{po_sku_a}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+b = pm.response.json()
+@pm.test("the product as created")
+def _():
+    assert pm.response.code == 200
+    assert b["price_cents"] == int(pm.variables.get("po_price_a")) and b["stock"] == 50 and b["currency"] == "USD"
+'''

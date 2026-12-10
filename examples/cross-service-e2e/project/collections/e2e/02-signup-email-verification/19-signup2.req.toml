@@ -1,0 +1,28 @@
+name = "Sign up bob (verifies through the mail link)"
+seq = 19
+method = "POST"
+url = "{{base_url}}/auth/signup"
+
+[body]
+type = "json"
+text = '''
+{"email": "{{sg2_email}}", "password": "{{sg2_password}}", "name": "{{sg2_name}}"}
+'''
+
+[scripts.pre_request]
+lang = "python"
+code = '''
+pm.environment.set("sg2_email", pm.run.email("bob"))
+pm.environment.set("sg2_name", pm.faker.name())
+pm.environment.set("sg2_password", "Pw-" + pm.faker.string(12))
+pm.messages.listen("kafka:user-events", profile="events")
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("201 unverified")
+def _():
+    assert pm.response.code == 201, pm.response.text()
+    assert pm.response.json()["verified"] == False
+'''

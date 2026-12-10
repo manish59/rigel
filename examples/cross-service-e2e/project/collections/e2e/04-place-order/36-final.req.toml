@@ -1,0 +1,21 @@
+name = "GET the order: SHIPPED"
+seq = 36
+method = "GET"
+url = "{{base_url}}/orders/{{po_order_id}}"
+
+[auth]
+type = "bearer"
+token = "{{po_token}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+b = pm.response.json()
+@pm.test("status SHIPPED, payment still PAID")
+def _():
+    assert b["status"] == "SHIPPED" and b["payment_status"] == "PAID" and b["carrier"] == "UPS"
+@pm.test("orders-db agrees")
+def _():
+    row = pm.db.one("orders-db", "SELECT status, carrier, tracking_number FROM orders WHERE id = $1", [pm.variables.get("po_order_id")])
+    assert row["status"] == "SHIPPED" and row["tracking_number"] == pm.variables.get("po_tracking")
+'''

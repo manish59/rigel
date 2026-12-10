@@ -1,0 +1,28 @@
+name = "Kafka: order.cancelled"
+seq = 27
+kind = "message"
+
+[message]
+source = "kafka:order-events"
+connection = "events"
+
+[message.wait]
+from = "earliest"
+timeout_ms = 15000
+
+[message.wait.filter]
+json_path = "$.order_id"
+json_value = '"{{un_cancel_order}}"'
+body_contains = "order.cancelled"
+
+[scripts.retry]
+retries = 3
+delay_ms = 1000
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("order.cancelled for the customer")
+def _():
+    assert pm.response.json()["messages"][0]["json"]["email"] == pm.variables.get("un_email")
+'''

@@ -1,0 +1,29 @@
+name = "Partner reads inventory with the API key"
+seq = 20
+method = "GET"
+url = "{{base_url}}/catalog/inventory"
+
+[[params]]
+key = "skus"
+value = "{{ca_sku}},ELEC-001"
+
+[auth]
+type = "api_key"
+key = "X-API-Key"
+value = "{{partner_api_key}}"
+location = "header"
+
+[scripts.tests]
+lang = "python"
+code = '''
+rows = pm.response.json()
+@pm.test("stock and reserved for both SKUs")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    by = {}
+    for r in rows:
+        by[r["sku"]] = r
+    assert int(by[pm.variables.get("ca_sku")]["stock"]) == 40, str(rows)
+    assert int(by[pm.variables.get("ca_sku")]["reserved"]) == 0
+    assert "ELEC-001" in by
+'''

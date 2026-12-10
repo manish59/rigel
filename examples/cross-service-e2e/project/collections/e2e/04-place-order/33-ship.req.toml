@@ -1,0 +1,33 @@
+name = "Warehouse ships the order (Rigel-signed JWT, HS256)"
+seq = 33
+method = "POST"
+url = "{{base_url}}/internal/orders/{{po_order_id}}/ship"
+
+[auth]
+type = "jwt"
+algorithm = "HS256"
+secret = "{{internal_jwt_secret}}"
+payload = "{\"iss\": \"warehouse\", \"aud\": \"shopkit-internal\"}"
+
+[body]
+type = "json"
+text = '''
+{"carrier": "UPS", "tracking_number": "{{po_tracking}}"}
+'''
+
+[scripts.pre_request]
+lang = "python"
+code = '''
+pm.environment.set("po_tracking", "1Z" + pm.faker.digits(10))
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+b = pm.response.json()
+@pm.test("200 SHIPPED with carrier and tracking number")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert b["status"] == "SHIPPED" and b["carrier"] == "UPS"
+    assert b["tracking_number"] == pm.variables.get("po_tracking")
+'''

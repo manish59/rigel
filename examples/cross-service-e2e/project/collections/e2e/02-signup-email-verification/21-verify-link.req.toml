@@ -1,0 +1,17 @@
+name = "GET the verify link"
+seq = 21
+method = "GET"
+url = "{{sg2_link}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("200 verified through the link")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert pm.response.json()["verified"] == True
+@pm.test("identity-db agrees")
+def _():
+    row = pm.db.one("identity-db", "SELECT verified FROM users WHERE email = $1", [pm.variables.get("sg2_email")])
+    assert row["verified"] == True
+'''

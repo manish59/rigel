@@ -1,0 +1,19 @@
+name = "Refresh the access token"
+seq = 18
+method = "POST"
+url = "{{base_url}}/auth/refresh"
+
+[body]
+type = "json"
+text = '''
+{"refresh_token": "{{sg_refresh}}"}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("200 with a new access token")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert pm.response.json()["access_token"]
+'''

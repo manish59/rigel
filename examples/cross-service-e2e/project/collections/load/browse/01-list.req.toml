@@ -1,0 +1,26 @@
+name = "List a category"
+seq = 1
+method = "GET"
+url = "{{base_url}}/catalog/products"
+
+[[params]]
+key = "category"
+value = "{{ld_category}}"
+
+[[params]]
+key = "limit"
+value = "20"
+
+[scripts.pre_request]
+lang = "python"
+code = '''
+pm.environment.set("ld_category", pm.faker.choice(["electronics", "books", "home", "toys", "sports", "grocery"]))
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("200")
+def _():
+    assert pm.response.code == 200
+'''

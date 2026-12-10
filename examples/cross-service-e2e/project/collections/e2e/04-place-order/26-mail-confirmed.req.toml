@@ -1,0 +1,18 @@
+name = "Mail: Order confirmed with the right total"
+seq = 26
+method = "GET"
+url = "{{base_url}}/orders/health"
+
+[scripts.tests]
+lang = "python"
+code = '''
+from lib import shop
+@pm.test("subject 'Order confirmed: <id>' and Total: $x.xx")
+def _():
+    oid = pm.variables.get("po_order_id")
+    m = pm.mail.wait_for({"to": pm.variables.get("po_email"), "subject": "^Order confirmed: " + oid}, timeout=20000)
+    body = m["text"]
+    assert oid in body, "order id missing"
+    want = "Total: " + shop.money(int(pm.variables.get("po_total")))
+    assert want in body, "expected '" + want + "' in: " + body
+'''

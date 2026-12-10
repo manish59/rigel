@@ -1,0 +1,19 @@
+name = "GET /cart"
+seq = 14
+method = "GET"
+url = "{{base_url}}/cart"
+
+[auth]
+type = "bearer"
+token = "{{po_token}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+b = pm.response.json()
+@pm.test("lines sorted by sku, prices live from the catalog")
+def _():
+    skus = [i["sku"] for i in b["items"]]
+    assert skus == sorted(skus) and len(skus) == 2
+    assert b["currency"] == "USD"
+'''

@@ -1,0 +1,25 @@
+name = "Ship a CANCELLED order: 409 invalid_state"
+seq = 36
+method = "POST"
+url = "{{base_url}}/internal/orders/{{un_cancel_order}}/ship"
+
+[auth]
+type = "jwt"
+algorithm = "HS256"
+secret = "{{internal_jwt_secret}}"
+payload = "{\"iss\": \"warehouse\", \"aud\": \"shopkit-internal\"}"
+
+[body]
+type = "json"
+text = '''
+{"carrier": "UPS", "tracking_number": "1Z0000000000"}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("status 409 invalid_state")
+def _():
+    assert pm.response.code == 409, pm.response.text()
+    assert pm.response.json()["error"]["code"] == "invalid_state", pm.response.text()
+'''
