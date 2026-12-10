@@ -79,11 +79,8 @@ impl State {
     /// Retry fits a locked keychain; on Windows a key Windows cannot unlock may also be
     /// transient (domain account offline), so Retry sits beside Reset there.
     fn offers_retry(&self) -> bool {
-        match self.vault {
-            Some(VaultProblem::Retry) => true,
-            Some(VaultProblem::Reset { all: true }) => cfg!(windows),
-            _ => false,
-        }
+        matches!(self.vault, Some(VaultProblem::Retry))
+            || (cfg!(windows) && matches!(self.vault, Some(VaultProblem::Reset { all: true })))
     }
 
     pub(super) fn new(window: &mut Window, cx: &mut Context<SafetyView>) -> Self {

@@ -370,6 +370,8 @@ fn trim_pipe_newline(mut s: String) -> String {
 
 /// The value for `rigel secrets set`: a pipe on stdin, or a hidden prompt on a terminal
 /// (Ctrl-C restores the terminal's echo).
+// EchoOff carries no Drop on Windows; the explicit drops mark where echo comes back.
+#[allow(clippy::drop_non_drop)]
 async fn read_value(name: &str) -> Result<String> {
     let stdin = std::io::stdin();
     if !stdin.is_terminal() {
