@@ -71,6 +71,7 @@ impl Forms {
                         ConnEvent::Closed => {
                             if !this.picking
                                 && this.file.is_none()
+                                && this.compose.is_none()
                                 && this.forms.open_form(cx).is_none()
                             {
                                 cx.emit(ConnWindowEvent::Editor(false));
@@ -174,8 +175,9 @@ impl ConnWindow {
     }
 
     /// Close the raw file and every form (a read or write still running is dropped).
-    fn close_editors(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_editors(&mut self, cx: &mut Context<Self>) {
         self.file = None;
+        self.compose = None;
         self.file_gen += 1;
         self.forms.close_all(cx);
     }
@@ -183,6 +185,7 @@ impl ConnWindow {
     /// Forget everything of the previous project: file, forms, notes, picker.
     pub(super) fn reset_editing(&mut self, cx: &mut Context<Self>) {
         self.file = None;
+        self.compose = None;
         self.file_gen += 1;
         self.note = None;
         self.picking = false;
@@ -553,6 +556,20 @@ impl ConnWindow {
                          keychain, never into the project.",
                         p,
                     )))
+                    .child(
+                        button(
+                            "conn-import-compose",
+                            "Import from Docker Compose…",
+                            Some("import"),
+                            BtnKind::Secondary,
+                            BtnSize::Sm,
+                            false,
+                            p,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.start_compose(window, cx)),
+                        ),
+                    )
                     .child(
                         button(
                             "conn-new-cancel",

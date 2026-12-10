@@ -14,6 +14,7 @@
 //! sidebar never asks for or stores credentials: a missing one says to sign in from the
 //! project.
 
+mod compose;
 mod edit;
 pub mod groups;
 pub mod list;
@@ -103,6 +104,8 @@ pub struct ConnWindow {
     /// Bumped whenever the file editor is opened, closed or the project changes: a read or
     /// write that finishes under an older number is dropped.
     file_gen: u64,
+    /// The Import from Docker Compose screen.
+    compose: Option<compose::ComposeUi>,
     /// The New connection picker is shown.
     picking: bool,
     /// The picker's tab.
@@ -139,6 +142,7 @@ impl ConnWindow {
             file_text,
             file_name,
             file_gen: 0,
+            compose: None,
             picking: false,
             pick_tab: Group::Databases,
             note: None,
@@ -401,6 +405,8 @@ impl Render for ConnWindow {
             div().p(s(14.)).child(f).into_any_element()
         } else if let Some(f) = &self.file {
             self.file_el(f, cx).into_any_element()
+        } else if self.compose.is_some() {
+            self.compose_el(cx).into_any_element()
         } else {
             self.picker_el(cx).into_any_element()
         };
