@@ -224,3 +224,19 @@ auth errors; a load test with an unset variable is stopped at preflight with a c
      path.
 - **Done when:** both choices send the file; a collection from elsewhere that points at an
   absolute path is refused until the user allows it; the setting skips the prompt.
+
+## BUG-012: ~300 MB memory with a few large responses
+
+- **Reported:** 2026-12-09 by the owner on macOS: 5 REST requests (10 MB+ zip uploads, each runs
+  ~30 minutes and returns ~30 MB) → Activity Monitor showed more than 300 MB.
+- **Measured:** idle app with a project open is ~91 MB (about half graphics). Uploads are
+  streamed from disk (`PreparedBody` file variant), so they are not the cause.
+- **Cause:** responses are held fully in memory (`rigel-engine/src/http.rs`, only a size cap
+  `BODY_CAP`), and the desktop viewer adds decoded text, pretty text, line index and tree
+  copies: ~60–90 MB per 30 MB response, ×5 open tabs.
+- **Fix:** spool responses over ~5 MB to the app cache as they arrive and page the viewer from
+  disk (search, folding, copy keep working); binary bodies are not decoded (type, size, Save
+  as, Open, hex preview); only the visible tab keeps a viewer document; history and run
+  reports keep a summary + file, not the body; long requests show live bytes/time progress,
+  have no silent default timeout cutting them off, cancel always works; memory budget test in
+  CI (5 × 30 MB responses under ~150 MB footprint).
