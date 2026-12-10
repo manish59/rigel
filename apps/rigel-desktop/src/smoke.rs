@@ -13,6 +13,7 @@
 //! long after success so the screenshot shows the response.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{AsyncWindowContext, WeakEntity};
@@ -24,6 +25,18 @@ use crate::exec::{RespState, runtime};
 pub const TIMEOUT: Duration = Duration::from_secs(60);
 /// The demo request that is sent.
 pub const REQUEST: &str = "users/list-users.req.toml";
+
+/// What the run is waiting for, so a timeout names the stage that never finished:
+/// 0 the window's first frame, 1 the demo workspace, 2 the response.
+static STAGE: AtomicU8 = AtomicU8::new(0);
+
+fn stage_name() -> &'static str {
+    match STAGE.load(Ordering::Relaxed) {
+        0 => "timeout waiting for the first frame to be presented",
+        1 => "timeout waiting for the demo workspace to load",
+        _ => "timeout waiting for the response",
+    }
+}
 
 /// Smoke-test options from the command line.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -97,7 +110,7 @@ pub fn arm(opts: &Opts) {
     let out = opts.out.clone();
     std::thread::spawn(move || {
         std::thread::sleep(TIMEOUT);
-        let line = result_line(&Err("timeout".into()), 0.0, TIMEOUT);
+        let line = result_line(&Err(stage_name().into()), 0.0, TIMEOUT);
         finish(&line, out.as_ref());
         std::process::exit(3);
     });
@@ -132,12 +145,14 @@ pub async fn run(view: WeakEntity<AppView>, opts: Opts, cx: &mut AsyncWindowCont
 async fn drive(view: &WeakEntity<AppView>, cx: &mut AsyncWindowContext) -> Result<u16, String> {
     // First frame presented and the demo collection loaded.
     loop {
-        let ready = view
+        let (ws, frame) = view
             .update(cx, |this, _| {
-                this.ws.is_some() && STARTUP_MS.get().is_some()
+                (this.ws.is_some(), STARTUP_MS.get().is_some())
             })
             .map_err(|_| "the window closed".to_owned())?;
-        if ready {
+        STAGE.store(if frame { 1 } else { 0 }, Ordering::Relaxed);
+        if ws && frame {
+            STAGE.store(2, Ordering::Relaxed);
             break;
         }
         sleep(Duration::from_millis(30)).await;
