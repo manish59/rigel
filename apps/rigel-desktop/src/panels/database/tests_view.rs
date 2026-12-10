@@ -12,7 +12,7 @@ use super::conn::{self, DbContext, Msg};
 use super::model::{self, Grid, SchemaState};
 
 /// A collection with `databases/seed.toml` pointing at a seeded SQLite file.
-fn collection(dir: &Path) -> DbContext {
+pub(super) fn collection(dir: &Path) -> DbContext {
     let db_file = dir.join("seed.sqlite");
     std::fs::create_dir_all(dir.join("connections/databases")).unwrap();
     std::fs::write(
@@ -37,7 +37,7 @@ fn config() -> ConnectionConfig {
     ConnectionConfig::from_toml("kind = \"sqlite\"\ndatabase = \"{{db_file}}\"\n").unwrap()
 }
 
-async fn seed(ctx: &DbContext) {
+pub(super) async fn seed(ctx: &DbContext) {
     let db = conn::open(
         ctx,
         &config(),
