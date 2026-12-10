@@ -59,6 +59,10 @@ serde.workspace = true
 csv.workspace = true
 quick-junit.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# Console mode (hidden prompt for `rigel secrets set`); already in the lockfile via rigel-secrets.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
+
 [dev-dependencies]
 rigel-testkit = { path = "../rigel-testkit" }
 base64.workspace = true

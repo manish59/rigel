@@ -370,8 +370,6 @@ fn trim_pipe_newline(mut s: String) -> String {
 
 /// The value for `rigel secrets set`: a pipe on stdin, or a hidden prompt on a terminal
 /// (Ctrl-C restores the terminal's echo).
-// EchoOff carries no Drop on Windows; the explicit drops mark where echo comes back.
-#[allow(clippy::drop_non_drop)]
 async fn read_value(name: &str) -> Result<String> {
     let stdin = std::io::stdin();
     if !stdin.is_terminal() {
@@ -413,8 +411,9 @@ fn read_piped(mut r: impl std::io::Read) -> Result<String> {
     Ok(value)
 }
 
-/// Terminal echo switched off while the guard lives (`stty`), restored on drop.
-struct EchoOff(#[cfg(unix)] String);
+/// Terminal echo switched off while the guard lives (`stty` on Unix, the console mode on
+/// Windows), restored on drop.
+struct EchoOff(#[cfg(unix)] String, #[cfg(windows)] (isize, u32));
 
 #[cfg(unix)]
 impl EchoOff {
@@ -445,13 +444,42 @@ impl Drop for EchoOff {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 impl EchoOff {
     fn new() -> Result<Self> {
-        bail!(
-            "no hidden prompt on this platform: pipe the value on stdin (PowerShell: \
-             `\"value\" | rigel secrets set NAME`; in cmd.exe `echo` adds a trailing space)"
-        )
+        use windows_sys::Win32::System::Console::{
+            ENABLE_ECHO_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
+        };
+        // SAFETY: plain console API calls on the process's own stdin handle; the mode is a
+        // local out-parameter.
+        unsafe {
+            let handle = GetStdHandle(STD_INPUT_HANDLE);
+            let mut mode = 0u32;
+            if handle.is_null() || handle as isize == -1 || GetConsoleMode(handle, &mut mode) == 0 {
+                bail!("cannot read the console settings (pipe the value on stdin instead)");
+            }
+            if SetConsoleMode(handle, mode & !ENABLE_ECHO_INPUT) == 0 {
+                bail!("cannot hide the input (pipe the value on stdin instead)");
+            }
+            Ok(Self(handle as isize, mode))
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for EchoOff {
+    fn drop(&mut self) {
+        // SAFETY: restores the mode read in `new` on the same stdin handle.
+        unsafe {
+            windows_sys::Win32::System::Console::SetConsoleMode(self.0 as _, self.1);
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+impl EchoOff {
+    fn new() -> Result<Self> {
+        bail!("no hidden prompt on this platform: pipe the value on stdin")
     }
 }
 
