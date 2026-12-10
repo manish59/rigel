@@ -1,5 +1,5 @@
 name = "Search by text, cheapest first"
-seq = 2
+seq = 3
 method = "GET"
 url = "{{base_url}}/catalog/products"
 
@@ -17,14 +17,14 @@ value = "10"
 
 [scripts.pre_request]
 lang = "python"
-code = '''
+code = """
 pm.environment.set("ld_word", pm.faker.choice(["wireless", "book", "set", "pro", "mini", "classic", "smart"]))
-'''
+"""
 
 [scripts.tests]
 lang = "python"
-code = '''
+code = """
 @pm.test("200")
 def _():
     assert pm.response.code == 200
-'''
+"""

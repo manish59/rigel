@@ -1,5 +1,5 @@
 name = "List a category"
-seq = 1
+seq = 2
 method = "GET"
 url = "{{base_url}}/catalog/products"
 
@@ -13,14 +13,14 @@ value = "20"
 
 [scripts.pre_request]
 lang = "python"
-code = '''
+code = """
 pm.environment.set("ld_category", pm.faker.choice(["electronics", "books", "home", "toys", "sports", "grocery"]))
-'''
+"""
 
 [scripts.tests]
 lang = "python"
-code = '''
+code = """
 @pm.test("200")
 def _():
     assert pm.response.code == 200
-'''
+"""

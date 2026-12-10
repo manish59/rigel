@@ -1,12 +1,12 @@
 name = "Categories"
-seq = 4
+seq = 1
 method = "GET"
 url = "{{base_url}}/catalog/categories"
 
 [scripts.tests]
 lang = "python"
-code = '''
+code = """
 @pm.test("200")
 def _():
     assert pm.response.code == 200
-'''
+"""

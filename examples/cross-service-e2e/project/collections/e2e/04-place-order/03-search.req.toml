@@ -13,7 +13,7 @@ value = "price_desc"
 
 [scripts.tests]
 lang = "python"
-code = '''
+code = """
 b = pm.response.json()
 @pm.test("both run products, the dearer first")
 def _():
@@ -21,4 +21,4 @@ def _():
     assert b["total"] == 2, str(b["total"])
     assert b["items"][0]["sku"] == pm.variables.get("po_sku_a"), "A costs more than B"
     assert b["items"][0]["price_cents"] > b["items"][1]["price_cents"]
-'''
+"""
