@@ -327,7 +327,6 @@ pub struct AppView {
     /// Inline rename.
     pub rename: Option<Rename>,
     pub(crate) pending_rename: Option<String>,
-    pub(crate) pending_open: Option<PathBuf>,
     /// Command palette.
     pub palette: Option<crate::palette::PaletteState>,
     /// Git drawer (palette: "Git: toggle panel").
@@ -568,7 +567,6 @@ impl AppView {
             confirm: None,
             rename: None,
             pending_rename: None,
-            pending_open: None,
             palette: None,
             git_panel: None,
             cookie_panel: None,
@@ -758,7 +756,15 @@ impl AppView {
                     rigel_workspace::FindLimits::default(),
                     &cancel2,
                 );
-                return Opened::NotACollection(found);
+                // A folder of projects (each collection in its own) shows the chooser; any
+                // other folder outside a project is asked to become one (ADR 0033).
+                let ask = rigel_model::project::find_project(&r2).is_none()
+                    && (found.found.is_empty()
+                        || found
+                            .found
+                            .iter()
+                            .any(|c| rigel_model::project::find_project(&c.root).is_none()));
+                return Opened::NotACollection(found, ask);
             }
             // The sidebar shows from the cached index first; the legacy
             // migration (a walk of the whole tree) runs in the first
@@ -838,13 +844,17 @@ impl AppView {
                 return;
             }
             Opened::NotInProject => {
-                self.opening = Some(OpenState::NoProject { root });
+                // "Make this a project?" (ADR 0033): one click, or nothing opens.
+                self.opening = Some(OpenState::NoProject {
+                    root,
+                    collection: true,
+                });
                 self.restore_window_title(window);
                 self.coll_drop_closed(cx);
                 cx.notify();
                 return;
             }
-            Opened::NotACollection(found) => {
+            Opened::NotACollection(found, ask_project) => {
                 // A project folder opens in Project view directly (ADR 0030).
                 if !found.found.is_empty()
                     && root.join(rigel_model::project::PROJECT_FILE).is_file()
@@ -853,7 +863,13 @@ impl AppView {
                     self.open_as_workspace(root, found.found, found.truncated, window, cx);
                     return;
                 }
-                self.opening = Some(if found.found.is_empty() {
+                self.opening = Some(if ask_project {
+                    // Not a project: "Make this a project?" (ADR 0033); refusing opens nothing.
+                    OpenState::NoProject {
+                        root,
+                        collection: false,
+                    }
+                } else if found.found.is_empty() {
                     OpenState::NoCollection {
                         root,
                         truncated: found.truncated,
@@ -885,6 +901,7 @@ impl AppView {
         self.coll_opened(&root, &index.collection_name);
         if !self.ephemeral && !crate::scratch::is_scratch_root(&root) {
             self.settings.push_recent(&root);
+            self.settings.push_recent_project(&project.project_root);
         }
         self.save_settings();
         window.set_window_title(&format!("{} — Rigel", index.collection_name.clone()));
@@ -2395,8 +2412,9 @@ fn reveal_command(p: &Path) -> std::process::Command {
 enum Opened {
     /// A collection, loaded.
     Ready(Box<Loaded>),
-    /// Not a collection: what a bounded search found inside it.
-    NotACollection(rigel_workspace::FindResult),
+    /// Not a collection: what a bounded search found inside it, and whether to ask "Make
+    /// this a project?" (the folder is in no project and is not a folder of projects).
+    NotACollection(rigel_workspace::FindResult, bool),
     /// A collection in no project.
     NotInProject,
     /// Cannot open (the message says why).

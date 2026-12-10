@@ -47,14 +47,14 @@ async fn open_as_workspace(
 ) -> bool {
     q.act(cx, move |v, w, cx| v.open_workspace(folder, w, cx));
     if !q
-        .wait(cx, "the chooser", 20, |v, _| {
-            matches!(v.opening, Some(OpenState::Choose { .. }))
+        .wait(cx, "the make-a-project question", 20, |v, _| {
+            matches!(v.opening, Some(OpenState::NoProject { .. }))
         })
         .await
     {
         return false;
     }
-    if !q.click(cx, "open-as-workspace").await {
+    if !q.click(cx, "open-create-project").await {
         return false;
     }
     loaded(q, cx, members).await

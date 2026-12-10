@@ -44,6 +44,8 @@ pub enum ImportEvent {
     },
     /// A Postman export or several files: the bulk import takes over (ADR 0029).
     Bulk(Vec<PathBuf>),
+    /// No project is open: the host asks which project the collection goes into (ADR 0033).
+    NeedsProject(Box<Collection>),
     /// The user dismissed the dialog.
     Close,
 }
@@ -66,6 +68,9 @@ pub struct ImportView {
     format: Option<&'static str>,
     busy: bool,
     generation: u64,
+    /// No project is open: a commit hands the collection to the host, which asks where it
+    /// goes ([`ImportEvent::NeedsProject`]).
+    ask_project: bool,
     _sub: gpui::Subscription,
 }
 
@@ -114,8 +119,15 @@ impl ImportView {
             format: None,
             busy: false,
             generation: 0,
+            ask_project: false,
             _sub: sub,
         }
+    }
+
+    /// No project is open: the host asks which project an imported collection goes into.
+    pub fn asking_project(mut self) -> Self {
+        self.ask_project = true;
+        self
     }
 
     /// Add pasted cURL requests and Postman environments to this open collection (root,
@@ -366,6 +378,12 @@ impl ImportView {
             }
             return;
         }
+        if self.ask_project {
+            if let Some((c, _)) = self.plan.take() {
+                cx.emit(ImportEvent::NeedsProject(Box::new(c)));
+            }
+            return;
+        }
         let Some((c, _)) = self.plan.clone() else {
             return;
         };
@@ -609,11 +627,14 @@ impl Render for ImportView {
                             .text_color(p.c(p.text))
                             .child(match &adds_to {
                                 Some(name) => format!("{name} (open collection)"),
+                                None if self.ask_project => {
+                                    "A project: you pick one, or create one, next".to_owned()
+                                }
                                 None => friendly_path(&self.target),
                             }),
                     ),
             )
-            .when(adds_to.is_none(), |d| {
+            .when(adds_to.is_none() && !self.ask_project, |d| {
                 d.child(
                     button(
                         "imp-target",

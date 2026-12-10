@@ -201,14 +201,14 @@ fn context_menu_near_the_bottom_stays_in_the_window(cx: &mut TestAppContext) {
 }
 
 /// The welcome screen scrolls when its content is taller than the window, so the Recent
-/// list is reachable at 1280x800 (QA A1.6).
+/// projects list is reachable at 1280x800 (QA A1.6).
 #[gpui::test]
 fn welcome_scrolls_to_the_recent_list(cx: &mut TestAppContext) {
     let (view, cx) = super::open_view(cx, |window, cx| {
         crate::app::AppView::new(window, cx, None, true)
     });
     view.update(cx, |v, cx| {
-        v.settings.recent = (0..12)
+        v.settings.recent_projects = (0..12)
             .map(|i| std::path::PathBuf::from(format!("/tmp/recent-{i}")))
             .collect();
         cx.notify();
@@ -218,7 +218,7 @@ fn welcome_scrolls_to_the_recent_list(cx: &mut TestAppContext) {
     cx.update(|w, _| w.refresh());
     cx.run_until_parked();
     let page = cx.debug_bounds("welcome-scroll").expect("welcome drawn");
-    let last = view.read_with(cx, |v, _| v.settings.recent.len() - 1);
+    let last = view.read_with(cx, |v, _| v.settings.recent_projects.len() - 1);
     let key: &'static str = format!("recent-{last}").leak();
     let before = cx.debug_bounds(key).expect("recent row drawn");
     assert!(

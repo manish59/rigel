@@ -99,7 +99,7 @@ fn one_picker_switches_every_collection_and_is_saved(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn folder_of_collections_offers_create_project_here(cx: &mut TestAppContext) {
+fn folder_of_collections_asks_to_become_a_project(cx: &mut TestAppContext) {
     let d = tempfile::tempdir().unwrap();
     for c in ["orders", "signup"] {
         let r = d.path().join(c);
@@ -109,13 +109,19 @@ fn folder_of_collections_offers_create_project_here(cx: &mut TestAppContext) {
     let (view, cx) = welcome(cx);
     let p = d.path().to_path_buf();
     cx.update(|window, app| view.update(app, |v, cx| v.open_workspace(p, window, cx)));
-    wait_until(cx, "the chooser", |c| {
+    wait_until(cx, "Make this a project?", |c| {
         view.read_with(c, |v, _| {
-            matches!(v.opening, Some(OpenState::Choose { .. }))
+            matches!(
+                v.opening,
+                Some(OpenState::NoProject {
+                    collection: false,
+                    ..
+                })
+            )
         })
     });
     let root = view.read_with(cx, |v, _| match &v.opening {
-        Some(OpenState::Choose { root, .. }) => root.clone(),
+        Some(OpenState::NoProject { root, .. }) => root.clone(),
         _ => unreachable!(),
     });
     cx.update(|window, app| view.update(app, |v, cx| v.make_project(root, window, cx)));
@@ -128,6 +134,14 @@ fn folder_of_collections_offers_create_project_here(cx: &mut TestAppContext) {
         "nothing moved"
     );
     assert_eq!(active(&view, cx).as_deref(), Some("local"));
+    // The default environment: green, `base_url`, selected (ADR 0033).
+    let local =
+        rigel_model::fs::load_environment(&d.path().join("environments/local.toml")).unwrap();
+    assert_eq!(local.color.as_deref(), Some("green"));
+    assert_eq!(
+        local.variables[0].value,
+        rigel_model::project::DEFAULT_BASE_URL
+    );
     // Opening the folder again goes straight in: it is a project now.
     view.update(cx, |v, _| v.ws = None);
     let p = d.path().to_path_buf();

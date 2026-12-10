@@ -41,17 +41,22 @@ pub const COMMANDS: &[Cmd] = &[
         },
     },
     Cmd {
+        title: "New project…",
+        keys: "",
+        run: |a, w, cx| a.open_new_project(w, cx),
+    },
+    Cmd {
         title: "New collection…",
         keys: "",
         run: |a, w, cx| a.open_new_collection(w, cx),
     },
     Cmd {
-        title: "Just start: blank scratch request (no folder)",
+        title: "Just try a request: blank scratch request (no project)",
         keys: "",
         run: |a, w, cx| a.just_start(w, cx),
     },
     Cmd {
-        title: "Open folder…",
+        title: "Open project…",
         keys: "secondary-O",
         run: |a, w, cx| a.pick_folder(w, cx),
     },
@@ -393,7 +398,7 @@ pub const COMMANDS: &[Cmd] = &[
     Cmd {
         title: "Import cURL from clipboard",
         keys: "",
-        run: |a, _, cx| a.import_curl_clipboard(cx),
+        run: |a, w, cx| a.import_curl_clipboard(w, cx),
     },
     Cmd {
         title: "Next collection",

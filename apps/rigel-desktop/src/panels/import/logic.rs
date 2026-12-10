@@ -174,8 +174,17 @@ fn walk(f: &Folder, depth: usize, rows: &mut Vec<PlanRow>, reqs: &mut usize, dir
     }
 }
 
-/// Write `c` to a fresh, uniquely named folder under `target`; returns it.
+/// Write `c` to a fresh, uniquely named folder under `target`; returns it. A project's
+/// `collections/` folder gets it through [`rigel_model::project::import_into_project`]
+/// (existing environments kept, ADR 0033).
 pub fn write_collection(target: &Path, c: &Collection) -> Result<PathBuf, String> {
+    if let Some(proj) = rigel_model::project::find_project(target)
+        && target == proj.join(rigel_model::project::COLLECTIONS_DIR)
+    {
+        let name = crate::open_ui::folder_name(&proj);
+        return rigel_model::project::import_into_project(&proj, &name, c.clone())
+            .map_err(|e| e.to_string());
+    }
     let slug = rigel_model::fs::slugify(&c.meta.name);
     let mut dest = target.join(&slug);
     let mut n = 2;

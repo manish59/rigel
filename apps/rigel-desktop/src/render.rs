@@ -301,9 +301,6 @@ impl Render for AppView {
         self.demo_hooks(window, cx);
         self.demo_report(window, cx);
         self.demo_about(cx);
-        if let Some(root) = self.pending_open.take() {
-            self.open_workspace(root, window, cx);
-        }
         if let Some(path) = self.pending_rename.clone()
             && self.rows.iter().any(|r| r.path == path)
         {
@@ -380,6 +377,7 @@ impl Render for AppView {
             .on_action(
                 cx.listener(|this, _: &NewCollection, w, cx| this.open_new_collection(w, cx)),
             )
+            .on_action(cx.listener(|this, _: &NewProject, w, cx| this.open_new_project(w, cx)))
             .on_action(cx.listener(|this, _: &NewRequest, _w, cx| {
                 let f = this.default_folder();
                 this.show_type_picker(f, cx)
@@ -509,8 +507,8 @@ impl Render for AppView {
                 this.open_report(rigel_diag::issue::Kind::Feature, false, w, cx)
             }))
             .on_action(cx.listener(|this, _: &ShowAbout, _, cx| this.open_about(cx)))
-            .on_action(cx.listener(|this, _: &ImportCurlFromClipboard, _, cx| {
-                this.import_curl_clipboard(cx)
+            .on_action(cx.listener(|this, _: &ImportCurlFromClipboard, w, cx| {
+                this.import_curl_clipboard(w, cx)
             }))
             .on_action(cx.listener(|this, _: &Tab1, w, cx| this.goto_tab(0, w, cx)))
             .on_action(cx.listener(|this, _: &Tab2, w, cx| this.goto_tab(1, w, cx)))

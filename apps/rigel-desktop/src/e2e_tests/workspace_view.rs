@@ -74,16 +74,16 @@ fn click(cx: &mut VisualTestContext, id: &str) {
     cx.run_until_parked();
 }
 
-/// Open `folder` with Open folder…, then "Open all as workspace" in the chooser.
+/// Open `folder` with Open project…, then "Make this a project" (ADR 0033).
 fn open_workspace(view: &Entity<AppView>, cx: &mut VisualTestContext, folder: &Path) {
     let f = folder.to_owned();
     cx.update(|window, app| view.update(app, |v, cx| v.open_workspace(f, window, cx)));
-    wait_until(cx, "the chooser", |c| {
+    wait_until(cx, "the make-a-project question", |c| {
         view.read_with(c, |v, _| {
-            matches!(v.opening, Some(crate::open_ui::OpenState::Choose { .. }))
+            matches!(v.opening, Some(crate::open_ui::OpenState::NoProject { .. }))
         })
     });
-    click(cx, "open-as-workspace");
+    click(cx, "open-create-project");
     loaded(view, cx);
 }
 

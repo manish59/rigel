@@ -109,6 +109,21 @@ fn folder_without_a_collection_says_so(cx: &mut TestAppContext) {
     let (view, cx) = welcome(cx);
     open(&view, cx, t.path());
     settled(&view, cx);
+    // Not a project: asked first (ADR 0033); refusing opens nothing.
+    assert!(view.read_with(cx, |v, _| matches!(
+        v.opening,
+        Some(OpenState::NoProject {
+            collection: false,
+            ..
+        })
+    )));
+    cx.update(|window, app| view.update(app, |v, cx| assert!(v.dismiss_opening(window, cx))));
+    assert!(ws_root(&view, cx).is_none());
+    assert!(!t.path().join(rigel_model::project::PROJECT_FILE).exists());
+    // A project without collections says so.
+    rigel_model::project::create_project(t.path(), "Docs").unwrap();
+    open(&view, cx, t.path());
+    settled(&view, cx);
     assert!(view.read_with(cx, |v, _| matches!(
         v.opening,
         Some(OpenState::NoCollection {

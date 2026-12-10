@@ -78,7 +78,7 @@ async fn a1_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
     for key in [
         "w-new",
         "w-scratch",
-        "w-template",
+        "w-git",
         "w-open",
         "w-import",
         "w-clone",
@@ -187,7 +187,8 @@ async fn a1_5(q: &mut Qa, cx: &mut AsyncWindowContext) {
             .iter()
             .position(|x| *x == Template::Starter(t.id))
             .unwrap_or(0);
-        if !new_dialog(q, cx, "w-template", "x").await {
+        // New project… has the template picker (ADR 0033).
+        if !new_dialog(q, cx, "w-new", "x").await {
             continue;
         }
         q.click(cx, &format!("nc-tpl-{ix}")).await;

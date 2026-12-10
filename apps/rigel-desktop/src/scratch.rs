@@ -175,7 +175,8 @@ impl AppView {
             .collect()
     }
 
-    /// ⌘S in scratch mode: ask where to save (new collection, or an existing one).
+    /// ⌘S in scratch mode: ask which project to save into (a recent one, one picked, or a
+    /// new one), or an existing collection (ADR 0033).
     pub fn save_scratch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.scratch_requests(cx).is_empty() {
             self.toast("Nothing to save yet", cx);
@@ -184,6 +185,8 @@ impl AppView {
         self.open_new_collection(window, cx);
         if let Some(d) = self.welcome.new_collection.as_mut() {
             d.scratch = true;
+            // Never into the scratch project: a new project, or one picked in the dialog.
+            d.parent = crate::new_collection::default_parent();
         }
         cx.notify();
     }
@@ -408,9 +411,10 @@ pub(crate) mod tests {
         view.read_with(cx, |v, cx| {
             let ws = v.ws.as_ref().unwrap();
             assert!(ws.index.requests().is_empty());
-            // The scratch project's one environment, `local`, empty.
+            // The scratch project's one environment, `local`, with only `base_url`.
             assert_eq!(ws.envs.len(), 1);
-            assert!(ws.envs[0].variables.is_empty());
+            assert_eq!(ws.envs[0].variables.len(), 1);
+            assert_eq!(ws.envs[0].variables[0].key, "base_url");
             assert!(!v.settings.recent.iter().any(|r| is_scratch_root(r)));
             assert_eq!(v.tabs.len(), 1);
             assert!(v.tabs[0].src.is_none());
@@ -510,9 +514,9 @@ pub(crate) mod tests {
         );
         let c = rigel_model::fs::load_collection(&root).unwrap();
         assert_eq!(c.meta.name, SCRATCH_NAME);
-        // The scratch project starts with an empty `local` environment.
+        // The scratch project starts with `local`, holding only `base_url` (ADR 0033).
         assert_eq!(c.environments.len(), 1);
-        assert!(c.environments[0].variables.is_empty());
+        assert_eq!(c.environments[0].variables.len(), 1);
         assert!(!crate::trust::WorkspaceTrust::open(&root).show_banner());
     }
 

@@ -332,11 +332,13 @@ impl AppView {
         let p = pal(cx);
         let open = &self.settings.open_collections;
         let active = self.coll_active();
+        // Recent projects other than this one (ADR 0033).
+        let here = self.ws.as_ref().map(|w| w.project.project_root.clone());
         let recents: Vec<PathBuf> = self
             .settings
-            .recent
+            .recent_projects
             .iter()
-            .filter(|r| position(open, r).is_none())
+            .filter(|r| here.as_ref() != Some(*r))
             .take(MENU_RECENTS)
             .cloned()
             .collect();
@@ -403,7 +405,7 @@ impl AppView {
                 menu_item(
                     "coll-open",
                     Some("folder-open"),
-                    "Open folder…",
+                    "Open project…",
                     Some(&open_key),
                     false,
                     p,
@@ -415,8 +417,30 @@ impl AppView {
             )
             .child(
                 menu_item(
-                    "coll-new",
+                    "proj-new",
                     Some("folder-plus"),
+                    "New project…",
+                    None,
+                    false,
+                    p,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    close(this);
+                    this.open_new_project(window, cx);
+                })),
+            )
+            .child(
+                menu_item("proj-import", Some("import"), "Import…", None, false, p).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        close(this);
+                        this.toggle_tool(crate::panels::host::Tool::Import, window, cx);
+                    }),
+                ),
+            )
+            .child(
+                menu_item(
+                    "coll-new",
+                    Some("file-plus"),
                     "New collection…",
                     None,
                     false,
@@ -451,7 +475,7 @@ impl AppView {
                             .tooltip(crate::ui::tip(full))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 close(this);
-                                this.open_workspace(r.clone(), window, cx);
+                                this.open_workspace_folder(r.clone(), window, cx);
                             }))
                     }))
             })
