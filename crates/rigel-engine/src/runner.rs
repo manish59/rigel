@@ -121,6 +121,16 @@ pub struct RunOptions {
     /// Keeps each request's response (status, headers, body) for run history;
     /// see [`crate::run_store::RunWriter::response_sink`].
     pub responses: Option<Arc<dyn crate::run_store::responses::ResponseSink>>,
+    /// Changes what test scripts see of a response (fault injection for `rigel prove`).
+    pub response_fault: Option<Arc<dyn ResponseFault>>,
+}
+
+/// Alters the response view handed to an item's test scripts. `rigel prove` uses it to
+/// check that tests fail when the system returns something else; the real response (and
+/// what is reported as sent and received) is unchanged.
+pub trait ResponseFault: Send + Sync + std::fmt::Debug {
+    /// Change `response` as the test scripts of the item at `path` will see it.
+    fn alter(&self, path: &str, response: &mut rigel_script::ScriptResponse);
 }
 
 /// Workers used by a folder that opts in when no worker count is given.
@@ -210,6 +220,7 @@ impl Default for RunOptions {
             protocols: None,
             contract: None,
             responses: None,
+            response_fault: None,
         }
     }
 }
@@ -588,6 +599,7 @@ impl Runner {
             run: scope.clone(),
             contract: opts.contract.clone(),
             default_network: default_net.clone(),
+            response_fault: opts.response_fault.clone(),
         };
         let cancelled = || {
             opts.cancel

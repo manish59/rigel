@@ -36,7 +36,9 @@ pub use codefirst::TestFile;
 pub use hooks::{HookKind, HookResult};
 pub use http::{AllowedFiles, HttpClient, HttpError, HttpResponse, PreparedBody, PreparedRequest};
 pub use protocol::{ProtocolCall, ProtocolOutput, ProtocolService};
-pub use runner::{RequestResult, RunOptions, RunStats, RunSummary, Runner, Shard, shard_of};
+pub use runner::{
+    RequestResult, ResponseFault, RunOptions, RunStats, RunSummary, Runner, Shard, shard_of,
+};
 pub use secret_refs::{ResolveFuture, SecretResolver, is_reference};
 pub use single::{
     FullResponse, ItemStage, SCRIPTS_SKIPPED, SendOptions, SendOutcome, Trust, restricted_file_use,
