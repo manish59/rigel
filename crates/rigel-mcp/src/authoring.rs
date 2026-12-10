@@ -677,13 +677,16 @@ fn step_item(n: usize, step: &Step, listen: &[String]) -> Result<Request, String
     Ok(r)
 }
 
+/// A file to write: its path and its text.
+pub type FileText = (PathBuf, String);
+
 /// Files of a cross-service test: `<folder>/folder.toml` and one numbered item per step.
 pub fn cross_test_files(
     collection: &Path,
     folder: &str,
     name: &str,
     steps: &[Step],
-) -> Result<(Vec<(PathBuf, String)>, (PathBuf, String)), String> {
+) -> Result<(Vec<FileText>, FileText), String> {
     if steps.is_empty() {
         return Err("give at least one step".into());
     }
