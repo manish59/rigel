@@ -103,7 +103,7 @@ fn folder_of_collections_shows_a_chooser_and_opens_the_pick(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn folder_without_a_collection_says_so(cx: &mut TestAppContext) {
+fn a_project_without_folders_opens_empty(cx: &mut TestAppContext) {
     let t = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(t.path().join("docs/notes")).unwrap();
     let (view, cx) = welcome(cx);
@@ -120,20 +120,14 @@ fn folder_without_a_collection_says_so(cx: &mut TestAppContext) {
     cx.update(|window, app| view.update(app, |v, cx| assert!(v.dismiss_opening(window, cx))));
     assert!(ws_root(&view, cx).is_none());
     assert!(!t.path().join(rigel_model::project::PROJECT_FILE).exists());
-    // A project without collections says so.
+    // A project without folders opens on its empty tree (ADR 0035).
     rigel_model::project::create_project(t.path(), "Docs").unwrap();
     open(&view, cx, t.path());
     settled(&view, cx);
-    assert!(view.read_with(cx, |v, _| matches!(
-        v.opening,
-        Some(OpenState::NoCollection {
-            truncated: false,
-            ..
-        })
-    )));
-    // Escape closes it.
-    cx.update(|window, app| view.update(app, |v, cx| assert!(v.dismiss_opening(window, cx))));
-    assert!(view.read_with(cx, |v, _| v.opening.is_none()));
+    view.read_with(cx, |v, _| {
+        assert!(v.opening.is_none(), "no 'nothing here' card");
+        assert!(v.ws_mode() && !v.has_folder());
+    });
 }
 
 #[gpui::test]

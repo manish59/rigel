@@ -1317,8 +1317,11 @@ impl AppView {
                 if truncated { " (search limited)" } else { "" }
             )
         };
-        // A project without top-level folders: what to do first, not an error card.
-        let empty_hint = (colls == 0 && !filtering).then(|| empty_project_hint(cx));
+        // A project without requests (no folder, or one empty folder): what to do first,
+        // not an error card. Under the one folder's node, never over it.
+        let one_empty = colls == 1 && total == 0 && self.has_folder() && self.rows.is_empty();
+        let empty_hint =
+            ((colls == 0 || one_empty) && !filtering).then(|| empty_project_hint(colls == 0, cx));
         div()
             .flex()
             .flex_col()
@@ -1827,6 +1830,7 @@ mod tests {
     #[test]
     fn a_new_top_folder_is_named_and_numbered() {
         let t = tempfile::tempdir().unwrap();
+        crate::test_project::make_bare(t.path());
         let a = create_top_folder(t.path(), FIRST_FOLDER).unwrap();
         assert!(a.ends_with("collections/api") && a.join("rigel.toml").is_file());
         let b = create_top_folder(t.path(), FIRST_FOLDER).unwrap();
@@ -1852,7 +1856,7 @@ mod tests {
 }
 
 /// The hint over the empty tree of a project without top-level folders (ADR 0035).
-fn empty_project_hint(cx: &mut Context<AppView>) -> AnyElement {
+fn empty_project_hint(over: bool, cx: &mut Context<AppView>) -> AnyElement {
     let p = pal(cx);
     let btn = |id: &'static str, text: &'static str, ic: &'static str| {
         crate::ui::button(
@@ -1866,10 +1870,7 @@ fn empty_project_hint(cx: &mut Context<AppView>) -> AnyElement {
         )
     };
     crate::qa::idiv("ws-empty")
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
+        .when(over, |d| d.absolute().top_0().left_0().right_0())
         .flex()
         .flex_col()
         .items_center()

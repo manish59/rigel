@@ -439,7 +439,7 @@ fn the_empty_hint_never_covers_empty_folders(cx: &mut TestAppContext) {
     let empty = Collection::new();
     let (_view, cx1) = open_app(cx, &empty.dir);
     wait_until(cx1, "the empty hint", |c| {
-        c.debug_bounds("sb-empty-new").is_some()
+        c.debug_bounds("ws-empty").is_some()
     });
 
     let folders = Collection::new();
@@ -456,7 +456,7 @@ fn the_empty_hint_never_covers_empty_folders(cx: &mut TestAppContext) {
         })
     });
     assert!(
-        cx2.debug_bounds("sb-empty-new").is_none(),
+        cx2.debug_bounds("ws-empty").is_none(),
         "no hint over folders"
     );
 }

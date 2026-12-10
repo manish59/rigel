@@ -260,18 +260,19 @@ async fn run_folder_from_the_sidebar_menu(cx: &mut TestAppContext) {
     assert_eq!(
         r.read_with(vcx, |r, _| r.folder_list()),
         vec![
-            (None, "Whole folder".to_owned(), 0),
-            (Some("one".to_owned()), "One".to_owned(), 1),
-            (Some("one/two".to_owned()), "Two".to_owned(), 2),
+            (None, "Whole project".to_owned(), 0),
+            (None, "e2e".to_owned(), 1),
+            (Some("one".to_owned()), "One".to_owned(), 2),
+            (Some("one/two".to_owned()), "Two".to_owned(), 3),
         ]
     );
     // The dropdown: open it, every entry drawn, nested entries indented further.
     click(vcx, "run-folder");
     assert!(r.read_with(vcx, |r, _| r.folder_menu_open()));
-    for i in 0..3 {
+    for i in 0..4 {
         visible(vcx, &format!("run-folder-opt-{i}"));
     }
-    click(vcx, "run-folder-opt-2");
+    click(vcx, "run-folder-opt-3");
     assert_eq!(
         r.read_with(vcx, |r, _| (r.qa_state().1, r.folder_menu_open())),
         (Some("one/two".to_owned()), false)
@@ -279,7 +280,7 @@ async fn run_folder_from_the_sidebar_menu(cx: &mut TestAppContext) {
     click(vcx, "run-folder");
     click(vcx, "run-folder-opt-0");
     assert_eq!(r.read_with(vcx, |r, _| r.qa_state().1), None);
-    // Close it; right-click the empty sidebar below the rows: Run collection….
+    // Close it; right-click the empty sidebar below the rows: Run project….
     // Run, by click: the clicked Run button keeps the keyboard focus through the run (it
     // was replaced by Stop while running, which dropped the focus: QA H1.5).
     click(vcx, "run-start");
@@ -304,9 +305,9 @@ async fn run_folder_from_the_sidebar_menu(cx: &mut TestAppContext) {
     vcx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::default());
     vcx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::default());
     vcx.run_until_parked();
-    let i = menu_ix(&view, vcx, "Run folder…");
+    let i = menu_ix(&view, vcx, "Run project…");
     click(vcx, &format!("ctx-{i}"));
-    wait_until(vcx, "the runner on the whole folder", |c| {
+    wait_until(vcx, "the runner on the whole project", |c| {
         runner(&view, c).is_some_and(|r| r.read_with(c, |r, _| r.qa_state().1.is_none()))
     });
 }
