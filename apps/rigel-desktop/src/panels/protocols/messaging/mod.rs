@@ -180,7 +180,7 @@ impl MessagingView {
             conn,
             _conn_sub: conn_sub,
             scope: Scope {
-                trusted: true,
+                trusted: false,
                 ..Default::default()
             },
             blocked: None,
@@ -204,7 +204,7 @@ impl MessagingView {
             tls: false,
             insecure: false,
             insecure_from_file: false,
-            trusted: true,
+            trusted: false,
             qos: 0,
             format: 0,
             allow_writes: false,

@@ -504,12 +504,14 @@ async fn subscribe_inner(
             };
             let spec = rigel_stream::ConsumeSpec {
                 destination: sub,
-                // From now: a record produced right after Wait is found even if the partitions
+                // From just before now: a record produced right after Wait is found even if the partitions
                 // are assigned a moment later.
                 start: rigel_stream::StartPosition::Timestamp(
                     std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
-                        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX)),
+                        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+                        // A little before now: the broker's and this machine's clocks differ.
+                        .saturating_sub(2_000),
                 ),
                 partitions: None,
                 group: None,

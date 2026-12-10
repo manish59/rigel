@@ -39,20 +39,65 @@ const RECHECK_AFTER: Duration = Duration::from_secs(5);
 const PING_TIMEOUT: Duration = Duration::from_secs(5);
 /// Idle pooled connections older than this are closed.
 const POOL_IDLE: Duration = Duration::from_secs(600);
-/// Most idle connections kept per connection.
+/// Most idle connections kept per connection, and in the whole pool.
 const POOL_PER_KEY: usize = 4;
+const POOL_TOTAL: usize = 16;
+/// Longest a close may take before the connection is abandoned.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// A pooled connection and when it went idle.
 type IdleConn = (Arc<Open>, Instant);
 
-/// Kinds whose session can be reset to a clean state (the others are closed after a run).
+/// Kinds whose session can be reset to a clean state: only Postgres. SQLite is cheap to
+/// open (and a stale transaction would keep its file locked); MySQL cannot be reset
+/// (`FOREIGN_KEY_CHECKS`, user variables and named locks survive a rollback); the rest
+/// have no session to clean. Those are closed after a run.
 fn poolable(kind: &str) -> bool {
-    matches!(kind, "postgres" | "mysql" | "sqlite")
+    kind == "postgres"
+}
+
+/// `sql` without `-- line` and `/* block */` comments (string literals are not parsed:
+/// a stray marker inside one only makes the check stricter).
+fn strip_comments(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len());
+    let mut it = sql.chars().peekable();
+    while let Some(c) = it.next() {
+        match (c, it.peek()) {
+            ('-', Some('-')) => {
+                for n in it.by_ref() {
+                    if n == '\n' {
+                        out.push('\n');
+                        break;
+                    }
+                }
+            }
+            ('/', Some('*')) => {
+                it.next();
+                let mut prev = ' ';
+                for n in it.by_ref() {
+                    if prev == '*' && n == '/' {
+                        break;
+                    }
+                    prev = n;
+                }
+                out.push(' ');
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Whether `word` appears in `text` as a whole word.
+fn has_word(text: &str, word: &str) -> bool {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .any(|w| w == word)
 }
 
 /// Whether `sql` may change the session (transactions, SET, temp objects, ...): a
 /// connection that ran one is dropped, not reused.
 fn changes_session(sql: &str) -> bool {
+    let sql = strip_comments(sql);
     sql.split(';').any(|st| {
         let st = st.trim_start().to_ascii_lowercase();
         let first = st.split_whitespace().next().unwrap_or("");
@@ -78,8 +123,8 @@ fn changes_session(sql: &str) -> bool {
                 | "attach"
                 | "detach"
         ) || st.contains("set_config")
-            || st.contains("temp ")
-            || st.contains("temporary")
+            || has_word(&st, "temp")
+            || has_word(&st, "temporary")
             || st.contains("advisory")
     })
 }
@@ -121,20 +166,48 @@ impl DbPool {
         (got, stale)
     }
 
-    /// Put a reset connection back; returns it when the pool is full.
-    fn put(&self, open: Arc<Open>) -> Option<Arc<Open>> {
+    /// Put a reset connection back. Returns what must be closed: the connection itself when
+    /// the pool is full, expired ones, and the oldest when the whole pool is over its cap.
+    fn put(&self, open: Arc<Open>) -> Vec<Arc<Open>> {
         let Ok(mut m) = self.idle.lock() else {
-            return Some(open);
+            return vec![open];
         };
-        let v = m.entry(open.key.clone()).or_default();
-        if v.len() >= POOL_PER_KEY {
-            return Some(open);
+        let mut out = Vec::new();
+        let now = Instant::now();
+        m.retain(|_, v| {
+            v.retain(|(o, at)| {
+                let keep = now.duration_since(*at) < POOL_IDLE;
+                if !keep {
+                    out.push(o.clone());
+                }
+                keep
+            });
+            !v.is_empty()
+        });
+        if m.get(&open.key).is_some_and(|v| v.len() >= POOL_PER_KEY) {
+            out.push(open);
+            return out;
         }
         if let Ok(mut t) = open.last_used.lock() {
-            *t = Instant::now();
+            *t = now;
         }
-        v.push((open, Instant::now()));
-        None
+        m.entry(open.key.clone()).or_default().push((open, now));
+        while m.values().map(Vec::len).sum::<usize>() > POOL_TOTAL {
+            let oldest = m
+                .iter()
+                .filter_map(|(k, v)| v.first().map(|(_, at)| (k.clone(), *at)))
+                .min_by_key(|(_, at)| *at);
+            let Some((k, _)) = oldest else { break };
+            if let Some(v) = m.get_mut(&k)
+                && !v.is_empty()
+            {
+                out.push(v.remove(0).0);
+                if v.is_empty() {
+                    m.remove(&k);
+                }
+            }
+        }
+        out
     }
 
     /// Close every idle connection (the project closed). Connections leased to a run are
@@ -165,17 +238,28 @@ impl std::fmt::Debug for DbPool {
 }
 
 /// What identifies a connection: its effective settings for the run's environment and the
-/// values of the variables it names (`{{placeholders}}` and the `*_var` secrets), so a
-/// changed host or password means a different connection. Only a hash is kept.
-fn fingerprint_of(config: &ConnectionConfig, vars: &VariableScopes, extra: &str) -> u64 {
+/// values of what it names (`{{placeholders}}` from the variables; `user_var`,
+/// `password_var`, `url_var` through `secret`, the same lookup resolving uses), so a
+/// changed host or password means a different connection. Only a hash is kept: the
+/// values themselves are never stored or logged.
+fn fingerprint_of(
+    config: &ConnectionConfig,
+    vars: &VariableScopes,
+    secret: &dyn Fn(&str) -> Option<String>,
+    extra: &str,
+) -> u64 {
     use std::hash::{Hash, Hasher};
     let text = format!("{config:?}");
-    let mut names: Vec<&str> = Vec::new();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    extra.hash(&mut h);
     let mut rest = text.as_str();
     while let Some(i) = rest.find("{{") {
         rest = &rest[i + 2..];
         if let Some(j) = rest.find("}}") {
-            names.push(rest[..j].trim());
+            let n = rest[..j].trim();
+            n.hash(&mut h);
+            vars.resolve(n).hash(&mut h);
             rest = &rest[j + 2..];
         }
     }
@@ -183,14 +267,8 @@ fn fingerprint_of(config: &ConnectionConfig, vars: &VariableScopes, extra: &str)
         .into_iter()
         .flatten()
     {
-        names.push(n.as_str());
-    }
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut h);
-    extra.hash(&mut h);
-    for n in names {
         n.hash(&mut h);
-        vars.resolve(n).hash(&mut h);
+        secret(n).hash(&mut h);
     }
     h.finish()
 }
@@ -211,6 +289,8 @@ pub struct DbHub {
     recheck_after: Duration,
     /// Where finished runs leave their connections (none: they are closed).
     pool: std::sync::OnceLock<Arc<DbPool>>,
+    /// The run ended or was cancelled: nothing may lease a connection any more.
+    closed: AtomicBool,
     conns: Mutex<HashMap<String, Arc<Open>>>,
 }
 
@@ -284,6 +364,7 @@ impl DbHub {
             scope,
             vars,
             pool: std::sync::OnceLock::new(),
+            closed: AtomicBool::new(false),
             env_name,
             registry,
             production,
@@ -303,6 +384,9 @@ impl DbHub {
 
     async fn open(&self, name: &str) -> Result<Arc<Open>, String> {
         let mut conns = self.conns.lock().await;
+        if self.closed.load(Ordering::SeqCst) {
+            return Err("this run has ended; the database connection is closed".into());
+        }
         if let Some(c) = conns.get(name) {
             return Ok(c.clone());
         }
@@ -321,37 +405,38 @@ impl DbHub {
         let config = config
             .effective(self.env_name.as_deref(), self.production)
             .map_err(|e| format!("database connection `{name}`: {e}"))?;
-        // The key: the project, the effective settings (per-environment values included)
-        // and the rules the connection runs under.
-        let extra = format!(
-            "{}|{}|{:?}|{}|{}",
+        // Resolve first: a missing or deleted secret fails here, so a pooled connection
+        // can never outlive the credentials it was opened with.
+        let spec = config
+            .resolve(&ctx)
+            .map_err(|e| format!("database connection `{name}`: {e}"))?;
+        // The key: the project, the environment and rules, and a hash of the effective
+        // settings with the values of what they name.
+        let plain = format!(
+            "{}|{name}|{:?}|{}|{}",
             self.root.display(),
-            self.scope,
             self.env_name,
             self.production,
             self.allow_prod_writes
         );
         let key: PoolKey = (
-            format!("{}|{name}", self.root.display()),
-            fingerprint_of(&config, &self.vars, &extra),
+            plain.clone(),
+            fingerprint_of(&config, &self.vars, &|n| ctx.secret(n), &plain),
         );
         if let Some(pool) = self.pool.get() {
             loop {
                 let (got, stale) = pool.take(&key);
                 for o in stale {
-                    let _ = o.db.close().await;
+                    let _ = tokio::time::timeout(CLOSE_TIMEOUT, o.db.close()).await;
                 }
                 let Some(c) = got else { break };
                 if self.alive(&c).await {
                     conns.insert(name.to_owned(), c.clone());
                     return Ok(c);
                 }
-                let _ = c.db.close().await;
+                let _ = tokio::time::timeout(CLOSE_TIMEOUT, c.db.close()).await;
             }
         }
-        let spec = config
-            .resolve(&ctx)
-            .map_err(|e| format!("database connection `{name}`: {e}"))?;
         // Production writes need `--allow-prod-writes`; the hook approves silently then.
         let allow = self.allow_prod_writes;
         let confirm: Option<ConfirmHook> = allow.then(|| {
@@ -396,24 +481,32 @@ impl DbHub {
             && poolable(&c.kind)
             && !c.dirty.load(Ordering::Relaxed)
             && Self::reset(&c).await;
-        if reusable
-            && let Some(pool) = self.pool.get()
-            && let Some(back) = pool.put(c.clone())
-        {
-            let _ = back.db.close().await;
-        } else if !reusable {
-            let _ = c.db.close().await;
+        let mut to_close = Vec::new();
+        match self.pool.get() {
+            Some(pool) if reusable => to_close = pool.put(c),
+            _ => to_close.push(c),
+        }
+        for o in to_close {
+            let _ = tokio::time::timeout(CLOSE_TIMEOUT, o.db.close()).await;
         }
     }
 
-    /// Roll back whatever is open and clear session state; `false` when that failed.
+    /// Roll back whatever is open and clear session state (Postgres); `false` when that
+    /// failed. No `DISCARD ALL`/`DEALLOCATE`: sqlx keeps prepared statements cached per
+    /// connection and would fail on the next run with "prepared statement does not exist".
+    /// The read-only startup setting survives `RESET ALL`.
     async fn reset(c: &Open) -> bool {
-        let steps: &[&str] = match c.kind.as_str() {
-            "postgres" => &["ROLLBACK", "DISCARD ALL"],
-            "mysql" => &["ROLLBACK"],
-            _ => &[],
-        };
-        for sql in steps {
+        const STEPS: [&str; 8] = [
+            "ROLLBACK",
+            "CLOSE ALL",
+            "SET SESSION AUTHORIZATION DEFAULT",
+            "RESET ALL",
+            "UNLISTEN *",
+            "SELECT pg_advisory_unlock_all()",
+            "DISCARD TEMP",
+            "DISCARD SEQUENCES",
+        ];
+        for sql in STEPS {
             let ok = tokio::time::timeout(PING_TIMEOUT, c.db.raw().execute(sql, &[]))
                 .await
                 .is_ok_and(|r| r.is_ok());
@@ -426,6 +519,7 @@ impl DbHub {
 
     /// The run ended normally: hand every connection back to the pool (or close it).
     pub async fn close_all(&self) {
+        self.closed.store(true, Ordering::SeqCst);
         let conns: Vec<Arc<Open>> = self.conns.lock().await.drain().map(|(_, c)| c).collect();
         for c in conns {
             self.release(c).await;
@@ -435,10 +529,11 @@ impl DbHub {
     /// The run was cancelled: stop what is running and drop every connection (none goes
     /// back to the pool, so the next run does not wait behind this one's query).
     pub async fn discard_all(&self) {
+        self.closed.store(true, Ordering::SeqCst);
         let conns: Vec<Arc<Open>> = self.conns.lock().await.drain().map(|(_, c)| c).collect();
         for c in conns {
-            let _ = tokio::time::timeout(Duration::from_secs(2), c.db.cancel()).await;
-            let _ = tokio::time::timeout(Duration::from_secs(2), c.db.close()).await;
+            let _ = tokio::time::timeout(CLOSE_TIMEOUT, c.db.cancel()).await;
+            let _ = tokio::time::timeout(CLOSE_TIMEOUT, c.db.close()).await;
         }
     }
 
@@ -770,7 +865,13 @@ mod tests {
         a.open("d").await.unwrap();
         a.close_all().await;
         let log = rig.log.lock().unwrap().clone();
-        assert_eq!(log, ["ROLLBACK", "DISCARD ALL"]);
+        assert_eq!(log.first().map(String::as_str), Some("ROLLBACK"));
+        assert!(log.iter().any(|q| q == "RESET ALL"));
+        assert!(
+            !log.iter()
+                .any(|q| q.contains("DISCARD ALL") || q.contains("DEALLOCATE")),
+            "{log:?}"
+        );
         assert_eq!(rig.pool.idle_count(), 1);
     }
 
@@ -851,6 +952,9 @@ mod tests {
             "select 1; savepoint a",
             "SELECT set_config('a','b',false)",
             "create temp table t(a int)",
+            "CREATE TEMP\nTABLE t(a int)",
+            "-- note\nBEGIN",
+            "/* hi */ set x = 1",
         ] {
             assert!(changes_session(sql), "{sql}");
         }
@@ -858,6 +962,8 @@ mod tests {
             "select * from users",
             "insert into t values (1)",
             "update t set a = 1",
+            "select 1 -- set x\n",
+            "select * from template_items",
         ] {
             assert!(!changes_session(sql), "{sql}");
         }
@@ -877,13 +983,127 @@ mod vars_tests {
         let mut v = VariableScopes::default();
         v.environment.insert("db_host".into(), "a".into());
         v.environment.insert("other".into(), "x".into());
-        let base = fingerprint_of(&c, &v, "");
+        let none = |_: &str| None;
+        let base = fingerprint_of(&c, &v, &none, "");
         v.environment.insert("other".into(), "y".into());
-        assert_eq!(fingerprint_of(&c, &v, ""), base, "unrelated variables");
+        assert_eq!(
+            fingerprint_of(&c, &v, &none, ""),
+            base,
+            "unrelated variables"
+        );
         v.environment.insert("db_host".into(), "b".into());
-        assert_ne!(fingerprint_of(&c, &v, ""), base, "host changed");
+        assert_ne!(fingerprint_of(&c, &v, &none, ""), base, "host changed");
         v.environment.insert("db_host".into(), "a".into());
-        v.environment.insert("DB_PW".into(), "s3".into());
-        assert_ne!(fingerprint_of(&c, &v, ""), base, "secret changed");
+        let pw = |n: &str| (n == "DB_PW").then(|| "s3".to_owned());
+        assert_ne!(
+            fingerprint_of(&c, &v, &pw, ""),
+            base,
+            "secret changed or set"
+        );
+        let pw2 = |n: &str| (n == "DB_PW").then(|| "s4".to_owned());
+        assert_ne!(
+            fingerprint_of(&c, &v, &pw2, ""),
+            fingerprint_of(&c, &v, &pw, "")
+        );
+    }
+}
+
+/// Opt-in tests against a real Postgres: set `RIGEL_TEST_PG_URL` (as for `rigel-db`'s live
+/// suite, see `scripts/test-services.sh`) and run with `--ignored`. They only read, and
+/// create nothing that outlives them.
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+    use rigel_db::DbValue;
+
+    fn hub(dir: &std::path::Path, url: &str, pool: &Arc<DbPool>) -> Arc<DbHub> {
+        let mut vars = VariableScopes::default();
+        vars.environment.insert("PG_URL".into(), url.to_owned());
+        let hub = DbHub::with_store(
+            dir.to_path_buf(),
+            vars,
+            None,
+            false,
+            false,
+            Arc::new(rigel_secrets::MemoryStore::new()),
+        );
+        hub.use_pool(pool.clone());
+        hub
+    }
+
+    async fn pid(hub: &DbHub, conn: &str) -> i64 {
+        let r = hub
+            .run(
+                json!({"conn": conn, "op": "one", "sql": "SELECT pg_backend_pid()::int8 AS pid"}),
+                Duration::from_secs(10),
+            )
+            .await
+            .unwrap();
+        r["pid"].as_i64().unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs RIGEL_TEST_PG_URL"]
+    async fn postgres_pool_reuses_and_resets_cleanly() {
+        let Ok(url) = std::env::var("RIGEL_TEST_PG_URL") else {
+            eprintln!("skipped: RIGEL_TEST_PG_URL not set");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let dbs = dir.path().join("connections/databases");
+        std::fs::create_dir_all(&dbs).unwrap();
+        std::fs::write(
+            dbs.join("rw.toml"),
+            "kind = \"postgres\"\nurl_var = \"PG_URL\"\nallow_writes = true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dbs.join("ro.toml"),
+            "kind = \"postgres\"\nurl_var = \"PG_URL\"\n",
+        )
+        .unwrap();
+        let pool = DbPool::new();
+
+        // Run 1 caches a parameterized statement on the connection.
+        let one = hub(dir.path(), &url, &pool);
+        let q = json!({"conn": "rw", "op": "query", "sql": "SELECT $1::int8 AS a", "params": [7]});
+        one.run(q, Duration::from_secs(10)).await.unwrap();
+        let first = pid(&one, "rw").await;
+        one.close_all().await;
+        assert_eq!(pool.idle_count(), 1);
+
+        // Run 2 gets the same connection; BEGIN, then the statement cached by run 1.
+        let two = hub(dir.path(), &url, &pool);
+        let open = two.open("rw").await.unwrap();
+        assert_eq!(pid(&two, "rw").await, first, "the connection was reused");
+        let raw = open.db.raw();
+        raw.execute("BEGIN", &[]).await.unwrap();
+        raw.execute("SELECT $1::int8 AS a", &[DbValue::Int(7)])
+            .await
+            .expect("a statement cached by the earlier run still works in a transaction");
+        raw.execute("ROLLBACK", &[]).await.unwrap();
+        two.close_all().await;
+
+        // A read-only connection stays read-only after a reset.
+        let three = hub(dir.path(), &url, &pool);
+        pid(&three, "ro").await;
+        three.close_all().await;
+        let four = hub(dir.path(), &url, &pool);
+        let ro = four.open("ro").await.unwrap();
+        let made = ro
+            .db
+            .raw()
+            .execute("CREATE TABLE rigel_pool_probe_ro (a int)", &[])
+            .await;
+        if made.is_ok() {
+            let _ = ro
+                .db
+                .raw()
+                .execute("DROP TABLE IF EXISTS rigel_pool_probe_ro", &[])
+                .await;
+        }
+        assert!(made.is_err(), "read-only must hold after the reset");
+        four.close_all().await;
+        pool.close_idle().await;
     }
 }
