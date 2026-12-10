@@ -60,18 +60,6 @@ pub fn planned(collection: &Collection, selection: &[String]) -> usize {
         .count()
 }
 
-/// Variable scopes that fill `{{placeholders}}` in connection files for a run.
-fn run_scopes(opts: &RunOptions) -> rigel_script::VariableScopes {
-    let mut v = rigel_script::VariableScopes::default();
-    if let Some(e) = &opts.environment {
-        for var in e.variables.iter().filter(|x| x.enabled) {
-            v.environment.insert(var.key.clone(), var.value.clone());
-        }
-    }
-    v.environment.extend(opts.environment_overrides.clone());
-    v
-}
-
 /// Run `job` to completion. Blocking: call from `spawn_blocking`. Streams
 /// results to `tx` and to the record on disk; stops when `cancel` fires.
 pub fn execute(
@@ -144,24 +132,7 @@ pub fn execute(
         .clone()
         .map(|h| h as std::sync::Arc<dyn rigel_script::IntegrationService>);
     // `pm.db` and `pm.messages`: the same backends as `rigel run`, opened on first use.
-    let hubs = {
-        // On the runtime's blocking pool: the hubs keep its handle.
-        crate::exec::Hubs::new(
-            &job.root,
-            opts.environment.as_ref(),
-            run_scopes(&opts),
-            opts.trust,
-            opts.guard.clone(),
-        )
-    };
-    opts.db = hubs
-        .db
-        .clone()
-        .map(|h| h as std::sync::Arc<dyn rigel_script::DbService>);
-    opts.messages = hubs
-        .messages
-        .clone()
-        .map(|h| h as std::sync::Arc<dyn rigel_script::MessageService>);
+    let hubs = crate::exec::Hubs::attach_run(&job.root, &mut opts);
     let combos = job.config.matrix_combinations();
     let rows = if opts.data.is_empty() {
         opts.iterations.max(1) as usize
@@ -208,7 +179,14 @@ pub fn execute(
     if let Some(h) = &integrations {
         tokio::runtime::Handle::current().block_on(h.close_all());
     }
-    tokio::runtime::Handle::current().block_on(hubs.close());
+    // A cancelled run drops its database connections; a finished one hands them back.
+    tokio::runtime::Handle::current().block_on(async {
+        if outcome.is_some() {
+            hubs.close().await;
+        } else {
+            hubs.discard().await;
+        }
+    });
     let Some((summary, runtime)) = outcome else {
         if let Some(w) = writer.borrow_mut().take() {
             w.discard();

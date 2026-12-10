@@ -464,6 +464,8 @@ impl RunnerView {
             };
             // Every part is prepared (and checked for missing values) before any runs.
             let mut prepared = Vec::with_capacity(jobs.len());
+            // `pm.db` / `pm.messages` and db/message items: closed when the run ends.
+            let mut hubs = Vec::with_capacity(jobs.len());
             let mut expected = 0;
             for ((part, only), per_iter) in jobs.into_iter().zip(per_iter) {
                 let mut cfg = config.clone();
@@ -486,6 +488,7 @@ impl RunnerView {
                         return;
                     }
                 }
+                hubs.push(crate::exec::Hubs::attach_run(&part.root, &mut base));
                 prepared.push((part, cfg, base, filled, combos));
             }
             let _ = tx.send(Msg::Started(expected));
@@ -516,6 +519,7 @@ impl RunnerView {
             // The run being recorded (`.rigel/runs/` of its top-level folder).
             let writer: std::cell::RefCell<Option<rigel_engine::run_store::RunWriter>> =
                 std::cell::RefCell::new(None);
+            let cancelled = std::cell::Cell::new(false);
             tokio::runtime::Handle::current().block_on(async {
                 let work = async {
                     let mut all: Vec<RequestResult> = Vec::new();
@@ -653,9 +657,21 @@ impl RunnerView {
                 tokio::select! {
                     () = work => {}
                     _ = &mut crx => {
+                        cancelled.set(true);
                         if let Some(w) = writer.borrow_mut().take() {
                             w.discard();
                         }
+                    }
+                }
+            });
+            tokio::runtime::Handle::current().block_on(async {
+                // A cancelled run drops its database connections; a finished one hands
+                // them back.
+                for h in &hubs {
+                    if cancelled.get() {
+                        h.discard().await;
+                    } else {
+                        h.close().await;
                     }
                 }
             });
