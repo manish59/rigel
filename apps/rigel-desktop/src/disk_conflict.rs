@@ -11,7 +11,6 @@
 //! own saves are never mistaken for outside changes.
 
 use std::collections::{HashMap, HashSet};
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use gpui::prelude::*;
@@ -38,18 +37,41 @@ impl DiskWatch {
         self.conflicts.contains(&tab)
     }
 
+    /// The remembered version (hash) of the file at `path`.
+    pub fn seen_hash(&self, path: &Path) -> Option<u64> {
+        self.seen.get(path).copied()
+    }
+
+    /// Remember `hash` as the version of the file at `path` (restored from a session).
+    pub fn set_seen(&mut self, path: PathBuf, hash: u64) {
+        self.seen.insert(path, hash);
+    }
+
+    /// A file moved to another path with the same bytes: its remembered version follows.
+    pub fn move_seen(&mut self, from: &Path, to: PathBuf) {
+        if let Some(h) = self.seen.remove(from) {
+            self.seen.insert(to, h);
+        }
+    }
+
+    /// Forget every remembered version (the project was switched or closed).
+    pub fn clear_seen(&mut self) {
+        self.seen.clear();
+    }
+
     /// The file at `path` has a remembered version.
     pub fn seen_has(&self, path: &Path) -> bool {
         self.seen.contains_key(path)
     }
 }
 
-/// Hash of a file's bytes (`None` when it cannot be read).
+/// Hash of a file's bytes (`None` when it cannot be read). FNV-1a, so a hash saved in
+/// the session file means the same after a restart or an update.
 fn file_hash(path: &Path) -> Option<u64> {
     let bytes = std::fs::read(path).ok()?;
-    let mut h = DefaultHasher::new();
-    bytes.hash(&mut h);
-    Some(h.finish())
+    Some(bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+    }))
 }
 
 impl AppView {

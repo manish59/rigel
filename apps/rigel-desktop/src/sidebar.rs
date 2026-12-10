@@ -911,19 +911,26 @@ impl AppView {
             self.toast_error(format!("Cannot move {name}: {e}"), cx);
             return;
         }
+        let mut moved: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
         for t in self
             .tabs
             .iter_mut()
             .filter(|t| t.folder.as_deref() == Some(from))
         {
-            if let Some(n) = t
-                .src
-                .as_deref()
-                .and_then(|s| crate::model::remap_path(s, path, &to))
-            {
+            if let (Some(old), Some(n)) = (
+                t.src.clone(),
+                t.src
+                    .as_deref()
+                    .and_then(|s| crate::model::remap_path(s, path, &to)),
+            ) {
+                moved.push((from.join(&old), root.join(&n)));
                 t.src = Some(n);
                 t.folder = Some(root.clone());
             }
+        }
+        // The bytes are the same: the version the tab was based on moves with the file.
+        for (old, new) in moved {
+            self.disk.move_seen(&old, new);
         }
         if !dest.is_empty() {
             self.expanded.insert(dest.to_owned());
