@@ -920,12 +920,12 @@ pub fn field_hint(kind: &str, field: Field, existing_secret: bool) -> String {
         Field::File => "e.g. /path/to/app.sqlite".into(),
         Field::User => "e.g. app_user".into(),
         Field::Password if existing_secret => "e.g. DB_PASSWORD (name of a secret variable)".into(),
-        Field::Password => "saved in the OS keychain, never in the project".into(),
+        Field::Password => "stored securely on this computer, never in the project".into(),
         Field::Url if existing_secret => "e.g. DB_URL (name of a secret variable)".into(),
         Field::Url if kind == "redis" => {
-            "e.g. redis://user:pass@host:6379 (saved in the keychain)".into()
+            "e.g. redis://user:pass@host:6379 (stored securely)".into()
         }
-        Field::Url => "e.g. mongodb+srv://user:pass@cluster/db (saved in the keychain)".into(),
+        Field::Url => "e.g. mongodb+srv://user:pass@cluster/db (stored securely)".into(),
         Field::Region => "e.g. us-east-1".into(),
         Field::Endpoint => "optional, e.g. http://localhost:8000 for DynamoDB Local".into(),
         Field::Profile => "optional, e.g. default (from ~/.aws)".into(),
@@ -1319,13 +1319,14 @@ pub fn build_with_sections(
                 sec.insert("options".into(), toml::Value::Table(diff));
             }
         }
-        // Credentials typed on this tab: this environment's keychain entries.
+        // A user typed on this tab is a plain `user` in this environment's own section (not a
+        // secret): it overlays the Default user only in this environment, so other
+        // environments never look for a secret that was not stored for them.
         if fields.contains(&Field::User)
             && let Some(u) = val(Field::User)
+            && base.get("user").and_then(|v| v.as_str()) != Some(u)
         {
-            let var = secret_var_name(&name, "USER");
-            secrets.push((Some(env.clone()), var.clone(), u.to_owned()));
-            config.user_var.get_or_insert(var);
+            sec.insert("user".into(), u.into());
         }
         for (x, what) in [(Field::Password, "PASSWORD"), (Field::Url, "URL")] {
             if !fields.contains(&x) {
@@ -1381,6 +1382,9 @@ pub fn section_values(c: &ConnectionConfig, env: &str) -> HashMap<Field, String>
     }
     if let Some(v) = t.get("port") {
         out.insert(Field::Port, text(v));
+    }
+    if let Some(v) = t.get("user") {
+        out.insert(Field::User, text(v));
     }
     if let Some(v) = t.get("database") {
         let f = if c.kind == "sqlite" {

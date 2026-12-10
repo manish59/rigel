@@ -599,6 +599,37 @@ fn vals(v: &[(Field, &str)]) -> HashMap<Field, String> {
     v.iter().map(|(f, x)| (*f, (*x).to_owned())).collect()
 }
 
+/// An environment tab's user is a plain `user` in that environment's section: it never
+/// adds a top-level `user_var`, so other environments keep the Default user (BUG-021).
+#[test]
+fn an_environment_user_overlays_only_that_environment() {
+    let f = Form {
+        kind: "postgres".into(),
+        name: "orders".into(),
+        host: "db.local".into(),
+        user: "app".into(),
+        ..Form::default()
+    };
+    let sections = vec![
+        ("dev".to_owned(), HashMap::new()),
+        (
+            "prod".to_owned(),
+            vals(&[(Field::Host, "db.prod"), (Field::User, "p")]),
+        ),
+    ];
+    let b = build_with_sections(&f, &sections).unwrap();
+    assert!(b.config.user_var.is_none(), "no top-level user_var");
+    assert_eq!(b.config.user.as_deref(), Some("app"));
+    assert_eq!(b.config.env["prod"]["user"].as_str(), Some("p"));
+    assert!(!b.config.env["dev"].contains_key("user"));
+    assert!(b.secrets.is_empty());
+    let user_in = |env: &str| b.config.for_env(Some(env)).unwrap().user;
+    assert_eq!(user_in("dev").as_deref(), Some("app"));
+    assert_eq!(user_in("prod").as_deref(), Some("p"));
+    // And the tab shows it again.
+    assert_eq!(section_values(&b.config, "prod")[&Field::User], "p");
+}
+
 /// ADR 0027: Default values plus only what each environment overrides; credentials typed
 /// on an environment tab go to that environment's keychain entry.
 #[test]
