@@ -135,3 +135,147 @@ auth errors; a load test with an unset variable is stopped at preflight with a c
   keeps only `ResponseMeta` (no body). Fix: the in-memory budget becomes small (e.g. 16–32 MB);
   bodies above a few hundred KB live only on disk (`body_cap` already 1 MB on disk) and are read
   back when an entry is opened; the budget is shown and settable in Settings.
+
+## BUG-013: opening a project folder shows a "choose a folder" picker
+
+- **Reported:** 2026-12-09 by the owner, on the installed build (main `32cbc28` era).
+- **Repro:** start the example (`examples/cross-service-e2e/desktop-setup.sh`), then File >
+  Open folder > `examples/cross-service-e2e/project` (a project root: `rigel-project.toml`,
+  `environments/`, `connections/`, `collections/{e2e,fake-data,load}`).
+- **What happens:** a picker asks to choose one of several folders instead of opening the
+  project with its three collections.
+- **Cause (from the code):** opening the project root itself already opens the project
+  (`app.rs` `finish_open`, `NotACollection` + `rigel-project.toml` check). The chooser appears
+  when the *parent* (`examples/cross-service-e2e`) is picked: `find_collections`
+  (`crates/rigel-workspace/src/find.rs:84`, depth 4) does not stop at a project boundary, finds
+  the 3 collections of ONE project, and `finish_open` falls through to `OpenState::Choose`
+  (`app.rs` ~920). Confirm the folder picked with the owner; also check the installed build has
+  the `app.rs:904` project-root check.
+- **Update 2026-12-09:** the owner opened `examples/cross-service-e2e/project` itself (not the
+  parent), and the installed build has the check (it landed in `b051e42`, 2026-12-05). The
+  source path for a project root (`NotACollection` → `open_as_workspace` → `open_workspace` on
+  the first collection) should not show the chooser, so reproduce on the installed app first:
+  pick the folder with File > Open, record exactly which screen appears (the app's chooser, the
+  macOS folder dialog listing `collections/ connections/ environments/ services/`, or a
+  "Make this a project?" prompt), and trace from there.
+- **Fix:** when every found collection belongs to the same project root P, open P
+  (`open_as_workspace`), not the chooser; optionally `find_collections` stops descending at a
+  folder with `rigel-project.toml`.
+- **Done when:** opening a folder that has `rigel-project.toml` opens that project directly
+  (all its collections in the sidebar); the picker appears only for a folder that is not a
+  project and holds several collections/projects. A test opens the example project root.
+
+## BUG-014: a db item passes with Run but fails from right-click > Run
+
+- **Reported:** 2026-12-09 by the owner.
+- **Repro:** example project, environment `local`, secrets in the keychain
+  (`desktop-setup.sh`). `collections/e2e/01-smoke/07-identity-seed.req.toml`
+  ("identity-db: 50 seeded customers", `kind = "db"`, connection `identity-db` with
+  `password_var`): the editor's Run button passes; sidebar right-click > Run fails.
+- **Cause (from the code):** right-click > Run opens the Runner panel
+  (`chrome.rs:119` → `panels/host.rs` `open_runner_on`); `panels/runner/mod.rs:~473` builds
+  `RunOptions` but never attaches the DB/message hubs (`base.db`, `base.messages` stay `None`),
+  so the engine fails in `crates/rigel-engine/src/protocol.rs:281` ("no database connections are
+  available in this runner"). The editor Send path (`exec.rs` `Hubs::of(&env).apply`) and the
+  Runs window (`panels/runs/exec.rs:~138-160`) do attach them. `kind = "message"` items fail in
+  the Runner panel the same way.
+- **Fix:** attach hubs in the Runner panel like `runs/exec.rs` (`exec::Hubs::new(...)`, make
+  `run_scopes` `pub(crate)`), close them when the part finishes; better, one shared helper used
+  by Send, Runner and Runs so they cannot drift again.
+- **Done when:** both paths build the run the same way (project root for `connections/`,
+  environment + keychain secrets + `.local`, trust), with a test that runs the same db item
+  through both entry points.
+
+## BUG-015: windows are squeezed and cannot all be resized
+
+- **Reported:** 2026-12-09 by the owner ("is it possible to give an option to resize any window").
+- **What happens:** some windows open too small for their content and cannot be resized.
+- **Cause (from the code):** there is one OS window (`main.rs:261-282`, 1360×860 centered,
+  min 760×520, resizable, size never persisted); the tools are sheets inside it sized by
+  `Tool::size()` (`panels/host.rs:142-168`) and clamped to 96 % width / 92 % height
+  (`host.rs:1281-1305`), so they cannot be resized and shrink with the main window. Fixed inner
+  widths squeeze content (`conn_window/mod.rs` `NAME_W`, `min_w(150/120)`; `kafka/mod.rs:798-846`;
+  `messaging/mod.rs:857`).
+- **Fix:** persist the main window bounds in `Settings` and restore them; sheets get a resize
+  handle (or open as their own OS windows) with per-tool remembered size; inner fixed widths
+  become flexible with minimums.
+- **Done when:** every window (main, Connections, Load test, Settings, Test services/Mail,
+  Kafka, Messaging, error log, dialogs that show content) is resizable with a sensible minimum
+  size, opens at a size that fits its content, and remembers its last size per window kind.
+
+## BUG-016: macOS asks for the keychain password once per secret (about 10 times a run)
+
+- **Reported:** 2026-12-09 by the owner: "developers will stop using it on the first day".
+- **Repro:** example project with 9 `secret = true` variables in `local` stored in the
+  keychain; run a folder from the desktop app.
+- **Cause (known):** the app is ad-hoc signed (no Team ID; zero-budget, no Apple certificate),
+  so macOS asks for every keychain item an unsigned/changed binary reads. One item per secret
+  means one prompt per secret, again after every app update (new code hash).
+- **Fix direction (needs an ADR):** one keychain item per project (+environment) holding all
+  its secrets as one blob, read once and cached in memory for the app session; no reads for
+  names that are not secret; at most one prompt per project per session ("Always Allow" then
+  sticks until the next update). No migration code (pre-1.0, ADR rule).
+- **Done when:** running every folder of the example project prompts at most once per app
+  session; a test counts keychain reads per run (1 or 0 when cached).
+
+## BUG-017: reconnecting to a database, Redis or Kafka is slow on every run
+
+- **Reported:** 2026-12-09 by the owner: re-running a db/redis item reconnects and takes long.
+- **Measure:** CLI `rigel run examples/cross-service-e2e/project/collections/e2e --folder
+  01-smoke --trust` (12 requests against local Docker) takes about 16 s.
+- **Suspects:** pools opened and closed per run (and per item in the desktop), keychain reads
+  per run (BUG-016), `localhost` trying `::1` first while Docker binds `127.0.0.1` only, Kafka
+  metadata/consumer setup per listen.
+- **Done when:** in the desktop a second run of a db/redis item reuses the connection (cached
+  for the session, keyed by the resolved connection settings, dropped when they change); the
+  smoke folder runs in a few seconds; timings are shown per step.
+
+## BUG-018: Publish on a Kafka message item says the connection is not Redis
+
+- **Reported:** 2026-12-09 by the owner.
+- **Repro:** a `kind = "message"` item with `source = "kafka:user-events"` and
+  `connection = "events"` (`connections/messaging/events.toml`, `kind = "kafka"`), in
+  `examples/cross-service-e2e/project/collections/e2e/02-signup-email-verification/`. Press
+  Publish: error "events is a kafka connection not redis" (wording approximate).
+- **Cause (from the code):** every `kind = "message"` item opens `MessagingView`
+  (`panels/protocols/tab.rs:206`); its `Source` enum (`messaging/model.rs:13-43`) and
+  `bind::scheme` (`bind.rs:68-79`) have no Kafka, so `bind::source_of("kafka")` is `None` and
+  `bound.rs:14` silently keeps the default Redis; Publish then resolves the connection as redis
+  (`messaging/mod.rs:~287`) and `connections.rs:201` reports "`events` is a kafka connection, not
+  redis". The engine supports Kafka message items (`rigel-hubs` `messages.rs:692`,
+  `publish.rs:172`); the desktop Kafka view (`kafka/mod.rs:657`) only binds `kind = "kafka"`.
+- **Fix:** route kafka-scheme message items to the Kafka produce/consume path (or add a Kafka
+  arm to `messaging` `conn_form` + `session::publish`), and never fall back silently: an unknown
+  scheme shows an error naming the item.
+- **Done when:** Publish and Wait on message items pick the connection by its file's `kind`
+  and the source prefix (kafka, redis, amqp, …), with a test per kind; a real mismatch
+  (source `redis:` with a kafka connection) says which file and which kind to change.
+
+## BUG-019: `runOnly` mail filters never match under `rigel run --capture`
+
+- **Reported:** 2026-12-09 while building `examples/cross-service-e2e`.
+- **What happens:** the capture servers started by `rigel run --capture` tag items with their
+  own run id (printed, e.g. `cf680358`) while `pm.run.id` / `pm.run.email()` use another
+  (`127b7723`). So `pm.mail.wait_for({..., "runOnly": True})` never finds a mail sent to
+  `pm.run.email(...)`; `pm.mail.list({"runOnly": True})` returns 0 while `list({})` returns 1.
+  The example now avoids `runOnly` (the run-unique `to` address isolates runs).
+- **Done when:** one run id per run, shared by the capture store, `{{rigel_run_id}}`,
+  `{{$runId}}`, `pm.run.id` and `pm.run.email`; a test sends a mail to `pm.run.email("x")`
+  and finds it with `runOnly`.
+
+## BUG-020: `allow_hosts` in a load profile is ignored
+
+- **Reported:** 2026-12-09 while building `examples/cross-service-e2e`.
+- **Repro:** `rigel load project/collections/load -e docker --profile browse --dry-run`
+  with `allow_hosts = ["gateway", "gateway:80", "localhost"]` in `load/browse.load.toml` still
+  says "non-local host(s) need --yes: gateway:80". (A single-label Docker service name is a
+  private host too; consider treating names that resolve to private addresses as local.)
+- **Done when:** a host listed in the profile's `allow_hosts` (host or host:port, globs as
+  documented) passes the check without `--yes`; a test covers both forms.
+
+## Note for BUG-017 (Kafka from the macOS host)
+
+`localhost` brokers failed intermittently from the host with `BrokerTransportFailure`
+(`::1:29092` refused, `127.0.0.1:29092` fine, Docker binds IPv4 only); the example now
+advertises and uses `127.0.0.1:29092`. Rigel could try every resolved address (or prefer IPv4
+for `localhost`) and say which address failed instead of a bare transport failure.
