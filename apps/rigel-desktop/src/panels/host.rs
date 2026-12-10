@@ -96,6 +96,8 @@ pub enum Tool {
     NetLog,
     /// Every saved connection of the open and recent collections, with Test (sheet).
     Connections,
+    /// Test services: mail, SMS, webhooks, fake OIDC provider and mocks as one set (sheet).
+    Services,
 }
 
 impl Tool {
@@ -127,6 +129,7 @@ impl Tool {
             Tool::Preview => "Preview request",
             Tool::NetLog => "Network log",
             Tool::Connections => "Connections",
+            Tool::Services => "Test services",
         }
     }
 
@@ -161,6 +164,7 @@ impl Tool {
             Tool::Preview => (1100.0, Some(0.86)),
             Tool::NetLog => (1280.0, Some(0.9)),
             Tool::Connections => (1000.0, Some(0.86)),
+            Tool::Services => (1040.0, Some(0.88)),
         }
     }
 }
@@ -201,6 +205,8 @@ pub struct Tools {
     pub mock: Entity<MockView>,
     /// Proxy and interceptor.
     pub proxy: Entity<ProxyView>,
+    /// Test services; drives the inbox's capture servers and the mock.
+    pub services: Entity<super::services::ServicesView>,
     /// Network checks.
     pub netcheck: Entity<NetCheckView>,
     /// Version control window; kept for the session so a half-written review survives closing.
@@ -266,8 +272,15 @@ impl Tools {
                 }
             },
         );
+        let inbox = cx.new(|cx| InboxView::new(tz_offset_min(), window, cx));
+        let mock = cx.new(|cx| MockView::new(tz_offset_min(), window, cx));
+        let services = {
+            let (i, m) = (inbox.clone(), mock.clone());
+            cx.new(|cx| super::services::ServicesView::new(i, m, window, cx))
+        };
         Self {
-            mock: cx.new(|cx| MockView::new(tz_offset_min(), window, cx)),
+            mock,
+            services,
             netcheck: cx.new(|cx| NetCheckView::new(window, cx)),
             vcs: cx.new(|cx| super::vcs::VcsView::new(window, cx)),
             proxy,
@@ -282,7 +295,7 @@ impl Tools {
             examples: None,
             coll_settings: None,
             app_settings: None,
-            inbox: cx.new(|cx| InboxView::new(tz_offset_min(), window, cx)),
+            inbox,
             database,
             _db_sub,
             runs: cx.new(|cx| RunsView::new(window, cx)),
@@ -401,6 +414,20 @@ impl AppView {
                 self.tools.open = Some(Tool::Mock);
             }
             Tool::Proxy => self.tools.open = Some(Tool::Proxy),
+            Tool::Services => {
+                let ctx = self.ws.as_ref().map(|w| {
+                    (
+                        w.project.project_root.clone(),
+                        w.root.clone(),
+                        w.project.id.clone(),
+                    )
+                });
+                self.tools.services.update(cx, |v, cx| match ctx {
+                    Some((root, coll, id)) => v.set_project(Some(root), Some(coll), id, window, cx),
+                    None => v.set_project(None, None, String::new(), window, cx),
+                });
+                self.tools.open = Some(Tool::Services);
+            }
             Tool::NetCheck => self.tools.open = Some(Tool::NetCheck),
             Tool::Vcs => self.open_vcs(super::vcs::Tab::Changes, None, cx),
             Tool::Examples => self.open_examples(window, cx),
@@ -1036,6 +1063,7 @@ impl AppView {
             Tool::Codegen => self.tools.codegen.clone()?.into_any_element(),
             Tool::Inbox => self.tools.inbox.clone().into_any_element(),
             Tool::Mock => self.tools.mock.clone().into_any_element(),
+            Tool::Services => self.tools.services.clone().into_any_element(),
             Tool::Proxy => self.tools.proxy.clone().into_any_element(),
             Tool::NetCheck => self.tools.netcheck.clone().into_any_element(),
             Tool::Vcs => self.tools.vcs.clone().into_any_element(),
@@ -1092,6 +1120,7 @@ impl AppView {
                         Tool::Preview => "eye",
                         Tool::NetLog => "rows-2",
                         Tool::Connections => "link",
+                        Tool::Services => "cloud",
                         _ => "panel-top",
                     },
                     16.0,

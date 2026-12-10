@@ -496,7 +496,7 @@ async fn presets_shape_their_claims() {
     for p in Preset::ALL.into_iter().filter(|p| p.is_oidc()) {
         let d = fx.discovery(p).await;
         assert_eq!(d["issuer"], claims(p)["iss"], "{}", p.slug());
-        assert_eq!(d["jwks_uri"].as_str().is_some(), true);
+        assert!(d["jwks_uri"].as_str().is_some());
     }
 }
 

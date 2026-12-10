@@ -82,10 +82,17 @@ impl Section {
 }
 
 /// A tool with its own rail button: (tool, element id, icon, title, shortcut).
-pub const RAIL_TOOLS: [(Tool, &str, &str, &str, &str); 3] = [
+pub const RAIL_TOOLS: [(Tool, &str, &str, &str, &str); 4] = [
     (Tool::Runs, "rail-runs", "play", "Runs", "⌥⌘U"),
     (Tool::Load, "rail-load", "zap", "Load tests", "⌥⌘L"),
     (Tool::Mock, "rail-mocks", "server", "Mocks", "⌥⌘S"),
+    (
+        Tool::Services,
+        "rail-services",
+        "cloud",
+        "Test services",
+        "",
+    ),
 ];
 
 /// What a row of the More menu opens.

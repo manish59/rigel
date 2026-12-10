@@ -357,10 +357,7 @@ fn status(root: &Path, json: bool) -> Result<bool> {
     }
     match &running {
         Some(s) => println!("running (pid {}) for {}", s.pid, root.display()),
-        None => println!(
-            "not running ({} would start the enabled ones)",
-            "`rigel services up`"
-        ),
+        None => println!("not running (`rigel services up` would start the enabled ones)"),
     }
     for s in Service::ALL {
         let state = match (cfg.enabled(s), running.is_some() && addr_of(s).is_some()) {
