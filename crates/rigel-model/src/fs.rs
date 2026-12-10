@@ -146,6 +146,8 @@ struct EnvFile {
     color: Option<String>,
     #[serde(default)]
     variables: Vec<crate::Variable>,
+    #[serde(default)]
+    hosts: std::collections::BTreeMap<String, std::net::IpAddr>,
 }
 
 /// Load a collection directory.
@@ -182,6 +184,7 @@ pub fn load_environment(path: &Path) -> Result<Environment, FsError> {
         name: file.name.unwrap_or(stem),
         color: file.color,
         variables: file.variables,
+        hosts: file.hosts,
     })
 }
 
@@ -899,6 +902,7 @@ pm.test("ok", () => {});
                     enabled: true,
                     ..Default::default()
                 }],
+                hosts: Default::default(),
             },
         )
         .unwrap();
@@ -1061,6 +1065,7 @@ pm.test("ok", () => {});
                 enabled: true,
                 ..Default::default()
             }],
+            hosts: Default::default(),
         };
         let c = empty_collection(vec![], vec![env("Prod (EU)", "1"), env("prod-eu", "2")]);
         save_collection(dir.path(), &c).unwrap();
@@ -1201,6 +1206,7 @@ mod wave7_tests {
                 description: Some("the key".into()),
                 ..Default::default()
             }],
+            hosts: Default::default(),
         };
         let p = save_environment(root, &env).unwrap();
         assert_eq!(load_environment(&p).unwrap(), env);
@@ -1272,6 +1278,7 @@ mod wave7_tests {
                     }),
                     limit: 2,
                     timeout_ms: 500,
+                    ..Default::default()
                 });
             }
             if let Some(m) = &mut r.message {

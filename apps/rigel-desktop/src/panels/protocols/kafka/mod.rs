@@ -438,6 +438,103 @@ impl KafkaView {
         .detach();
     }
 
+    /// The active environment's `[hosts]` aliases (none when no environment is selected).
+    fn host_aliases(&self) -> rigel_model::hosts::HostAliases {
+        let (Some(root), Some(env)) = (&self.scope.root, &self.scope.env) else {
+            return Default::default();
+        };
+        rigel_model::project::context_for(root)
+            .ok()
+            .and_then(|c| rigel_model::fs::environment_files(&c.env_dir).ok())
+            .and_then(|v| v.into_iter().find(|(e, _)| &e.name == env))
+            .map(|(e, _)| e.host_aliases())
+            .unwrap_or_default()
+    }
+
+    /// A host the brokers announced that this computer cannot resolve, read from the
+    /// error shown (status line or failed connection).
+    fn unresolved_host(&self) -> Option<rigel_model::hosts::UnresolvableHost> {
+        let failed = match &self.state {
+            ConnState::Failed(w) | ConnState::Closed(w) => Some(w.as_str()),
+            _ => None,
+        };
+        self.status
+            .as_deref()
+            .into_iter()
+            .chain(failed)
+            .find_map(rigel_model::hosts::UnresolvableHost::from_message)
+    }
+
+    /// Map `host` to 127.0.0.1 in the active environment's file and connect again.
+    fn map_host_and_retry(&mut self, host: &str, cx: &mut Context<Self>) {
+        let (Some(root), Some(env)) = (self.scope.root.clone(), self.scope.env.clone()) else {
+            self.status = Some("Select an environment to save the mapping in".into());
+            cx.notify();
+            return;
+        };
+        let ip = std::net::IpAddr::from([127, 0, 0, 1]);
+        match rigel_model::hosts::add_alias_to_environment(&root, &env, host, ip) {
+            Ok(_) => {
+                self.status = None;
+                self.state = ConnState::Idle;
+                self.client = None;
+                self.connect(cx);
+            }
+            Err(e) => {
+                self.status = Some(format!("Could not save the mapping: {e}"));
+                cx.notify();
+            }
+        }
+    }
+
+    /// The row offering to fix an unresolvable broker name (see [`Self::unresolved_host`]).
+    fn unresolved_row(&mut self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let u = self.unresolved_host()?;
+        let p = pal(cx);
+        let host = u.host.clone();
+        let line =
+            rigel_model::hosts::hosts_file_line(&host, std::net::IpAddr::from([127, 0, 0, 1]));
+        let can_map = self.scope.root.is_some() && self.scope.env.is_some();
+        let h2 = host.clone();
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(s(8.))
+                .px(s(12.))
+                .py(s(6.))
+                .flex_none()
+                .border_b_1()
+                .border_color(p.c(p.border))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(s(font::S))
+                        .text_color(p.c(p.warn))
+                        .child(u.to_string()),
+                )
+                .when(can_map, |d| {
+                    d.child(
+                        button(
+                            "kafka-map-host",
+                            &format!("Map {host} to 127.0.0.1 for this environment"),
+                            true,
+                            p,
+                        )
+                        .on_click(cx.listener(move |t, _, _, cx| t.map_host_and_retry(&h2, cx))),
+                    )
+                })
+                .child(
+                    button("kafka-copy-hosts", "Copy hosts line", false, p).on_click(cx.listener(
+                        move |_, _, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(line.clone()));
+                        },
+                    )),
+                ),
+        )
+    }
+
     /// Build the client and list topics.
     pub fn connect(&mut self, cx: &mut Context<Self>) {
         if self.state == ConnState::Connecting {
@@ -461,7 +558,7 @@ impl KafkaView {
                 return;
             }
         }
-        let (profile, secrets) = match self.profile(cx) {
+        let (mut profile, secrets) = match self.profile(cx) {
             Ok(p) => p,
             Err(e) => {
                 self.status = Some(e);
@@ -471,6 +568,8 @@ impl KafkaView {
         };
         self.log.update(cx, |l, _| l.set_secrets(secrets.clone()));
         self.produced.update(cx, |l, _| l.set_secrets(secrets));
+        // The environment's `[hosts]` aliases apply to the bootstrap servers.
+        profile.brokers = self.host_aliases().map_list(&profile.brokers).0;
         let client = match session::client(&profile, self.trusted) {
             Ok(c) => c,
             Err(e) => {
@@ -1326,6 +1425,7 @@ impl Render for KafkaView {
             .flex_1()
             .min_w_0()
             .child(tabs)
+            .children(self.unresolved_row(cx))
             .child(div().flex_1().min_h_0().child(body));
         let list = self.topics_list(cx);
         div()

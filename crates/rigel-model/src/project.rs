@@ -254,6 +254,7 @@ pub fn default_environment(base_url: Option<&str>) -> Environment {
             value: url.to_owned(),
             ..Default::default()
         }],
+        hosts: Default::default(),
     }
 }
 

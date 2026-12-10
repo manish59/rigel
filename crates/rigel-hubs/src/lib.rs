@@ -153,6 +153,9 @@ pub fn build_hubs_with_vars(
                 i.store(),
             )
         });
+    if let Some(db) = &db {
+        db.set_host_aliases(i.environment.map(|e| e.host_aliases()).unwrap_or_default());
+    }
     // Always available: items can carry their own connection (address, brokers, ...)
     // without a `messaging/` profile; connections open lazily on first use.
     let h = MessageHub::new(root.clone());
@@ -166,6 +169,7 @@ pub fn build_hubs_with_vars(
         store: Some(i.store()),
         production: production_of(i),
         allow_prod_publish: i.allow_prod_publish,
+        aliases: i.environment.map(|e| e.host_aliases()).unwrap_or_default(),
     });
     (db, Some(h))
 }

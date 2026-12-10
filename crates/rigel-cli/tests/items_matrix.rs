@@ -48,6 +48,7 @@ fn collection(dir: &Path, vars: Vec<Variable>) {
             name: "local".into(),
             color: None,
             variables: vars,
+            hosts: Default::default(),
         },
     )
     .unwrap();

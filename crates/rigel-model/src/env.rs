@@ -98,6 +98,7 @@ pub fn copy_environment(src: &Environment, name: &str, mode: CopyMode) -> Enviro
         name: name.to_owned(),
         color: if red { None } else { src.color.clone() },
         variables,
+        hosts: src.hosts.clone(),
     }
 }
 
@@ -374,6 +375,7 @@ mod tests {
             name: "live".into(),
             color: None,
             variables: vec![],
+            hosts: Default::default(),
         };
         assert!(!is_production_env(&e));
         e.color = Some(" Red ".into());
@@ -400,6 +402,7 @@ mod tests {
                 v("password", "hunter2", true),
                 v("vault", "vault://kv/x#k", true),
             ],
+            hosts: Default::default(),
         }
     }
 

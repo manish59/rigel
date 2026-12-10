@@ -322,6 +322,7 @@ fn create_plain(root: &Path, name: &str, template: Template) -> Result<(), Works
                         ..Default::default()
                     },
                 ],
+                hosts: Default::default(),
             },
         )?;
     }

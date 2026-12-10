@@ -186,6 +186,7 @@ pub fn create_env(root: &Path, name: &str) -> Result<(), String> {
         name: name.to_owned(),
         color: None,
         variables: Vec::new(),
+        hosts: Default::default(),
     };
     rigel_model::fs::save_environment(root, &env)
         .map(|_| ())

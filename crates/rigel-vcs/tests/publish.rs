@@ -139,6 +139,7 @@ fn prepare_generates_message_and_excludes_drafts_and_secrets() {
             enabled: true,
             ..Default::default()
         }],
+        hosts: Default::default(),
     };
     let env_path = save_environment(&w.repo.root().join("api"), &env).unwrap();
     // save_environment blanks secrets, so write the value back by hand.

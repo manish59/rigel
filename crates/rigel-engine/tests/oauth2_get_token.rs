@@ -107,6 +107,7 @@ fn opts(root: &Path, base: &str, tokens: &Arc<TokenCache>, interactive: bool) ->
             name: "local".into(),
             color: None,
             variables: vec![var("base", base), var("client", "web-app")],
+            hosts: Default::default(),
         }),
         base_dir: root.to_path_buf(),
         tokens: Some(tokens.clone()),

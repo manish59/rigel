@@ -78,6 +78,7 @@ fn env() -> Environment {
         name: "dev".into(),
         color: None,
         variables: vec![token, var("region", "eu-1"), var("user", "ann")],
+        hosts: Default::default(),
     }
 }
 

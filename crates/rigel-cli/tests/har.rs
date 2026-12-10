@@ -55,6 +55,7 @@ async fn run_writes_a_masked_har() {
                 value: String::new(),
                 ..secret.clone()
             }],
+            hosts: Default::default(),
         },
     )
     .unwrap();

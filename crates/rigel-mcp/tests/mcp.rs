@@ -335,6 +335,7 @@ async fn secret_from_env_var_is_masked_too() {
             enabled: true,
             ..Default::default()
         }],
+        hosts: Default::default(),
     };
     f.add_env(env);
     // SAFETY: set before any other thread in this test reads it.
@@ -635,6 +636,7 @@ fn ref_env(f: &Fixture) {
             enabled: true,
             ..Default::default()
         }],
+        hosts: Default::default(),
     };
     // References are not secret values, so saving keeps them.
     f.add_env(env);

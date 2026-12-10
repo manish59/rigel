@@ -691,6 +691,12 @@ pub(crate) async fn single_setup<'a>(
     stage: ItemStage,
 ) -> anyhow::Result<(Vec<&'a Folder>, VariableScopes, ExecParams<'a>)> {
     http.set_base_dir(opts.base_dir.clone());
+    http.set_host_aliases(
+        opts.environment
+            .as_ref()
+            .map(|e| e.host_aliases())
+            .unwrap_or_default(),
+    );
     let ancestors = ancestors_of(collection, path);
     let mut vars = initial_scopes(
         opts.environment.as_ref(),

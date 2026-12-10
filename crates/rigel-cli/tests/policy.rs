@@ -55,6 +55,7 @@ fn collection(dir: &Path, base: &str) {
                     enabled: true,
                     ..Default::default()
                 }],
+                hosts: Default::default(),
             },
         )
         .unwrap();

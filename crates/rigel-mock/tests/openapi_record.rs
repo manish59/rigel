@@ -220,6 +220,7 @@ fn upstream_collection(base: &str) -> Collection {
                 ..Default::default()
             },
         ],
+        hosts: Default::default(),
     });
     c
 }

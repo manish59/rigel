@@ -130,6 +130,7 @@ mod tests {
             color: Default::default(),
             name: "dev".into(),
             variables: vec![var("host", "h", false), var("tok", "zzz", true)],
+            hosts: Default::default(),
         };
         save_env(dir.path(), &st, "sc", &env, &[]).unwrap();
         let file = dir.path().join("environments/dev.toml");

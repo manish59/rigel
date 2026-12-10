@@ -72,6 +72,7 @@ impl Importer for PostmanEnvImporter {
             color: Default::default(),
             name: name.to_owned(),
             variables,
+            hosts: Default::default(),
         });
         Ok(Imported {
             variables: Vec::new(),

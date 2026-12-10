@@ -83,6 +83,7 @@ fn sample() -> Collection {
                 ..Default::default()
             },
         ],
+        hosts: Default::default(),
     }];
     c
 }

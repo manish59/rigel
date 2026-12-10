@@ -28,6 +28,7 @@ pub(super) fn write_env(dir: &Path, name: &str, color: Option<&str>, vars: &[(&s
                 ..Variable::default()
             })
             .collect(),
+        hosts: Default::default(),
     };
     rigel_model::fs::save_environment(dir, &env).unwrap();
 }

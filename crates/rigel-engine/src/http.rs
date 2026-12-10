@@ -624,6 +624,23 @@ pub struct HttpClient {
     inner: Arc<Inner>,
 }
 
+/// A resolver table that answers aliased names first, then asks `next`.
+fn alias_override(
+    aliases: Arc<std::sync::RwLock<rigel_model::hosts::HostAliases>>,
+    next: Option<crate::net::HostOverride>,
+) -> crate::net::HostOverride {
+    Arc::new(move |host: &str| {
+        let hit = aliases
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .lookup(host);
+        match hit {
+            Some(ip) => Some(vec![ip]),
+            None => next.as_ref().and_then(|n| n(host)),
+        }
+    })
+}
+
 struct Inner {
     jar: Arc<dyn reqwest::cookie::CookieStore>,
     clients: tokio::sync::Mutex<crate::net::ClientCache>,
@@ -636,6 +653,9 @@ struct Inner {
     /// Client-wide resolve-time address policy (see [`HttpClient::with_address_filter`]).
     address_filter: Mutex<Option<Arc<dyn crate::net::AddressFilter>>>,
     host_override: Mutex<Option<crate::net::HostOverride>>,
+    /// The active environment's `[hosts]` aliases; read at resolve time, so changing them
+    /// needs no new connection pool. Shared with forks.
+    aliases: Arc<std::sync::RwLock<rigel_model::hosts::HostAliases>>,
     /// Loaded PAC scripts by source (and file stamp).
     pacs: tokio::sync::Mutex<std::collections::HashMap<String, Arc<crate::net::pac::Pac>>>,
 }
@@ -670,6 +690,7 @@ impl HttpClient {
                 user_agent: format!("Rigel/{}", env!("CARGO_PKG_VERSION")),
                 address_filter: Mutex::new(None),
                 host_override: Mutex::new(None),
+                aliases: Arc::default(),
                 pacs: tokio::sync::Mutex::default(),
             }),
         }
@@ -708,9 +729,21 @@ impl HttpClient {
                         .unwrap_or_else(|e| e.into_inner())
                         .clone(),
                 ),
+                aliases: i.aliases.clone(),
                 pacs: tokio::sync::Mutex::default(),
             }),
         }
+    }
+
+    /// Use this environment's `[hosts]` aliases for every host name that follows: a
+    /// matching name connects to the mapped address while the URL, the `Host` header and the
+    /// TLS server name keep the original name. Empty aliases switch the feature off.
+    pub fn set_host_aliases(&self, aliases: rigel_model::hosts::HostAliases) {
+        *self
+            .inner
+            .aliases
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = aliases;
     }
 
     /// Refuse every connection whose resolved (or literal) address `filter`
@@ -884,6 +917,7 @@ impl HttpClient {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        let host_override = Some(alias_override(self.inner.aliases.clone(), host_override));
         let connect_timeout = Duration::from_millis(
             self.inner
                 .connect_timeout_ms

@@ -3791,6 +3791,7 @@ impl DatabaseView {
                         name: "production".into(),
                         color: Some("red".into()),
                         variables: Vec::new(),
+                        hosts: Default::default(),
                     };
                     let _ = rigel_model::fs::save_environment(&root, &env);
                 }

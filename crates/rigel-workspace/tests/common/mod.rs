@@ -101,6 +101,7 @@ pub fn generated_collection(folders: usize, per_folder: usize) -> Collection {
                 enabled: true,
                 ..Default::default()
             }],
+            hosts: Default::default(),
         }],
     }
 }

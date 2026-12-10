@@ -240,6 +240,7 @@ fn saving_a_collection_into_a_project_merges_into_shared_environments() {
             name: "local".into(),
             color: None,
             variables: vec![var("a", "imported"), var("b", "new")],
+            hosts: Default::default(),
         }],
     );
     c.meta.name = "orders".into();

@@ -40,6 +40,8 @@ pub struct KafkaCtx {
     tokens: Option<Arc<dyn TokenProvider>>,
     /// Set once librdkafka has asked for (and received) a token.
     token_served: Arc<AtomicBool>,
+    /// A broker address librdkafka failed to resolve (see [`rigel_model::hosts::UnresolvableHost`]).
+    unresolved: Arc<std::sync::Mutex<Option<rigel_model::hosts::UnresolvableHost>>>,
 }
 
 impl KafkaCtx {
@@ -47,12 +49,34 @@ impl KafkaCtx {
         Self {
             tokens,
             token_served: Arc::default(),
+            unresolved: Arc::default(),
+        }
+    }
+
+    /// Turn `e` into the typed "can't find that host" error when librdkafka reported a name
+    /// it could not resolve while this client was running.
+    fn explain(&self, e: anyhow::Error) -> anyhow::Error {
+        let found = self
+            .unresolved
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        match found {
+            Some(u) => anyhow::Error::new(u),
+            None => e,
         }
     }
 }
 
 impl ClientContext for KafkaCtx {
     const ENABLE_REFRESH_OAUTH_TOKEN: bool = true;
+
+    fn error(&self, error: KafkaError, reason: &str) {
+        if let Some(u) = rigel_model::hosts::UnresolvableHost::from_kafka_text(reason) {
+            *self.unresolved.lock().unwrap_or_else(|p| p.into_inner()) = Some(u);
+        }
+        let _ = error;
+    }
 
     fn generate_oauth_token(&self, _cfg: Option<&str>) -> Result<OAuthToken, Box<dyn Error>> {
         let p = self
@@ -214,6 +238,21 @@ impl KafkaClient {
         })
     }
 
+    /// Reach the brokers named in `bootstrap.servers` through this environment's host aliases
+    /// (`kafka = "127.0.0.1"`). Only the bootstrap list is rewritten: librdkafka 0.38 has no
+    /// hook for the addresses brokers announce in metadata, so a broker that announces a name
+    /// this computer cannot resolve fails with [`rigel_model::hosts::UnresolvableHost`], and
+    /// the UI offers the system hosts line instead.
+    pub fn with_host_aliases(mut self, aliases: &rigel_model::hosts::HostAliases) -> Self {
+        if let Some(list) = self.cfg.get("bootstrap.servers") {
+            let (mapped, changed) = aliases.map_list(list);
+            if changed {
+                self.cfg.set("bootstrap.servers", mapped);
+            }
+        }
+        self
+    }
+
     /// A context with its own "token served" flag (one per librdkafka client).
     fn fresh_ctx(&self) -> KafkaCtx {
         KafkaCtx::new(self.ctx.tokens.clone())
@@ -247,12 +286,14 @@ impl KafkaClient {
         f: impl FnOnce(&BaseConsumer<KafkaCtx>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let consumer = self.consumer(&group.unwrap_or_else(Self::scratch_group))?;
+        let ctx = consumer.context().clone();
         tokio::task::spawn_blocking(move || {
             prime_oauth(&consumer);
             f(&consumer)
         })
         .await
         .context("blocking task panicked")?
+        .map_err(|e| ctx.explain(e))
     }
 
     /// Brokers and topics.
@@ -527,6 +568,7 @@ impl KafkaClient {
             (None, false) => Self::scratch_group(),
         };
         let consumer = self.consumer(&group)?;
+        let ctx = consumer.context().clone();
         // Dropping this future (an aborted task, a cancelled wait) must stop the poll loop,
         // otherwise the blocking thread polls forever and the process cannot exit.
         let _guard = CancelOnDrop(cancel.clone());
@@ -539,16 +581,20 @@ impl KafkaClient {
         })
         .await
         .context("consume task panicked")?
+        .map_err(|e| ctx.explain(e))
     }
 
     /// Produces several specs through one producer connection; one summary per spec.
     pub async fn produce_specs(&self, specs: Vec<ProduceSpec>) -> Result<Vec<ProduceSummary>> {
         let mut cfg = self.cfg.clone();
         cfg.set("message.timeout.ms", "30000");
+        let ctx = self.fresh_ctx();
         let producer: FutureProducer<KafkaCtx> = cfg
-            .create_with_context(self.fresh_ctx())
+            .create_with_context(ctx.clone())
             .context("creating Kafka producer")?;
-        let out = produce_on(&producer, specs).await;
+        let out = produce_on(&producer, specs)
+            .await
+            .map_err(|e| ctx.explain(e));
         // Dropping a producer flushes and joins librdkafka threads: keep that off async threads.
         drop_blocking(producer).await;
         out

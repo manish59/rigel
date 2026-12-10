@@ -546,6 +546,12 @@ impl Runner {
         }
 
         self.http.set_base_dir(opts.base_dir.clone());
+        self.http.set_host_aliases(
+            opts.environment
+                .as_ref()
+                .map(|e| e.host_aliases())
+                .unwrap_or_default(),
+        );
         // Explicit options win; otherwise a trusted collection's `[network]` block applies,
         // per send (never stored on the shared client).
         let default_net =

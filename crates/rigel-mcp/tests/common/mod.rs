@@ -210,6 +210,7 @@ impl Fixture {
                         var("api_token", SECRET, true),
                         var("region", "eu", false),
                     ],
+                    hosts: Default::default(),
                 },
             )
             .unwrap();

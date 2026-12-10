@@ -134,6 +134,7 @@ pub fn collection(port: u16) -> Collection {
                     var("region", "eu-west-1", false),
                     var("api_token", "demo-secret-token", true),
                 ],
+                hosts: Default::default(),
             },
             Environment {
                 color: Default::default(),
@@ -142,6 +143,7 @@ pub fn collection(port: u16) -> Collection {
                     var("base_url", &base, false),
                     var("region", "us-east-2", false),
                 ],
+                hosts: Default::default(),
             },
         ],
     }
