@@ -23,8 +23,11 @@ impl AppView {
     }
 
     /// A tab was edited: in "After a pause" mode, save it once it has been quiet for the
-    /// pause. Each edit restarts the wait, so rapid typing produces one write.
+    /// pause. Each edit restarts the wait, so rapid typing produces one write. Any mode
+    /// remembers that the tab was edited this session (a restored draft never saved by
+    /// itself).
     pub(crate) fn autosave_after_edit(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.autosave_edited.insert(id);
         if self.autosave_mode() != AutosaveMode::Pause {
             return;
         }
@@ -35,13 +38,50 @@ impl AppView {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
             this.update(cx, |this, cx| {
-                if this.autosave_gen.get(&id) == Some(&current) {
+                if this.autosave_gen.get(&id) == Some(&current)
+                    && this.autosave_mode() == AutosaveMode::Pause
+                    && this.confirm.is_none()
+                {
                     this.autosave_tab(id, cx);
                 }
             })
             .ok();
         })
         .detach();
+    }
+
+    /// A "discard changes?" prompt opened: waiting timers must not save underneath it.
+    pub(crate) fn autosave_hold(&mut self) {
+        for n in self.autosave_gen.values_mut() {
+            *n += 1;
+        }
+    }
+
+    /// The prompt was cancelled: edited tabs wait for their pause again.
+    pub(crate) fn autosave_resume(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<u64> = self
+            .tabs
+            .iter()
+            .filter(|t| t.dirty && self.autosave_edited.contains(&t.id))
+            .map(|t| t.id)
+            .collect();
+        for id in ids {
+            self.autosave_after_edit(id, cx);
+        }
+    }
+
+    /// Forget the autosave state of a closed tab.
+    pub(crate) fn autosave_forget(&mut self, id: u64) {
+        self.autosave_gen.remove(&id);
+        self.autosave_failed.remove(&id);
+        self.autosave_edited.remove(&id);
+    }
+
+    /// Forget all autosave state (the tabs went away: project switch or close).
+    pub(crate) fn autosave_forget_all(&mut self) {
+        self.autosave_gen.clear();
+        self.autosave_failed.clear();
+        self.autosave_edited.clear();
     }
 
     /// The tab with `id` stops being the active one.
@@ -51,9 +91,17 @@ impl AppView {
         }
     }
 
-    /// The window lost focus or the app is quitting.
+    /// The window lost focus.
     pub(crate) fn autosave_on_deactivate(&mut self, cx: &mut Context<Self>) {
-        if self.autosave_mode() != AutosaveMode::Switch {
+        if self.autosave_mode() == AutosaveMode::Switch {
+            self.autosave_flush(cx);
+        }
+    }
+
+    /// Write every edited file-backed tab now (quit, project switch), unless autosave is
+    /// off. Tabs never edited this session (restored drafts) are left alone.
+    pub(crate) fn autosave_flush(&mut self, cx: &mut Context<Self>) {
+        if self.autosave_mode() == AutosaveMode::Off {
             return;
         }
         let ids: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
@@ -62,7 +110,27 @@ impl AppView {
         }
     }
 
-    /// Write the tab to its file when it is a saved request with unsaved edits.
+    /// Keep the sidebar index right after an autosave without a full re-scan: when the
+    /// name or method shown in the sidebar changed, re-scan; otherwise just mark the
+    /// entry stale so the next re-scan reads it again.
+    fn index_after_autosave(&mut self, ix: usize) -> bool {
+        let t = &self.tabs[ix];
+        let (Some(src), Some(root)) = (t.src.clone(), t.folder.clone()) else {
+            return false;
+        };
+        let (title, method) = (t.title.clone(), t.method.clone());
+        let Some(ws) = self.ws.as_mut().filter(|w| w.root == root) else {
+            return false;
+        };
+        let shown_same =
+            ws.index.requests().iter().any(|r| {
+                r.path == src && r.name == title && r.method.eq_ignore_ascii_case(&method)
+            });
+        std::sync::Arc::make_mut(&mut ws.index).invalidate(&[src.as_str()]);
+        !shown_same
+    }
+
+    /// Write the tab to its file when it is a saved request edited this session.
     fn autosave_tab(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(ix) = self.tabs.iter().position(|t| t.id == id) else {
             return;
@@ -72,6 +140,10 @@ impl AppView {
         if !t.dirty || t.src.is_none() || t.folder.is_none() {
             return;
         }
+        // A restored draft stays a draft until the user edits it.
+        if !self.autosave_edited.contains(&id) || self.confirm.is_some() {
+            return;
+        }
         // A file changed on disk: the conflict banner is the answer, not an error.
         if self.disk_blocks_save(ix).is_some() {
             return;
@@ -79,12 +151,16 @@ impl AppView {
         match self.save_tab(ix, cx) {
             Ok(()) => {
                 self.autosave_failed.remove(&id);
-                self.revalidate(cx);
+                self.autosave_edited.remove(&id);
+                if self.index_after_autosave(ix) {
+                    self.revalidate(cx);
+                }
                 self.save_session(cx);
             }
             Err(e) => {
-                // Shown once per tab; later pauses retry silently until a save works.
-                if self.autosave_failed.insert(id) {
+                // A file changed on disk is shown by the banner, not as an error.
+                if !self.disk.conflict(id) && self.autosave_failed.insert(id) {
+                    // Shown once per tab; later pauses retry silently until a save works.
                     self.toast(format!("Save failed: {e}"), cx);
                 }
             }

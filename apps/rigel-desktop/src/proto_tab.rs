@@ -37,6 +37,9 @@ pub struct ProtoLive {
     /// Edits that are not visible as a difference to `saved` (a scratch tab,
     /// a restored unsaved draft).
     pub force_dirty: bool,
+    /// The request as of the last refresh (`None` before the first): autosave starts only
+    /// when this changes, not on every redraw.
+    pub last_now: Option<Request>,
     /// Active sub-tab.
     pub sub: usize,
     /// Active response view (`resp_tabs().len()` is Tests).
@@ -188,6 +191,7 @@ impl AppView {
             view,
             saved,
             force_dirty: dirty,
+            last_now: None,
             sub: 0,
             resp_ix: 0,
             tests: crate::panels::response::tests::build_entity(cx),
@@ -272,13 +276,18 @@ impl AppView {
         }
         let dirty = pr.force_dirty || now != pr.saved;
         let badge = tab_badge(&now);
+        // Content edited since the last refresh (the first refresh only records).
+        let edited = pr.last_now.as_ref().is_some_and(|l| *l != now);
+        if pr.last_now.as_ref() != Some(&now) {
+            pr.last_now = Some(now.clone());
+        }
         let changed = t.dirty != dirty || t.method != badge;
         t.dirty = dirty;
         t.method = badge;
         if changed {
             self.schedule_session_save(cx);
         }
-        if dirty {
+        if dirty && edited {
             self.autosave_after_edit(id, cx);
         }
         self.proto_poll_scripts(id, cx);

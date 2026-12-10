@@ -76,6 +76,7 @@ impl AppView {
         self.ws = None;
         self.welcome.scratch_saved = None;
         self.tabs.clear();
+        self.autosave_forget_all();
         self.rows.clear();
         cx.notify();
     }
