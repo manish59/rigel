@@ -920,12 +920,10 @@ pub fn field_hint(kind: &str, field: Field, existing_secret: bool) -> String {
         Field::File => "e.g. /path/to/app.sqlite".into(),
         Field::User => "e.g. app_user".into(),
         Field::Password if existing_secret => "e.g. DB_PASSWORD (name of a secret variable)".into(),
-        Field::Password => "stored securely on this computer, never in the project".into(),
+        Field::Password => "saved securely on this computer, never in the project".into(),
         Field::Url if existing_secret => "e.g. DB_URL (name of a secret variable)".into(),
-        Field::Url if kind == "redis" => {
-            "e.g. redis://user:pass@host:6379 (stored securely)".into()
-        }
-        Field::Url => "e.g. mongodb+srv://user:pass@cluster/db (stored securely)".into(),
+        Field::Url if kind == "redis" => "e.g. redis://user:pass@host:6379 (saved securely)".into(),
+        Field::Url => "e.g. mongodb+srv://user:pass@cluster/db (saved securely)".into(),
         Field::Region => "e.g. us-east-1".into(),
         Field::Endpoint => "optional, e.g. http://localhost:8000 for DynamoDB Local".into(),
         Field::Profile => "optional, e.g. default (from ~/.aws)".into(),
