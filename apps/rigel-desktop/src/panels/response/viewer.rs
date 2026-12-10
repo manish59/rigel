@@ -1,6 +1,8 @@
 //! The virtualized text viewer: only visible lines are laid out and
 //! highlighted, long lines are windowed horizontally (only visible columns
-//! are shaped), with mouse text selection and in-document find.
+//! are shaped), with mouse text selection and in-document find, and folding
+//! (JSON by brackets, XML/HTML by tags, YAML by indentation) with fold arrows,
+//! Fold all / Unfold all / fold to level 1-3 (keys and the right-click menu).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -16,12 +18,17 @@ use gpui::{
 use gpui_component::PixelsExt as _;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::scroll::ScrollbarHandle as _;
+use rigel_app_core::editor::{FoldIndex, FoldState, Language};
 
 use crate::actions::{FindNext, FindPrev, VIEWER_CTX, ViewerCopy, ViewerSelectAll};
 use crate::exec::runtime;
 use crate::json::{Doc, FindOpts, Pos, Tok, tokens};
 use crate::theme::{Palette, editor_px, font, pal, s};
 use crate::ui::icon_btn;
+use crate::widgets::editor::{FoldAll, FoldAtCaret, FoldLevel1, FoldLevel2, FoldLevel3, UnfoldAll};
+
+/// Documents with more lines than this are not indexed for folding.
+const FOLD_MAX_LINES: usize = 2_000_000;
 
 /// Lines longer than this are not syntax highlighted (tokenizing needs the
 /// whole line for correct string state).
@@ -56,6 +63,12 @@ pub struct Viewer {
     gutter: f32,
     metrics_for: (u32, f32),
     find: Option<Find>,
+    /// Fold ranges (built off the UI thread; `None` until ready or for plain text).
+    folds: Option<Arc<FoldIndex>>,
+    /// Collapsed folds.
+    fold: FoldState,
+    /// Right-click menu position.
+    menu: Option<gpui::Point<Pixels>>,
 }
 
 use gpui::Entity;
@@ -76,7 +89,108 @@ impl Viewer {
             gutter: 48.0,
             metrics_for: (0, 0.0),
             find: None,
+            folds: None,
+            fold: FoldState::new(),
+            menu: None,
         }
+        .with_folds(cx)
+    }
+
+    /// Start indexing the document's folds in the background.
+    fn with_folds(self, cx: &mut Context<Self>) -> Self {
+        let doc = self.doc.clone();
+        let n = doc.line_count();
+        if !(3..=FOLD_MAX_LINES).contains(&n) {
+            return self;
+        }
+        let head: String = doc.text.chars().take(2048).collect();
+        let lang = if doc.is_json {
+            Language::Json
+        } else {
+            Language::sniff(&head)
+        };
+        if lang == Language::Text {
+            return self;
+        }
+        let job = runtime().spawn_blocking(move || {
+            FoldIndex::from_lines((0..doc.line_count()).map(|i| doc.line(i)), lang)
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(idx) = job.await {
+                this.update(cx, |this, cx| {
+                    if !idx.all().is_empty() {
+                        this.folds = Some(Arc::new(idx));
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+        self
+    }
+
+    /// Fold ranges of the document, once indexed.
+    #[allow(dead_code)] // tests
+    pub fn fold_index(&self) -> Option<&FoldIndex> {
+        self.folds.as_deref()
+    }
+
+    /// Collapsed folds.
+    #[allow(dead_code)] // tests
+    pub fn fold_state(&self) -> &FoldState {
+        &self.fold
+    }
+
+    /// Visible rows (lines minus folded ones).
+    fn rows(&self) -> usize {
+        self.fold.visible_rows(self.doc.line_count())
+    }
+
+    /// Fold or unfold the range starting on `line`.
+    pub fn toggle_fold(&mut self, line: usize, cx: &mut Context<Self>) {
+        if let Some(idx) = &self.folds {
+            self.fold.toggle(idx, line);
+            cx.notify();
+        }
+    }
+
+    /// Collapse every outermost range.
+    pub fn fold_all(&mut self, cx: &mut Context<Self>) {
+        if let Some(idx) = &self.folds {
+            self.fold.fold_all(idx);
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            cx.notify();
+        }
+    }
+
+    /// Expand everything.
+    pub fn unfold_all(&mut self, cx: &mut Context<Self>) {
+        self.fold.expand_all();
+        cx.notify();
+    }
+
+    /// Show `level` levels of nesting (1-3 from the keys and the menu).
+    pub fn fold_level(&mut self, level: usize, cx: &mut Context<Self>) {
+        if let Some(idx) = &self.folds {
+            self.fold.fold_to_level(idx, level);
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            cx.notify();
+        }
+    }
+
+    /// Fold the innermost range around the selection start (or unfold it).
+    fn fold_at_selection(&mut self, cx: &mut Context<Self>) {
+        let line = self.sel.map(|(a, _)| a.line).unwrap_or(0);
+        let Some(idx) = self.folds.clone() else {
+            return;
+        };
+        if self.fold.is_collapsed(line) {
+            self.fold.expand(line);
+        } else if let Some(r) = idx.enclosing(line) {
+            self.fold.collapse(r);
+        }
+        cx.notify();
     }
 
     /// The document shown.
@@ -233,7 +347,9 @@ impl Viewer {
         let Some(&(line, col, _)) = f.matches.get(f.cur) else {
             return;
         };
-        self.scroll.scroll_to_item(line, ScrollStrategy::Center);
+        self.fold.reveal(line);
+        let row = self.fold.line_to_row(line);
+        self.scroll.scroll_to_item(row, ScrollStrategy::Center);
         let view_w = (self.area.get().size.width.as_f32() - self.gutter).max(100.0);
         let x = col as f32 * self.cw;
         if x < self.h_off || x > self.h_off + view_w - 40.0 {
@@ -251,7 +367,9 @@ impl Viewer {
         }
         let b = self.area.get();
         let y = (pt.y - b.origin.y).as_f32() - self.scroll.offset().y.as_f32();
-        let line = ((y / self.line_h).floor().max(0.0) as usize).min(n - 1);
+        let rows = self.rows().max(1);
+        let row = ((y / self.line_h).floor().max(0.0) as usize).min(rows - 1);
+        let line = self.fold.row_to_line(row).min(n - 1);
         let x = (pt.x - b.origin.x).as_f32() - self.gutter + self.h_off;
         let col = ((x / self.cw).round().max(0.0) as usize).min(self.doc.line_cols(line));
         Pos { line, col }
@@ -322,9 +440,15 @@ struct LineCtx {
     sel: Option<(Pos, Pos)>,
     matches: Arc<Vec<(usize, usize, usize)>>,
     cur: usize,
+    /// Fold ranges and collapsed folds (the gutter grows an arrow column).
+    folds: Option<Arc<FoldIndex>>,
+    fold: FoldState,
 }
 
-fn line_el(c: &LineCtx, ix: usize) -> Div {
+/// Width of the fold-arrow column.
+const ARROW_W: f32 = 14.0;
+
+fn line_el(c: &LineCtx, ix: usize, arrow: Option<gpui::AnyElement>) -> Div {
     let doc = &c.doc;
     let line = doc.line(ix);
     let col0 = (c.h_off / c.cw).floor() as usize;
@@ -412,22 +536,57 @@ fn line_el(c: &LineCtx, ix: usize) -> Div {
             .text_color(c.p.c(c.p.text))
             .child(text),
     );
-
+    // A collapsed fold: how many lines it hides, after the line's text.
+    if let Some(r) = c
+        .folds
+        .as_ref()
+        .filter(|_| c.fold.is_collapsed(ix))
+        .and_then(|f| f.range_at(ix))
+    {
+        let x = doc.line_cols(ix) as f32 * c.cw - c.h_off + 8.0;
+        content = content.child(
+            div()
+                .absolute()
+                .top(px(2.))
+                .left(px(x))
+                .h(px(c.line_h - 4.))
+                .px(px(5.))
+                .flex()
+                .items_center()
+                .rounded(px(3.))
+                .bg(c.p.c(c.p.raised))
+                .text_size(px(c.size - 1.))
+                .text_color(c.p.c(c.p.muted))
+                .child(format!("\u{22ef} {} lines", r.end_line - r.start_line)),
+        );
+    }
+    let arrow_w = if c.folds.is_some() { ARROW_W } else { 0.0 };
     div()
         .flex()
         .h(px(c.line_h))
         .w_full()
         .child(
             div()
-                .w(px(c.gutter))
+                .w(px(c.gutter - arrow_w))
                 .flex_none()
-                .pr(px(14.))
+                .pr(px(if arrow_w > 0.0 { 4. } else { 14. }))
                 .text_right()
                 .font_family(font::MONO)
                 .text_size(px(c.size))
                 .text_color(c.p.c(c.p.faint))
                 .child((ix + 1).to_string()),
         )
+        .when(arrow_w > 0.0, |d| {
+            d.child(
+                div()
+                    .w(px(arrow_w))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .children(arrow),
+            )
+        })
         .child(content)
 }
 
@@ -459,11 +618,13 @@ impl Render for Viewer {
         let size = editor_px();
         let n = self.doc.line_count();
         let digits = n.to_string().len().max(2);
-        self.gutter = digits as f32 * self.cw + 30.0;
+        self.gutter =
+            digits as f32 * self.cw + 30.0 + if self.folds.is_some() { ARROW_W } else { 0.0 };
         let area_w = self.area.get().size.width.as_f32();
         let area_w = if area_w > 0.0 { area_w } else { 1600.0 };
         let view_cols = ((area_w - self.gutter) / self.cw).ceil() as usize + 2;
         self.h_off = self.h_off.min(self.max_h_off());
+        let rows = self.rows();
 
         let ctx = Rc::new(LineCtx {
             doc: self.doc.clone(),
@@ -481,10 +642,49 @@ impl Render for Viewer {
                 .map(|f| f.matches.clone())
                 .unwrap_or_default(),
             cur: self.find.as_ref().map(|f| f.cur).unwrap_or(0),
+            folds: self.folds.clone(),
+            fold: self.fold.clone(),
         });
-        let list = uniform_list("viewer-lines", n, move |range, _w, _cx| {
-            range.map(|ix| line_el(&ctx, ix)).collect::<Vec<_>>()
-        })
+        let _ = n;
+        let list = uniform_list(
+            "viewer-lines",
+            rows,
+            cx.processor(
+                move |_this: &mut Self, range: std::ops::Range<usize>, _w, cx| {
+                    range
+                        .map(|row| {
+                            let line = ctx.fold.row_to_line(row);
+                            let arrow = ctx
+                                .folds
+                                .as_ref()
+                                .filter(|f| f.range_at(line).is_some())
+                                .map(|_| {
+                                    let closed = ctx.fold.is_collapsed(line);
+                                    div()
+                                        .id(("viewer-fold", line))
+                                        .cursor_pointer()
+                                        .text_size(px(ctx.size - 2.))
+                                        .text_color(ctx.p.c(if closed {
+                                            ctx.p.accent
+                                        } else {
+                                            ctx.p.faint
+                                        }))
+                                        .hover(|st| st.text_color(ctx.p.c(ctx.p.text)))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.toggle_fold(line, cx)
+                                        }))
+                                        .child(if closed { "\u{25b8}" } else { "\u{25be}" })
+                                        .into_any_element()
+                                });
+                            line_el(&ctx, line, arrow)
+                        })
+                        .collect::<Vec<_>>()
+                },
+            ),
+        )
         .track_scroll(self.scroll.clone())
         .size_full();
 
@@ -610,6 +810,12 @@ impl Render for Viewer {
             .on_action(cx.listener(|this, _: &ViewerSelectAll, _, cx| this.select_all(cx)))
             .on_action(cx.listener(|this, _: &FindNext, _, cx| this.step_find(true, cx)))
             .on_action(cx.listener(|this, _: &FindPrev, _, cx| this.step_find(false, cx)))
+            .on_action(cx.listener(|this, _: &FoldAll, _, cx| this.fold_all(cx)))
+            .on_action(cx.listener(|this, _: &UnfoldAll, _, cx| this.unfold_all(cx)))
+            .on_action(cx.listener(|this, _: &FoldLevel1, _, cx| this.fold_level(1, cx)))
+            .on_action(cx.listener(|this, _: &FoldLevel2, _, cx| this.fold_level(2, cx)))
+            .on_action(cx.listener(|this, _: &FoldLevel3, _, cx| this.fold_level(3, cx)))
+            .on_action(cx.listener(|this, _: &FoldAtCaret, _, cx| this.fold_at_selection(cx)))
             .children(find_bar)
             .child(
                 div()
@@ -649,6 +855,16 @@ impl Render for Viewer {
                             }
                         }),
                     )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                            window.focus(&this.focus);
+                            if this.folds.is_some() {
+                                this.menu = Some(e.position);
+                                cx.notify();
+                            }
+                        }),
+                    )
                     .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| {
                         let d = e.delta.pixel_delta(px(this.line_h));
                         let dx = d.x.as_f32();
@@ -670,5 +886,129 @@ impl Render for Viewer {
                     ))
                     .children(h_thumb),
             )
+            .children(self.fold_menu(p, cx))
+    }
+}
+
+impl Viewer {
+    /// The right-click menu: Fold all / Unfold all / Fold to level 1-3.
+    fn fold_menu(&self, p: Palette, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let pos = self.menu?;
+        let item = |ix: usize, text: &'static str, key: &'static str| {
+            crate::ui::menu_item(("viewer-fold-menu", ix), None, text, Some(key), false, p)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        };
+        let menu = div()
+            .id("viewer-fold-menu")
+            .w(s(230.))
+            .p(s(4.))
+            .rounded(s(crate::theme::radius::L))
+            .bg(p.c(p.panel))
+            .border_1()
+            .border_color(p.c(p.border))
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down_out(cx.listener(|t, _, _, cx| {
+                t.menu = None;
+                cx.notify();
+            }))
+            .child(
+                item(0, "Fold all", "\u{2325}\u{2318}0").on_click(cx.listener(|t, _, _, cx| {
+                    t.menu = None;
+                    t.fold_all(cx);
+                })),
+            )
+            .child(
+                item(1, "Unfold all", "\u{21e7}\u{2325}\u{2318}0").on_click(cx.listener(
+                    |t, _, _, cx| {
+                        t.menu = None;
+                        t.unfold_all(cx);
+                    },
+                )),
+            )
+            .child(
+                item(2, "Fold to level 1", "\u{2325}\u{2318}1").on_click(cx.listener(
+                    |t, _, _, cx| {
+                        t.menu = None;
+                        t.fold_level(1, cx);
+                    },
+                )),
+            )
+            .child(
+                item(3, "Fold to level 2", "\u{2325}\u{2318}2").on_click(cx.listener(
+                    |t, _, _, cx| {
+                        t.menu = None;
+                        t.fold_level(2, cx);
+                    },
+                )),
+            )
+            .child(
+                item(4, "Fold to level 3", "\u{2325}\u{2318}3").on_click(cx.listener(
+                    |t, _, _, cx| {
+                        t.menu = None;
+                        t.fold_level(3, cx);
+                    },
+                )),
+            );
+        // gpui-component's nesting-safe layer (never `gpui::deferred`: GitHub #13).
+        Some(
+            gpui_component::layer::deferred(
+                gpui::anchored().position(pos).snap_to_window().child(menu),
+            )
+            .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod fold_tests {
+    use gpui::TestAppContext;
+
+    use super::Viewer;
+    use crate::json::Doc;
+
+    fn wait(view: &gpui::Entity<Viewer>, vcx: &mut gpui::VisualTestContext) {
+        for _ in 0..200 {
+            vcx.run_until_parked();
+            if view.read_with(vcx, |v, _| v.fold_index().is_some()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[gpui::test]
+    async fn pretty_json_folds_by_level_and_find_reveals(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::theme::set_dark(cx, true);
+        });
+        let body = br#"{"a": {"b": [1, 2]}, "c": {"needle": 1}}"#.to_vec();
+        let doc = Doc::build(body, true);
+        let (view, vcx) = cx.add_window_view(|_, cx| Viewer::new(doc, cx));
+        wait(&view, vcx);
+        view.update(vcx, |v, cx| {
+            let n = v.doc.line_count();
+            v.fold_level(1, cx);
+            assert_eq!(v.fold_state().collapsed().len(), 2);
+            assert!(v.rows() < n);
+            v.unfold_all(cx);
+            assert_eq!(v.rows(), n);
+            v.fold_all(cx);
+            assert_eq!(v.rows(), 1);
+            // A find match inside a fold opens it.
+            let line = (0..n).find(|&i| v.doc.line(i).contains("needle")).unwrap();
+            v.fold.reveal(line);
+            assert!(!v.fold.is_hidden(line));
+        });
+        // YAML is sniffed and folds by indentation.
+        let yaml = b"openapi: 3.0.0\ninfo:\n  title: x\n  version: 1\npaths: {}\n".to_vec();
+        let doc = Doc::build(yaml, false);
+        let (view, vcx) = cx.add_window_view(|_, cx| Viewer::new(doc, cx));
+        wait(&view, vcx);
+        view.read_with(vcx, |v, _| {
+            let r = v.fold_index().expect("yaml folds").all()[0];
+            assert_eq!((r.start_line, r.end_line), (1, 3));
+        });
     }
 }

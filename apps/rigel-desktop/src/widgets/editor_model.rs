@@ -7,8 +7,8 @@
 use std::ops::Range;
 
 use rigel_app_core::editor::{
-    Document, FindError, FindOptions, FindQuery, FormatError, Highlighter, Indent, Language, Match,
-    Movement, Selection, Selections, Token, TokenClass,
+    Document, FindError, FindOptions, FindQuery, FoldIndex, FoldRange, FoldState, FormatError,
+    Highlighter, Indent, Language, Match, Movement, Selection, Selections, Token, TokenClass,
 };
 
 /// Find stops collecting highlighted matches after this many.
@@ -17,6 +17,8 @@ pub const MAX_MATCHES: usize = 5_000;
 pub const HIGHLIGHT_MAX_LINE: usize = 20_000;
 /// Edits that add more lines than this recompute the longest line from scratch.
 const FULL_RECOMPUTE_LINES: usize = 2_000;
+/// Documents with more lines than this are not indexed for folding.
+pub const FOLD_MAX_LINES: usize = 200_000;
 
 /// Modifier state of a key press, reduced to what editing needs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -178,6 +180,11 @@ pub struct EditorModel {
     max_line: usize,
     /// Find/replace state.
     pub find: FindState,
+    /// Fold ranges as of `folds_rev` (rebuilt lazily after edits).
+    folds: Option<FoldIndex>,
+    folds_rev: Option<u64>,
+    /// Collapsed folds (kept aligned through edits).
+    fold: FoldState,
 }
 
 impl EditorModel {
@@ -190,6 +197,9 @@ impl EditorModel {
             indent: Indent::Spaces(2),
             max_line: 0,
             find: FindState::default(),
+            folds: None,
+            folds_rev: None,
+            fold: FoldState::new(),
         };
         m.recompute_max_line();
         m
@@ -204,6 +214,8 @@ impl EditorModel {
     pub fn reset_text(&mut self, text: &str) {
         self.doc = Document::new(text);
         self.hl = Highlighter::new(self.lang);
+        self.fold = FoldState::new();
+        self.folds_rev = None;
         self.recompute_max_line();
         self.refresh_matches();
     }
@@ -222,6 +234,8 @@ impl EditorModel {
     pub fn set_language(&mut self, lang: Language) {
         self.lang = lang;
         self.hl.set_language(lang);
+        self.fold = FoldState::new();
+        self.folds_rev = None;
     }
 
     /// Indent unit used by Tab and beautify.
@@ -338,6 +352,7 @@ impl EditorModel {
         let mut full = false;
         for c in &changes {
             self.hl.apply_change(c);
+            self.fold.apply_change(c);
             if c.new_lines > FULL_RECOMPUTE_LINES {
                 full = true;
             } else {
@@ -559,13 +574,135 @@ impl EditorModel {
 
     // ---- formatting ----------------------------------------------------
 
-    /// Beautify the whole document with the current indent (one undo step).
+    /// Beautify the whole document with the current indent (one undo step). Collapsed
+    /// folds are found again by their content afterwards.
     pub fn beautify(&mut self) -> Result<bool, FormatError> {
         let lang = self.lang;
         let indent = self.indent;
+        self.refresh_folds();
+        let anchors = match (self.fold.collapsed().is_empty(), self.folds.as_ref()) {
+            (false, Some(idx)) => {
+                let b = self.doc.buffer();
+                self.fold.anchors(idx, |l| b.line_text(l).into_owned())
+            }
+            _ => Vec::new(),
+        };
         let mut res = Ok(());
         let changed = self.edit(|d| res = d.beautify(lang, indent));
+        if changed && !anchors.is_empty() {
+            self.refresh_folds();
+            if let Some(idx) = &self.folds {
+                let b = self.doc.buffer();
+                self.fold
+                    .restore(idx, &anchors, |l| b.line_text(l).into_owned());
+            }
+        }
         res.map(|_| changed)
+    }
+
+    // ---- folding -------------------------------------------------------
+
+    /// Rebuild the fold index if the text changed since it was built.
+    fn refresh_folds(&mut self) {
+        let rev = self.revision();
+        if self.folds_rev == Some(rev) {
+            return;
+        }
+        self.folds_rev = Some(rev);
+        let n = self.line_count();
+        self.folds = if self.lang == Language::Text || !(3..=FOLD_MAX_LINES).contains(&n) {
+            None
+        } else {
+            let text = self.text();
+            let idx = FoldIndex::from_lines(text.lines(), self.lang);
+            (!idx.all().is_empty()).then_some(idx)
+        };
+        match &self.folds {
+            Some(idx) => self.fold.retain_valid(idx),
+            None => self.fold.expand_all(),
+        }
+    }
+
+    /// Fold ranges of the current text (`None`: plain text or nothing to fold).
+    pub fn fold_index(&mut self) -> Option<&FoldIndex> {
+        self.refresh_folds();
+        self.folds.as_ref()
+    }
+
+    /// Collapsed folds.
+    pub fn fold_state(&self) -> &FoldState {
+        &self.fold
+    }
+
+    /// Range starting on `line`, if any.
+    pub fn fold_at(&mut self, line: usize) -> Option<FoldRange> {
+        self.fold_index()?.range_at(line)
+    }
+
+    /// Fold or unfold the range starting on `line`; the caret leaves the hidden lines.
+    pub fn toggle_fold(&mut self, line: usize) {
+        self.refresh_folds();
+        if let Some(idx) = &self.folds {
+            self.fold.toggle(idx, line);
+            self.caret_out_of_folds();
+        }
+    }
+
+    /// Collapse every outermost range.
+    pub fn fold_all(&mut self) {
+        self.refresh_folds();
+        if let Some(idx) = &self.folds {
+            self.fold.fold_all(idx);
+            self.caret_out_of_folds();
+        }
+    }
+
+    /// Expand everything.
+    pub fn unfold_all(&mut self) {
+        self.fold.expand_all();
+    }
+
+    /// Show `level` levels of nesting.
+    pub fn fold_level(&mut self, level: usize) {
+        self.refresh_folds();
+        if let Some(idx) = &self.folds {
+            self.fold.fold_to_level(idx, level);
+            self.caret_out_of_folds();
+        }
+    }
+
+    /// Fold the innermost range around the caret, or unfold the one starting there.
+    pub fn fold_at_caret(&mut self) {
+        let line = self.caret().0;
+        self.refresh_folds();
+        let Some(idx) = &self.folds else { return };
+        if self.fold.is_collapsed(line) {
+            self.fold.expand(line);
+        } else if let Some(r) = idx.enclosing(line) {
+            self.fold.collapse(r);
+            self.caret_out_of_folds();
+        }
+    }
+
+    /// Open any fold hiding `line` (the caret or a find match went there).
+    pub fn reveal_line(&mut self, line: usize) -> bool {
+        self.fold.reveal(line)
+    }
+
+    /// Visible rows (lines minus folded ones).
+    pub fn visible_rows(&self) -> usize {
+        self.fold.visible_rows(self.line_count())
+    }
+
+    /// A caret inside a collapsed fold moves to the fold's first line.
+    fn caret_out_of_folds(&mut self) {
+        let (line, _) = self.caret();
+        if !self.fold.is_hidden(line) {
+            return;
+        }
+        let start = self.fold.row_to_line(self.fold.line_to_row(line));
+        let at = self.offset_at(start, self.line_chars(start));
+        self.set_selection(at, at);
     }
 
     /// Minify the whole document (one undo step).
@@ -950,6 +1087,51 @@ mod tests {
             },
         );
         assert_eq!(m.find.matches.len(), 2);
+    }
+
+    #[test]
+    fn folds_follow_edits_levels_and_beautify() {
+        let mut m = EditorModel::new(
+            "{\"a\": {\"b\": [1, 2]}, \"c\": {\"d\": 1}}",
+            Language::Json,
+        );
+        // One line: nothing to fold until it is beautified.
+        assert!(m.fold_index().is_none());
+        m.beautify().unwrap();
+        let n = m.line_count();
+        assert!(m.fold_index().is_some());
+        // Level 1: the root's entries fold; "a" and "c" each become one row.
+        m.fold_level(1);
+        let folded: Vec<_> = m
+            .fold_state()
+            .collapsed()
+            .iter()
+            .map(|r| r.start_line)
+            .collect();
+        assert_eq!(folded, [1, 7]);
+        assert!(m.visible_rows() < n);
+        // Minify then beautify again: the folds are found by content.
+        m.minify().unwrap();
+        assert!(m.fold_state().collapsed().is_empty());
+        m.fold_all();
+        m.unfold_all();
+        m.beautify().unwrap();
+        m.fold_level(1);
+        let anchors_before = m.fold_state().collapsed().to_vec();
+        m.beautify().unwrap();
+        assert_eq!(m.fold_state().collapsed(), anchors_before.as_slice());
+        // Typing above a fold shifts it; the caret never sits inside a fold.
+        m.set_selection(0, 0);
+        m.apply(Cmd::Move(Movement::LineEnd, false), None);
+        m.apply(Cmd::Newline, None);
+        assert_eq!(m.fold_state().collapsed()[0].start_line, 2);
+        assert!(!m.fold_state().is_hidden(m.caret().0));
+        // Fold at caret folds the innermost range around it; plain text never folds.
+        m.unfold_all();
+        let mut t = EditorModel::new("a\nb\nc", Language::Text);
+        assert!(t.fold_index().is_none());
+        t.fold_all();
+        assert_eq!(t.visible_rows(), 3);
     }
 
     #[test]
