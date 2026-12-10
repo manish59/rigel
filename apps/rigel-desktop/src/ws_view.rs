@@ -1320,8 +1320,11 @@ impl AppView {
         // A project without requests (no folder, or one empty folder): what to do first,
         // not an error card. Under the one folder's node, never over it.
         let one_empty = colls == 1 && total == 0 && self.has_folder() && self.rows.is_empty();
+        // Laid over the list, below its rows (the one folder's node), so it never pushes past
+        // the sidebar into the footer.
+        let hint_top = if colls == 0 { 0 } else { self.wsh.items.len() };
         let empty_hint =
-            ((colls == 0 || one_empty) && !filtering).then(|| empty_project_hint(colls == 0, cx));
+            ((colls == 0 || one_empty) && !filtering).then(|| empty_project_hint(hint_top, cx));
         div()
             .flex()
             .flex_col()
@@ -1445,6 +1448,7 @@ impl AppView {
                     .relative()
                     .flex_1()
                     .min_h_0()
+                    .overflow_hidden()
                     .px(s(6.))
                     .pb(s(6.))
                     .on_mouse_down(
@@ -1809,8 +1813,9 @@ fn rename_collection(root: &Path, name: &str) -> Result<(), String> {
     rigel_model::fs::save_collection_meta(root, &meta).map_err(|e| e.to_string())
 }
 
-/// The hint over the empty tree of a project without top-level folders (ADR 0035).
-fn empty_project_hint(over: bool, cx: &mut Context<AppView>) -> AnyElement {
+/// The hint over the empty tree of a project without requests (ADR 0035), laid over the list
+/// below its first `rows` rows.
+fn empty_project_hint(rows: usize, cx: &mut Context<AppView>) -> AnyElement {
     let p = pal(cx);
     let btn = |id: &'static str, text: &'static str, ic: &'static str| {
         crate::ui::button(
@@ -1824,7 +1829,10 @@ fn empty_project_hint(over: bool, cx: &mut Context<AppView>) -> AnyElement {
         )
     };
     crate::qa::idiv("ws-empty")
-        .when(over, |d| d.absolute().top_0().left_0().right_0())
+        .absolute()
+        .top(s(rows as f32 * crate::theme::row_h()))
+        .left_0()
+        .right_0()
         .flex()
         .flex_col()
         .items_center()

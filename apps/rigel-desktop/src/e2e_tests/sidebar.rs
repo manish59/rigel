@@ -441,6 +441,17 @@ fn the_empty_hint_never_covers_empty_folders(cx: &mut TestAppContext) {
     wait_until(cx1, "the empty hint", |c| {
         c.debug_bounds("ws-empty").is_some()
     });
+    // Below the folder's row and inside the sidebar: never over the footer.
+    let hint = cx1.debug_bounds("ws-empty").unwrap();
+    let body = cx1.debug_bounds("sidebar-body").unwrap();
+    assert!(
+        hint.top() >= body.top() + gpui::px(crate::theme::row_h() * 0.9),
+        "the hint sits under the folder's row: {hint:?} in {body:?}"
+    );
+    assert!(
+        hint.bottom() <= body.bottom(),
+        "the hint stays inside the sidebar: {hint:?} in {body:?}"
+    );
 
     let folders = Collection::new();
     folders.file("a/folder.toml", "name = \"A\"\n");
