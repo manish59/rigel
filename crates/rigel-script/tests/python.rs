@@ -394,3 +394,17 @@ fn faker_python_rejects_bad_arguments() {
     let out = run("pm.faker.choice([])");
     assert!(out.error.is_some());
 }
+
+#[test]
+fn the_shared_prelude_bytecode_leaves_each_script_isolated() {
+    // Every run builds a new interpreter from the prelude compiled once per process: a
+    // global set by one script must not be visible to the next.
+    let first = run("leaked = 1");
+    assert!(first.error.is_none(), "{:?}", first.error);
+    let second = run("pm.variables.set('seen', str('leaked' in globals()))");
+    assert!(second.error.is_none(), "{:?}", second.error);
+    assert_eq!(
+        second.variables.local.get("seen").map(String::as_str),
+        Some("False")
+    );
+}
