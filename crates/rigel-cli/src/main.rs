@@ -285,6 +285,11 @@ struct RunArgs {
     /// (secrets masked, bodies cut to 1 MiB).
     #[arg(long, value_name = "FILE")]
     har: Option<PathBuf>,
+    /// Send every request over HTTP/3 (QUIC only: an error if the server does not speak
+    /// h3 or UDP is blocked; no fallback to HTTP/1.1 or HTTP/2). Requests with their own
+    /// network settings keep them.
+    #[arg(long)]
+    http3: bool,
     /// Show console output from scripts.
     #[arg(short, long)]
     verbose: bool,
@@ -988,7 +993,10 @@ async fn run_collection_once(
         interactive: args.interactive
             || (!args.no_interactive && std::io::IsTerminal::is_terminal(&std::io::stdin())),
         max_steps_per_iteration: 10_000,
-        network: None,
+        network: args.http3.then(|| rigel_model::NetworkSettings {
+            http_version: rigel_model::HttpVersion::Http3,
+            ..collection.meta.network.clone().unwrap_or_default()
+        }),
         guard: policy_guard
             .clone()
             .map(|g| g as std::sync::Arc<dyn rigel_engine::single::SendGuard>),

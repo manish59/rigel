@@ -194,6 +194,9 @@ pub fn warnings(s: &RequestSettings) -> Vec<String> {
             );
         }
     }
+    if n.http_version == HttpVersion::Http3 && n.proxy.mode == ProxyMode::Custom {
+        out.push("HTTP/3 cannot go through a proxy; choose Auto or turn the proxy off".into());
+    }
     if n.tls.replace_system_roots && n.tls.ca_bundles.is_empty() {
         out.push("Trusting only custom CAs, but no CA bundle is selected".into());
     }
@@ -325,6 +328,16 @@ mod tests {
         assert_eq!(s.network.as_ref().unwrap().tls.ca_bundles.len(), 1);
         remove_ca(&mut s, 0);
         assert!(s.network.unwrap().tls.ca_bundles.is_empty());
+    }
+
+    #[test]
+    fn http3_with_a_proxy_is_flagged() {
+        let mut s = RequestSettings::default();
+        set_http_version(&mut s, HttpVersion::Http3);
+        assert!(warnings(&s).is_empty());
+        set_proxy_mode(&mut s, ProxyMode::Custom);
+        set_text(&mut s, TextTarget::ProxyUrl, "http://proxy.local:8080").unwrap();
+        assert!(warnings(&s)[0].contains("HTTP/3"));
     }
 
     #[test]

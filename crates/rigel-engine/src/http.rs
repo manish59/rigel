@@ -638,6 +638,10 @@ fn alias_override(
 struct Inner {
     jar: Arc<dyn reqwest::cookie::CookieStore>,
     clients: tokio::sync::Mutex<crate::net::ClientCache>,
+    /// HTTP/3 clients, keyed like `clients` (each pools its own QUIC connections).
+    h3_clients: tokio::sync::Mutex<crate::net::ClientCache<Arc<crate::net::h3::H3Client>>>,
+    /// Origins that advertised `Alt-Svc: h3`: (host, port) to (UDP port, expiry). In memory only.
+    alt_svc: Mutex<std::collections::HashMap<(String, u16), (u16, Instant)>>,
     network: Mutex<Arc<NetworkSettings>>,
     base_dir: Mutex<PathBuf>,
     max_response_bytes: std::sync::atomic::AtomicU64,
@@ -674,6 +678,8 @@ impl HttpClient {
             inner: Arc::new(Inner {
                 jar,
                 clients: tokio::sync::Mutex::new(crate::net::ClientCache::default()),
+                h3_clients: tokio::sync::Mutex::default(),
+                alt_svc: Mutex::default(),
                 network: Mutex::new(Arc::new(NetworkSettings::default())),
                 base_dir: Mutex::new(PathBuf::from(".")),
                 max_response_bytes: std::sync::atomic::AtomicU64::new(DEFAULT_MAX_RESPONSE_BYTES),
@@ -699,6 +705,8 @@ impl HttpClient {
             inner: Arc::new(Inner {
                 jar: i.jar.clone(),
                 clients: tokio::sync::Mutex::new(crate::net::ClientCache::default()),
+                h3_clients: tokio::sync::Mutex::default(),
+                alt_svc: Mutex::default(),
                 network: Mutex::new(i.network.lock().unwrap_or_else(|e| e.into_inner()).clone()),
                 base_dir: Mutex::new(i.base_dir.lock().unwrap_or_else(|e| e.into_inner()).clone()),
                 max_response_bytes: std::sync::atomic::AtomicU64::new(
@@ -940,6 +948,154 @@ impl HttpClient {
         Ok(client)
     }
 
+    /// The HTTP/3 client for these settings (built once per distinct configuration).
+    async fn h3_client(
+        &self,
+        verify_tls: bool,
+        net: &NetworkSettings,
+        url: &reqwest::Url,
+        filtered: bool,
+    ) -> Result<Arc<crate::net::h3::H3Client>, HttpError> {
+        let base_dir = self
+            .inner
+            .base_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let net = crate::net::h3::h3_net(net);
+        let cert = crate::net::select_cert(&net, url);
+        let mut key = crate::net::cache_key(verify_tls, &net, cert, &base_dir).await;
+        key.filtered = filtered;
+        let aliases = self
+            .inner
+            .aliases
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        key.aliases = aliases.fingerprint();
+        let mut clients = self.inner.h3_clients.lock().await;
+        if let Some(c) = clients.get(&key) {
+            return Ok(c);
+        }
+        let host_override = self
+            .inner
+            .host_override
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let connect_timeout = Duration::from_millis(
+            self.inner
+                .connect_timeout_ms
+                .load(std::sync::atomic::Ordering::Relaxed),
+        );
+        let client = crate::net::build_h3_client(
+            self.inner.jar.clone(),
+            &self.inner.user_agent,
+            verify_tls,
+            &net,
+            cert,
+            &base_dir,
+            connect_timeout,
+            Some(alias_override(aliases, host_override)),
+        )
+        .await
+        .map_err(HttpError::Transport)?;
+        let client = Arc::new(client);
+        clients.insert(key, client.clone());
+        Ok(client)
+    }
+
+    /// The UDP port an origin advertised for HTTP/3 (unexpired).
+    fn alt_h3_port(&self, url: &reqwest::Url) -> Option<u16> {
+        let key = (
+            url.host_str()?.to_ascii_lowercase(),
+            url.port_or_known_default()?,
+        );
+        let mut map = self.inner.alt_svc.lock().unwrap_or_else(|e| e.into_inner());
+        match map.get(&key) {
+            Some((port, until)) if *until > Instant::now() => Some(*port),
+            Some(_) => {
+                map.remove(&key);
+                None
+            }
+            None => None,
+        }
+    }
+
+    fn forget_alt_svc(&self, url: &reqwest::Url) {
+        if let (Some(h), Some(p)) = (url.host_str(), url.port_or_known_default()) {
+            self.inner
+                .alt_svc
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&(h.to_ascii_lowercase(), p));
+        }
+    }
+
+    /// Remember (or forget) what a response's `Alt-Svc` header says about HTTP/3.
+    fn learn_alt_svc(&self, url: &reqwest::Url, headers: &reqwest::header::HeaderMap) {
+        use crate::net::h3::{AltSvc, parse_alt_svc};
+        let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else {
+            return;
+        };
+        if url.scheme() != "https" {
+            return;
+        }
+        let Some(adv) = headers
+            .get_all("alt-svc")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find_map(|v| parse_alt_svc(v, host))
+        else {
+            return;
+        };
+        let key = (host.to_ascii_lowercase(), port);
+        let mut map = self.inner.alt_svc.lock().unwrap_or_else(|e| e.into_inner());
+        match adv {
+            AltSvc::Clear => {
+                map.remove(&key);
+            }
+            AltSvc::H3 { port, max_age } => {
+                if map.len() >= 256 {
+                    let now = Instant::now();
+                    map.retain(|_, (_, until)| *until > now);
+                    if map.len() >= 256 {
+                        return;
+                    }
+                }
+                map.insert(key, (port, Instant::now() + max_age));
+            }
+        }
+    }
+
+    /// Whether this hop uses HTTP/3: forced, tried because the origin advertised it (`Auto`),
+    /// or not at all.
+    fn h3_mode(&self, net: &NetworkSettings, url: &reqwest::Url) -> Result<H3Mode, HttpError> {
+        use rigel_model::HttpVersion;
+        match net.http_version {
+            HttpVersion::Http3 => {
+                if url.scheme() != "https" {
+                    return Err(HttpError::Invalid(
+                        "HTTP/3 needs an https:// URL (QUIC is always encrypted)".into(),
+                    ));
+                }
+                if crate::net::proxy_applies(net, url) {
+                    return Err(HttpError::Invalid(
+                        "HTTP/3 cannot go through a proxy. Turn the proxy off for this \
+                         request, or set the HTTP version to Auto."
+                            .into(),
+                    ));
+                }
+                Ok(H3Mode::Forced)
+            }
+            HttpVersion::Auto if url.scheme() == "https" => match self.alt_h3_port(url) {
+                Some(p) if !crate::net::proxy_applies(net, url) => Ok(H3Mode::Try(p)),
+                _ => Ok(H3Mode::Off),
+            },
+            _ => Ok(H3Mode::Off),
+        }
+    }
+
     pub async fn send(
         &self,
         req: &PreparedRequest,
@@ -1062,6 +1218,84 @@ impl HttpClient {
                         }
                         _ => (std::borrow::Cow::Borrowed(net), None),
                     };
+                    match self.h3_mode(&hop_net, &url)? {
+                        H3Mode::Off => {}
+                        mode => {
+                            let (port, budget, forced) = match mode {
+                                H3Mode::Try(p) => (p, Duration::from_secs(3), false),
+                                _ => (
+                                    url.port_or_known_default().unwrap_or(443),
+                                    Duration::MAX,
+                                    true,
+                                ),
+                            };
+                            let h3 = self
+                                .h3_client(settings.verify_tls, &hop_net, &url, filtered)
+                                .await?;
+                            let mut h3_headers = headers.clone();
+                            let body = if drop_body {
+                                crate::net::h3::H3Body::None
+                            } else {
+                                match &req.body {
+                                    PreparedBody::None => crate::net::h3::H3Body::None,
+                                    PreparedBody::Bytes(b) => {
+                                        if let Some(p) = &transfer.progress {
+                                            p.add_sent(b.len() as u64);
+                                        }
+                                        crate::net::h3::H3Body::Bytes(b.clone())
+                                    }
+                                    PreparedBody::File { path, len } => {
+                                        set_h3_length(&mut h3_headers, *len);
+                                        crate::net::h3::H3Body::Stream(
+                                            vec![crate::multipart::Segment::File(path.clone())],
+                                            transfer.progress.clone(),
+                                        )
+                                    }
+                                    PreparedBody::Multipart(parts) => {
+                                        let user_ct = headers
+                                            .iter()
+                                            .find(|h| h.key.eq_ignore_ascii_case("content-type"))
+                                            .and_then(|h| crate::multipart::boundary_of(&h.value));
+                                        let boundary =
+                                            user_ct.unwrap_or_else(crate::multipart::new_boundary);
+                                        let (segs, len) =
+                                            crate::multipart::layout(&boundary, parts);
+                                        h3_headers.retain(|h| {
+                                            !h.key.eq_ignore_ascii_case("content-type")
+                                        });
+                                        h3_headers.push(Header {
+                                            key: "content-type".into(),
+                                            value: format!(
+                                                "multipart/form-data; boundary={boundary}"
+                                            ),
+                                        });
+                                        set_h3_length(&mut h3_headers, len);
+                                        crate::net::h3::H3Body::Stream(
+                                            segs,
+                                            transfer.progress.clone(),
+                                        )
+                                    }
+                                }
+                            };
+                            match h3
+                                .send(&method, &url, &h3_headers, body, port, budget)
+                                .await
+                            {
+                                Ok(r) => break r,
+                                Err(crate::net::h3::H3Error::Connect(_)) if !forced => {
+                                    // Not reachable over QUIC: forget the advertisement and
+                                    // use TCP, as `Auto` allows.
+                                    self.forget_alt_svc(&url);
+                                }
+                                Err(e @ crate::net::h3::H3Error::Invalid(_)) => {
+                                    return Err(HttpError::Invalid(e.message().to_owned()));
+                                }
+                                Err(e) => {
+                                    return Err(HttpError::Transport(e.message().to_owned()));
+                                }
+                            }
+                        }
+                    }
                     let client = self
                         .client(settings.verify_tls, &hop_net, &url, filtered)
                         .await?;
@@ -1110,6 +1344,9 @@ impl HttpClient {
                         },
                     }
                 };
+                if net.http_version == rigel_model::HttpVersion::Auto {
+                    self.learn_alt_svc(&url, resp.headers());
+                }
                 let status = resp.status();
                 let location = resp
                     .headers()
@@ -1121,7 +1358,7 @@ impl HttpClient {
                 ) {
                     (true, Some(loc)) if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) => {
                         Some(
-                            resp.url().join(loc).map_err(|e| {
+                            url.join(loc).map_err(|e| {
                                 HttpError::Transport(format!("invalid redirect: {e}"))
                             })?,
                         )
@@ -1173,8 +1410,8 @@ impl HttpClient {
             let headers_d = start.elapsed();
             let headers_ms = headers_d.as_millis() as u64;
             let status = resp.status();
-            let http_version = format!("{:?}", resp.version());
-            let final_url = resp.url().to_string();
+            let http_version = crate::netlog::http_version(&format!("{:?}", resp.version()));
+            let final_url = url.to_string();
             let resp_headers: Vec<Header> = resp
                 .headers()
                 .iter()
@@ -1220,6 +1457,25 @@ impl HttpClient {
             None => fut.await,
         }
     }
+}
+
+/// How one hop uses HTTP/3.
+enum H3Mode {
+    /// TCP only (HTTP/1.1 or HTTP/2).
+    Off,
+    /// The user forced HTTP/3: QUIC or an error.
+    Forced,
+    /// `Auto` and the origin advertised h3 on this UDP port: try it, fall back to TCP.
+    Try(u16),
+}
+
+/// Set `Content-Length` for a streamed HTTP/3 upload.
+fn set_h3_length(headers: &mut Vec<Header>, len: u64) {
+    headers.retain(|h| !h.key.eq_ignore_ascii_case("content-length"));
+    headers.push(Header {
+        key: "content-length".into(),
+        value: len.to_string(),
+    });
 }
 
 /// Callback run before each network send: `(method, url, headers)`.

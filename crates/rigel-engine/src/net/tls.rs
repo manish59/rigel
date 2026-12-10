@@ -161,6 +161,7 @@ pub(crate) fn config(
         HttpVersion::Auto => vec![b"h2".to_vec(), b"http/1.1".to_vec()],
         HttpVersion::Http1 => vec![b"http/1.1".to_vec()],
         HttpVersion::Http2PriorKnowledge => vec![b"h2".to_vec()],
+        HttpVersion::Http3 => vec![b"h3".to_vec()],
     };
     cfg.resumption = Resumption::store(Arc::new(TimingSessionStore::new()));
     Ok(cfg)

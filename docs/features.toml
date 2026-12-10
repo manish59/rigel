@@ -32,7 +32,7 @@ features = [
   { id = "http.tls-verify", area = "Request engine", name = "Disable TLS verification", status = "done", verify = ["review"], task = "lead" },
   { id = "http.decompress", area = "Request engine", name = "gzip/br/deflate/zstd decoding", status = "done", verify = ["live", "review"], task = "lead" },
   { id = "http.http2", area = "Request engine", name = "HTTP/2", status = "partial", verify = ["review"], task = "lead" },
-  { id = "http.http3", area = "Request engine", name = "HTTP/3", status = "todo" },
+  { id = "http.http3", area = "Request engine", name = "HTTP/3 (quinn + h3): per-request version setting (Auto upgrades on Alt-Svc, forced h3 never falls back), protocol shown in the response, host aliases, cookies, redirects, caps and cancellation", status = "done", verify = ["unit", "mock", "review"], task = "net" },
   { id = "http.mtls", area = "Request engine", name = "Client certificates (mTLS)", status = "done", verify = ["unit", "mock", "review"], task = "net" },
   { id = "http.custom-ca", area = "Request engine", name = "Custom CA certificates", status = "done", verify = ["unit", "mock", "review"], task = "net" },
   { id = "http.proxy", area = "Request engine", name = "Proxy (HTTP/SOCKS/PAC/system)", status = "done", verify = ["unit", "mock", "review"], task = "net" },

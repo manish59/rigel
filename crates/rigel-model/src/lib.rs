@@ -859,13 +859,17 @@ impl std::fmt::Debug for ClientCert {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HttpVersion {
-    /// Negotiate (ALPN: h2 then HTTP/1.1).
+    /// Negotiate (ALPN: h2 then HTTP/1.1); moves to HTTP/3 once the server advertised it
+    /// with `Alt-Svc: h3`.
     #[default]
     Auto,
     /// HTTP/1.1 only.
     Http1,
     /// HTTP/2 with prior knowledge (no upgrade, cleartext allowed).
     Http2PriorKnowledge,
+    /// HTTP/3 over QUIC only: no fallback to TCP, and an error when the server does not
+    /// speak h3 or UDP is blocked.
+    Http3,
 }
 
 impl HttpVersion {
