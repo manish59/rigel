@@ -52,6 +52,7 @@ impl ScriptHost for Host {
             Some("wait") => Ok(json!({"key": "k", "json": {"type": "user.verified"}})),
             Some("listen") => Ok(Value::Null),
             Some("expect_none") => Ok(json!({"absent": true})),
+            Some("mail") => Ok(json!({"accepted": ["a@x.test"], "messageId": "m1@x.test"})),
             _ => Err("nope".into()),
         }
     }
@@ -133,6 +134,36 @@ fn messages_wait_listen_and_timeout() {
     assert_eq!(seen[0]["op"], "listen");
     assert_eq!(seen[1]["match"], json!({"key": "k"}));
     assert_eq!(seen[1]["timeout_ms"], 2000);
+}
+
+#[test]
+fn mail_send_passes_the_message_to_the_host() {
+    let host = Arc::new(Host::default());
+    let out = run(
+        r#"
+        pm.test("send", async () => {
+            const r = await pm.mail.send({ to: "a@x.test, b@x.test", subject: "Hi", text: "body",
+                                           headers: { "X-Run": "1" }, connection: "smtp" });
+            pm.expect(r.accepted[0]).to.equal("a@x.test");
+            pm.expect(r.messageId).to.equal("m1@x.test");
+            let err = null;
+            try { await pm.mail.send({ subject: "no recipient" }); } catch (e) { err = e.message; }
+            pm.expect(err).to.contain("needs `to`");
+        });
+        "#,
+        Some(host.clone()),
+    );
+    assert_all_pass(&out);
+    let seen = host.messages.lock().unwrap();
+    assert_eq!(
+        seen.len(),
+        1,
+        "the call without a recipient never reaches the host"
+    );
+    assert_eq!(seen[0]["op"], "mail");
+    assert_eq!(seen[0]["to"], "a@x.test, b@x.test");
+    assert_eq!(seen[0]["headers"], json!({"X-Run": "1"}));
+    assert_eq!(seen[0]["connection"], "smtp");
 }
 
 #[test]

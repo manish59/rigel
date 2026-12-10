@@ -66,6 +66,32 @@ pm.test("welcome mail", async () => {
 const all = await pm.mail.list({ runOnly: true });  // oldest first
 await pm.mail.clear({ runOnly: true });             // forget this run's mail
 
+## Sending mail
+
+`pm.mail.send` (and the Email request kind) send through a project SMTP connection, so a test
+can trigger a reply-by-email flow and then `pm.mail.waitFor` the app's answer:
+
+```toml
+# connections/messaging/smtp.toml   (to the capture server: host = "127.0.0.1", port = 1025)
+kind = "smtp"
+host = "{{smtp_host}}"
+port = 587
+security = "starttls"          # none | starttls | tls
+username = "mailer"
+password_var = "SMTP_PASSWORD" # a secret name; never the password
+```
+
+```js
+const r = await pm.mail.send({
+  to: "support@app.test", subject: "Re: ticket 42", text: "Thanks!",
+  headers: { "In-Reply-To": "<42@app.test>" },
+});
+pm.expect(r.accepted).to.include("support@app.test");   // also r.messageId, r.reply
+```
+
+CR/LF in addresses and headers is refused, attachments are limited to 10 MiB together, and in a
+production environment sending asks first (`--allow-prod-publish` for `rigel run`).
+
 const hook = await pm.webhook.waitFor({ path: "/hooks/run-abc/*", method: "POST" });
 pm.expect(hook.json.status).to.eql("paid");
 

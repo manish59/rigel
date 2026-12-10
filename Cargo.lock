@@ -9006,6 +9006,8 @@ name = "rigel-hubs"
 version = "0.9.0-beta.2"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
+ "rigel-capture",
  "rigel-db",
  "rigel-db-nosql",
  "rigel-engine",
@@ -9104,6 +9106,9 @@ dependencies = [
  "base64 0.22.1",
  "futures-util",
  "lapin",
+ "regex",
+ "rigel-capture",
+ "rigel-testkit",
  "rumqttc",
  "rustls",
  "rustls-native-certs",
@@ -9112,6 +9117,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "toml 1.2.3+spec-1.1.0",
 ]
 

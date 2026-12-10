@@ -33,6 +33,8 @@ pub enum RequestKind {
     Message,
     /// Database query (`[db]`).
     Db,
+    /// Send an e-mail through an SMTP connection (`[mail]`).
+    Mail,
 }
 
 impl RequestKind {
@@ -58,6 +60,7 @@ impl RequestKind {
             Self::Kafka => "KAFKA",
             Self::Message => "MSG",
             Self::Db => "DB",
+            Self::Mail => "MAIL",
         })
     }
 
@@ -74,6 +77,7 @@ impl RequestKind {
             Self::Kafka => "kafka",
             Self::Message => "message",
             Self::Db => "db",
+            Self::Mail => "mail",
         }
     }
 
@@ -464,6 +468,84 @@ pub fn item_credentials(kafka: Option<&KafkaSpec>, message: Option<&MessageSpec>
         }
     }
     out
+}
+
+/// Split `a@x, "B, C" <b@x>; c@x` into mailboxes (commas inside quotes or `<>` stay).
+pub fn split_addresses(s: &str) -> Vec<String> {
+    let (mut out, mut cur) = (Vec::new(), String::new());
+    let (mut quoted, mut angle) = (false, false);
+    for c in s.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                cur.push(c);
+            }
+            '<' if !quoted => {
+                angle = true;
+                cur.push(c);
+            }
+            '>' if !quoted => {
+                angle = false;
+                cur.push(c);
+            }
+            ',' | ';' | '\n' if !quoted && !angle => {
+                out.push(std::mem::take(&mut cur));
+            }
+            _ => cur.push(c),
+        }
+    }
+    out.push(cur);
+    out.into_iter()
+        .map(|a| a.trim().to_owned())
+        .filter(|a| !a.is_empty())
+        .collect()
+}
+
+/// `[mail]`: one e-mail sent through an SMTP connection (`messaging/<name>.toml`, kind
+/// `smtp`). Every string may hold `{{variables}}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailSpec {
+    /// Named SMTP connection; empty: `smtp`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub connection: String,
+    /// Sender (`a@x.test` or `Name <a@x.test>`).
+    #[serde(default)]
+    pub from: String,
+    /// Recipients.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to: Vec<String>,
+    /// Carbon copies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cc: Vec<String>,
+    /// Blind carbon copies (envelope only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bcc: Vec<String>,
+    /// Subject line.
+    #[serde(default)]
+    pub subject: String,
+    /// Body.
+    #[serde(default)]
+    pub body: String,
+    /// The body is HTML (default: plain text).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub html: bool,
+    /// Extra headers (`Reply-To`, `X-Request-Id`, ...).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<KeyValue>,
+    /// Files to attach, relative to the project folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
+}
+
+impl MailSpec {
+    /// The connection to use (empty: the one named `smtp`).
+    pub fn connection_name(&self) -> &str {
+        if self.connection.is_empty() {
+            "smtp"
+        } else {
+            &self.connection
+        }
+    }
 }
 
 /// `[db]`: one query against a connection from `databases/`.

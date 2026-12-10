@@ -1344,6 +1344,24 @@ class _Capture:
         raise AttributeError(name)
 
 
+class _Mail(_Capture):
+    """`pm.mail`: the mail catcher (`wait_for`, `list`, `clear`) and `send` through SMTP."""
+
+    def send(self, spec=None, to=None, subject="", text=None, html=None, cc=None, bcc=None,
+             headers=None, connection=None, attachments=None, **kw):
+        """Send one e-mail; `from_` (or `"from"` in a dict) sets the sender."""
+        s = dict(spec or {})
+        for k, v in (("to", to), ("subject", subject), ("text", text), ("html", html), ("cc", cc),
+                     ("bcc", bcc), ("headers", headers), ("connection", connection),
+                     ("attachments", attachments), ("from", kw.get("from_"))):
+            if v is not None and (k not in s or k == "subject" and v):
+                s[k] = v
+        if not any(k in s for k in ("to", "cc", "bcc")):
+            raise ValueError("pm.mail.send needs `to`")
+        s["op"] = "mail"
+        return _host("messages", s)
+
+
 class _OAuth:
     """`pm.oauth`: the fake identity provider of the project's Test services."""
 
@@ -2225,7 +2243,7 @@ class _PM:
         self.run = _Run()
         self.execution = _Execution()
         self.visualizer = _Visualizer()
-        self.mail = _Capture("mail")
+        self.mail = _Mail("mail")
         self.webhook = _Capture("webhook")
         self.sms = _Capture("sms")
         self.mock = _Mock()

@@ -540,6 +540,7 @@ fn preview_item(
         rigel_model::RequestKind::Grpc => json_of(&resolved.grpc),
         rigel_model::RequestKind::Kafka => json_of(&resolved.kafka),
         rigel_model::RequestKind::Message => json_of(&resolved.message),
+        rigel_model::RequestKind::Mail => json_of(&resolved.mail),
         _ => json_of(&resolved.websocket),
     };
     out.body = Bytes::from(body.into_bytes());

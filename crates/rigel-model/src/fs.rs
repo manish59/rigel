@@ -1251,6 +1251,7 @@ mod wave7_tests {
             RequestKind::Kafka,
             RequestKind::Message,
             RequestKind::Db,
+            RequestKind::Mail,
             RequestKind::Graphql,
         ] {
             let mut r = Request::of_kind(format!("item {}", kind.as_str()), kind);
@@ -1293,6 +1294,16 @@ mod wave7_tests {
                     ..Default::default()
                 });
             }
+            if let Some(m) = &mut r.mail {
+                m.connection = "smtp".into();
+                m.from = "Tests <t@{{domain}}>".into();
+                m.to = vec!["a@{{domain}}".into(), "b@{{domain}}".into()];
+                m.subject = "Hi {{name}}".into();
+                m.body = "<p>hello</p>".into();
+                m.html = true;
+                m.headers = vec![KeyValue::new("Reply-To", "r@{{domain}}")];
+                m.attachments = vec!["fixtures/a.pdf".into()];
+            }
             if let Some(d) = &mut r.db {
                 d.connection = "main".into();
                 d.sql = "select 1".into();
@@ -1307,7 +1318,7 @@ mod wave7_tests {
         save_collection(dir.path(), &c).unwrap();
         let back = load_collection(dir.path()).unwrap();
         let flat = back.flatten();
-        assert_eq!(flat.len(), 9);
+        assert_eq!(flat.len(), 10);
         for (orig, (_, got)) in items.iter().zip(flat.iter()) {
             let Item::Request(o) = orig else { panic!() };
             let mut want = o.request.clone();

@@ -1289,7 +1289,7 @@ impl AppView {
                 ProtoView::Grpc(v) => v.update(cx, |v, cx| v.demo(window, cx)),
                 ProtoView::Kafka(v) => v.update(cx, |v, cx| v.demo(window, cx)),
                 ProtoView::Messaging(v) => v.update(cx, |v, cx| v.demo(window, cx)),
-                ProtoView::Db(_) => {
+                ProtoView::Db(_) | ProtoView::Mail(_) => {
                     self.proto_primary(cx);
                 }
             }

@@ -10,6 +10,7 @@ pub mod model;
 pub mod mqtt;
 pub mod nats;
 pub mod payload;
+pub mod smtp;
 pub mod tls;
 
 pub use buffer::MessageBuffer;

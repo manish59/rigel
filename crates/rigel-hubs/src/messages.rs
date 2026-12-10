@@ -30,6 +30,8 @@ use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex, mpsc};
 
+mod mail;
+
 /// Directory of messaging profiles inside a collection.
 pub const MESSAGING_DIR: &str = "messaging";
 
@@ -299,6 +301,9 @@ impl MessageHub {
 
     /// Run one `pm.messages` call (`listen`, `waitFor`, `publish`, ...) within `remaining`.
     pub async fn run(&self, arg: Value, remaining: Duration) -> Result<Value> {
+        if arg.get("op").and_then(Value::as_str) == Some("mail") {
+            return self.send_mail(&arg, remaining).await;
+        }
         let text = |k: &str| arg.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
         let source = text("source");
         if source.is_empty() {
@@ -680,6 +685,12 @@ pub(crate) fn apply_aliases(kind: &str, t: &mut toml::Table, a: &rigel_model::ho
         "kafka" => {
             if let Some((m, true)) = s(t, "brokers").map(|b| a.map_list(&b)) {
                 t.insert("brokers".into(), toml::Value::String(m));
+            }
+        }
+        // Encrypted connections keep the host name: the certificate is checked against it.
+        "smtp" if s(t, "security").is_none_or(|v| matches!(v.trim(), "" | "none" | "plain")) => {
+            if let Some(ip) = s(t, "host").and_then(|h| a.lookup(&h)) {
+                t.insert("host".into(), toml::Value::String(ip.to_string()));
             }
         }
         "mqtt" => {

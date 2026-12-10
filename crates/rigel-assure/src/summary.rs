@@ -396,6 +396,14 @@ pub fn action(r: &Request) -> String {
             Some(k) => format!("produces to Kafka topic {}", k.topic),
             None => "Kafka step".into(),
         },
+        RequestKind::Mail => match &r.mail {
+            Some(m) => format!(
+                "sends an e-mail \"{}\" to {}",
+                m.subject,
+                m.to.first().map_or("nobody", String::as_str)
+            ),
+            None => "e-mail step".into(),
+        },
         k if k.is_http_like() => format!("{} {}", r.method.to_uppercase(), r.url),
         k => format!("{} {}", k.as_str(), r.url),
     }

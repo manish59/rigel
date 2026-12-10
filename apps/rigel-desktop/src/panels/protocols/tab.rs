@@ -8,6 +8,7 @@ use rigel_model::{Request, RequestKind};
 
 use super::grpc::GrpcView;
 use super::kafka::KafkaView;
+use super::mail::MailView;
 use super::messaging::MessagingView;
 use super::realtime::RealtimeView;
 use crate::panels::database::DatabaseView;
@@ -167,6 +168,8 @@ pub enum ProtoView {
     Messaging(Entity<MessagingView>),
     /// Database query.
     Db(Entity<DatabaseView>),
+    /// Email (SMTP).
+    Mail(Entity<MailView>),
 }
 
 macro_rules! each {
@@ -177,6 +180,7 @@ macro_rules! each {
             ProtoView::Kafka($v) => $e,
             ProtoView::Messaging($v) => $e,
             ProtoView::Db($v) => $e,
+            ProtoView::Mail($v) => $e,
         }
     };
 }
@@ -206,6 +210,7 @@ impl ProtoView {
             RequestKind::Message => {
                 ProtoView::Messaging(cx.new(|cx| MessagingView::new(tz, window, cx)))
             }
+            RequestKind::Mail => ProtoView::Mail(cx.new(|cx| MailView::new(tz, window, cx))),
             RequestKind::Db | RequestKind::Http | RequestKind::Graphql => {
                 ProtoView::Db(cx.new(|cx| DatabaseView::new(window, cx)))
             }
@@ -242,6 +247,10 @@ impl ProtoView {
                     v.update(cx, |v, cx| v.tab_context(db, cx));
                 }
             }
+            ProtoView::Mail(v) => {
+                let scope = ctx.conn_scope();
+                v.update(cx, |v, cx| v.set_scope(scope, cx));
+            }
         }
     }
 
@@ -258,6 +267,7 @@ impl ProtoView {
             ProtoView::Kafka(v) => v.update(cx, |v, cx| v.load_request(req, window, cx)),
             ProtoView::Messaging(v) => v.update(cx, |v, cx| v.load_request(req, window, cx)),
             ProtoView::Db(v) => v.update(cx, |v, cx| v.load_request(req, window, cx)),
+            ProtoView::Mail(v) => v.update(cx, |v, cx| v.load_request(req, window, cx)),
         }
     }
 
@@ -274,6 +284,7 @@ impl ProtoView {
             ProtoView::Kafka(v) => v.read(cx).to_request(base, cx),
             ProtoView::Messaging(v) => v.read(cx).to_request(base, cx),
             ProtoView::Db(v) => v.read(cx).to_request(base, cx),
+            ProtoView::Mail(v) => v.read(cx).to_request(base, cx),
         }
     }
 
@@ -285,6 +296,7 @@ impl ProtoView {
             ProtoView::Kafka(v) => v.read(cx).tab_bar(cx),
             ProtoView::Messaging(v) => v.read(cx).tab_bar(cx),
             ProtoView::Db(v) => v.read(cx).tab_bar(cx),
+            ProtoView::Mail(v) => v.read(cx).tab_bar(cx),
         }
     }
 
@@ -296,6 +308,7 @@ impl ProtoView {
             ProtoView::Kafka(v) => v.read(cx).tab_subtabs(),
             ProtoView::Messaging(v) => v.read(cx).tab_subtabs(),
             ProtoView::Db(v) => v.read(cx).tab_subtabs(),
+            ProtoView::Mail(v) => v.read(cx).tab_subtabs(),
         }
     }
 
@@ -312,6 +325,7 @@ impl ProtoView {
             ProtoView::Kafka(v) => v.update(cx, |v, cx| v.tab_panel(id, window, cx)),
             ProtoView::Messaging(v) => v.update(cx, |v, cx| v.tab_panel(id, window, cx)),
             ProtoView::Db(v) => v.update(cx, |v, cx| v.tab_panel(id, window, cx)),
+            ProtoView::Mail(v) => v.update(cx, |v, cx| v.tab_panel(id, window, cx)),
         }
     }
 
@@ -323,6 +337,7 @@ impl ProtoView {
             ProtoView::Kafka(v) => v.read(cx).tab_resp_tabs(),
             ProtoView::Messaging(v) => v.read(cx).tab_resp_tabs(),
             ProtoView::Db(v) => v.read(cx).tab_resp_tabs(),
+            ProtoView::Mail(v) => v.read(cx).tab_resp_tabs(),
         }
     }
 
@@ -334,6 +349,7 @@ impl ProtoView {
             ProtoView::Kafka(v) => v.update(cx, |v, cx| v.tab_response(ix, cx)),
             ProtoView::Messaging(v) => v.update(cx, |v, cx| v.tab_response(ix, cx)),
             ProtoView::Db(v) => v.update(cx, |v, cx| v.tab_response(ix, cx)),
+            ProtoView::Mail(v) => v.update(cx, |v, cx| v.tab_response(ix, cx)),
         }
     }
 
@@ -345,6 +361,7 @@ impl ProtoView {
             ProtoView::Kafka(v) => v.read(cx).tab_status(cx),
             ProtoView::Messaging(v) => v.read(cx).tab_status(cx),
             ProtoView::Db(v) => v.read(cx).tab_status(cx),
+            ProtoView::Mail(v) => v.read(cx).tab_status(cx),
         }
     }
 
@@ -383,6 +400,7 @@ impl ProtoView {
         match self {
             ProtoView::Kafka(v) => v.update(cx, |v, _| v.resp_goto.take()),
             ProtoView::Messaging(v) => v.update(cx, |v, _| v.resp_goto.take()),
+            ProtoView::Mail(v) => v.update(cx, |v, _| v.resp_goto.take()),
             _ => None,
         }
     }
@@ -395,6 +413,7 @@ impl ProtoView {
             ProtoView::Messaging(v) if v.read(cx).sub_tab != id => {
                 v.update(cx, |v, _| v.set_sub_tab(id))
             }
+            ProtoView::Mail(v) if v.read(cx).sub != id => v.update(cx, |v, _| v.sub = id),
             _ => {}
         }
     }
@@ -405,6 +424,7 @@ impl ProtoView {
         match self {
             ProtoView::Kafka(v) => v.read(cx).notice(),
             ProtoView::Messaging(v) => v.read(cx).notice(),
+            ProtoView::Mail(v) => v.read(cx).notice(),
             ProtoView::Db(v) => v.read(cx).tab_notice(),
             _ => None,
         }
@@ -444,7 +464,7 @@ impl ProtoView {
     pub fn choose<V: 'static>(&self, ix: usize, window: &mut Window, cx: &mut Context<V>) {
         match self {
             ProtoView::Realtime(v) => v.update(cx, |v, cx| v.tab_choose(ix, window, cx)),
-            ProtoView::Grpc(_) | ProtoView::Kafka(_) => {}
+            ProtoView::Grpc(_) | ProtoView::Kafka(_) | ProtoView::Mail(_) => {}
             ProtoView::Messaging(v) => v.update(cx, |v, cx| v.tab_choose(ix, window, cx)),
             ProtoView::Db(v) => v.update(cx, |v, cx| v.tab_choose(ix, window, cx)),
         }
@@ -458,6 +478,7 @@ impl ProtoView {
             ProtoView::Kafka(v) => v.read(cx).tab_watch(),
             ProtoView::Messaging(v) => v.read(cx).tab_watch(),
             ProtoView::Db(v) => v.read(cx).tab_watch(),
+            ProtoView::Mail(v) => v.read(cx).tab_watch(),
         }
     }
 
