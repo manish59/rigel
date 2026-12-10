@@ -22,6 +22,8 @@ use tokio::sync::Mutex;
 struct Open {
     db: Database,
     kind: String,
+    /// Fingerprint of the aliases the connection was opened under.
+    aliases: String,
 }
 
 /// Open connections and the policy they run under.
@@ -38,6 +40,7 @@ pub struct DbHub {
     handle: Handle,
     store: Arc<dyn rigel_secrets::SecretStore>,
     conns: Mutex<HashMap<String, Arc<Open>>>,
+    aliases: std::sync::RwLock<rigel_model::hosts::HostAliases>,
 }
 
 impl std::fmt::Debug for DbHub {
@@ -93,13 +96,33 @@ impl DbHub {
             handle: Handle::current(),
             store,
             conns: Mutex::default(),
+            aliases: Default::default(),
         })
+    }
+
+    /// Reach connections whose host is aliased in the environment's `[hosts]` at the mapped
+    /// address. Part of the connection's identity: a connection opened under other aliases is
+    /// never reused (see [`rigel_model::hosts::HostAliases::fingerprint`]).
+    pub fn set_host_aliases(&self, aliases: rigel_model::hosts::HostAliases) {
+        *self.aliases.write().unwrap_or_else(|e| e.into_inner()) = aliases;
     }
 
     async fn open(&self, name: &str) -> Result<Arc<Open>, String> {
         let mut conns = self.conns.lock().await;
+        let aliases = self
+            .aliases
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let key = aliases.fingerprint();
         if let Some(c) = conns.get(name) {
-            return Ok(c.clone());
+            if c.aliases == key {
+                return Ok(c.clone());
+            }
+            // Opened under other aliases: close it and connect again.
+            if let Some(old) = conns.remove(name) {
+                let _ = old.db.close().await;
+            }
         }
         let config: ConnectionConfig = load_connection(&self.root, name)
             .map_err(|e| format!("no database connection `{name}` in databases/ ({e})"))?;
@@ -116,9 +139,10 @@ impl DbHub {
         let config = config
             .effective(self.env_name.as_deref(), self.production)
             .map_err(|e| format!("database connection `{name}`: {e}"))?;
-        let spec = config
+        let mut spec = config
             .resolve(&ctx)
             .map_err(|e| format!("database connection `{name}`: {e}"))?;
+        apply_spec_aliases(&mut spec, &aliases);
         // Production writes need `--allow-prod-writes`; the hook approves silently then.
         let allow = self.allow_prod_writes;
         let confirm: Option<ConfirmHook> = allow.then(|| {
@@ -136,6 +160,7 @@ impl DbHub {
         let open = Arc::new(Open {
             db,
             kind: canonical_kind(&spec.kind),
+            aliases: key,
         });
         conns.insert(name.to_owned(), open.clone());
         Ok(open)
@@ -151,6 +176,10 @@ impl DbHub {
 
     /// Run one `pm.db` call (`conn`, `sql` or `query`, `params`, ...) within `remaining`.
     pub async fn run(&self, arg: Value, remaining: Duration) -> Result<Value, String> {
+        self.run_inner(arg, remaining).await.map_err(explain_hosts)
+    }
+
+    async fn run_inner(&self, arg: Value, remaining: Duration) -> Result<Value, String> {
         let text = |k: &str| arg.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
         let conn = text("conn");
         if conn.is_empty() {
@@ -214,8 +243,115 @@ impl DbHub {
                 }
                 Ok(Value::Array(rows))
             }
+            "redis" => {
+                if open.kind != "redis" {
+                    return Err(format!(
+                        "pm.redis needs a redis connection, but `{conn}` is {}",
+                        open.kind
+                    ));
+                }
+                let q = redis_query(&text("cmd"), arg.get("args"))?;
+                // `statement` marks writes, so the connection's read-only rule (ADR 0027:
+                // production refuses writes unless its own section allows them) applies.
+                let sql = rigel_db_nosql::statement(&open.kind, &q).map_err(|e| e.to_string())?;
+                let res = open
+                    .db
+                    .query(&sql, &[], Some(opts))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let rows: Vec<Value> = rows_json(&res).into_iter().map(unwrap_value).collect();
+                if arg.get("shape").and_then(Value::as_str) == Some("many") {
+                    return Ok(Value::Array(rows));
+                }
+                Ok(rows.into_iter().next().unwrap_or(Value::Null))
+            }
             other => Err(format!("pm.db: unknown operation `{other}`")),
         }
+    }
+}
+
+/// Replace a driver's name-lookup failure with the plain "can't find that host" message.
+fn explain_hosts(e: String) -> String {
+    match rigel_model::hosts::UnresolvableHost::from_mongo_text(&e) {
+        Some(u) => u.to_string(),
+        None => e,
+    }
+}
+
+/// Point a connection at the aliased address of its host. TLS connections keep their host
+/// name (it is also the certificate name). A MongoDB host is reached with
+/// `directConnection=true`, so the driver does not go on to the member names the replica set
+/// announces.
+pub(crate) fn apply_spec_aliases(
+    spec: &mut rigel_db::config::ConnectionSpec,
+    a: &rigel_model::hosts::HostAliases,
+) {
+    if a.is_empty() || spec.tls.is_some() || spec.ssh.is_some() {
+        return;
+    }
+    let mongo = matches!(spec.kind.as_str(), "mongodb" | "mongo");
+    if let Some(raw) = spec.url.clone() {
+        let Ok(mut u) = url::Url::parse(&raw) else {
+            return;
+        };
+        if matches!(u.scheme(), "rediss" | "mongodb+srv") {
+            return;
+        }
+        // A seed list (`a:1,b:1`) is left alone: only a single host can be aliased.
+        if let Some(ip) = u.host_str().and_then(|h| a.lookup(h))
+            && u.set_ip_host(ip).is_ok()
+        {
+            if mongo {
+                u.query_pairs_mut().append_pair("directConnection", "true");
+            }
+            spec.url = Some(u.to_string());
+        }
+    } else if let Some(ip) = spec.host.as_deref().and_then(|h| a.lookup(h)) {
+        spec.host = Some(ip.to_string());
+        if mongo {
+            // The driver builds `mongodb://host:port` itself; hand it the full string.
+            let port = spec.port.unwrap_or(27017);
+            let host = match ip {
+                std::net::IpAddr::V6(v) => format!("[{v}]"),
+                v => v.to_string(),
+            };
+            spec.url = Some(format!("mongodb://{host}:{port}/?directConnection=true"));
+        }
+    }
+}
+
+/// A Redis command (`cmd`, then its arguments as scalars) as a store query: the first
+/// argument is the key (target), the rest are the arguments.
+fn redis_query(cmd: &str, args: Option<&Value>) -> Result<Query, String> {
+    if cmd.trim().is_empty() || !cmd.chars().all(|c| c.is_ascii_alphabetic()) {
+        return Err(format!("pm.redis: `{cmd}` is not a Redis command name"));
+    }
+    let all: Vec<Value> = match args {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(a)) => a.clone(),
+        Some(_) => return Err("pm.redis: arguments must be an array".into()),
+    };
+    let mut it = all.into_iter();
+    let target = it.next().map(|v| match v {
+        Value::String(s) => s,
+        other => other.to_string(),
+    });
+    let rest: Vec<Value> = it.collect();
+    let q = Query::new(&cmd.to_ascii_lowercase(), target.as_deref());
+    Ok(if rest.is_empty() {
+        q
+    } else {
+        q.with_args(Value::Array(rest))
+    })
+}
+
+/// A scalar reply arrives as `{"value": x}`; a hash reply is the object itself.
+fn unwrap_value(row: Value) -> Value {
+    match row {
+        Value::Object(mut m) if m.len() == 1 && m.contains_key("value") => {
+            m.remove("value").unwrap_or(Value::Null)
+        }
+        other => other,
     }
 }
 
@@ -304,4 +440,61 @@ fn rows_json(r: &QueryResult) -> Vec<Value> {
             Value::Object(m)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn aliases() -> rigel_model::hosts::HostAliases {
+        let mut t = std::collections::BTreeMap::new();
+        t.insert("mongo1".to_owned(), "127.0.0.1".parse().unwrap());
+        rigel_model::hosts::HostAliases::new(&t)
+    }
+
+    #[test]
+    fn an_aliased_mongo_host_connects_directly() {
+        let mut spec = rigel_db::config::ConnectionSpec::new("mongodb");
+        spec.host = Some("mongo1".into());
+        spec.port = Some(27018);
+        apply_spec_aliases(&mut spec, &aliases());
+        assert_eq!(spec.host.as_deref(), Some("127.0.0.1"));
+        assert_eq!(
+            spec.url.as_deref(),
+            Some("mongodb://127.0.0.1:27018/?directConnection=true")
+        );
+        let mut u = rigel_db::config::ConnectionSpec::new("mongodb");
+        u.url = Some("mongodb://app:pw@mongo1:27017/shop".into());
+        apply_spec_aliases(&mut u, &aliases());
+        assert_eq!(
+            u.url.as_deref(),
+            Some("mongodb://app:pw@127.0.0.1:27017/shop?directConnection=true")
+        );
+        let mut other = rigel_db::config::ConnectionSpec::new("mongodb");
+        other.host = Some("elsewhere".into());
+        apply_spec_aliases(&mut other, &aliases());
+        assert_eq!(other.host.as_deref(), Some("elsewhere"));
+    }
+
+    #[test]
+    fn redis_commands_become_store_queries() {
+        let q = redis_query("HGETALL", Some(&json!(["k"]))).unwrap();
+        assert_eq!((q.op.as_str(), q.target.as_deref()), ("hgetall", Some("k")));
+        let q = redis_query("set", Some(&json!(["k", "v", "EX", 5]))).unwrap();
+        assert_eq!(q.args, json!(["v", "EX", 5]));
+        assert!(redis_query("GET;DROP", None).is_err());
+        assert_eq!(unwrap_value(json!({"value": 3})), json!(3));
+        assert_eq!(unwrap_value(json!({"a": 1})), json!({"a": 1}));
+    }
+
+    #[test]
+    fn mongo_name_failures_become_the_plain_message() {
+        let e = explain_hosts(
+            "Server selection timeout: Servers: [ { Address: mongo2:27017, Type: Unknown, Error: failed to lookup address information } ]".into(),
+        );
+        assert_eq!(
+            e,
+            "The replica set member says it is at mongo2:27017, which this computer can't find."
+        );
+    }
 }

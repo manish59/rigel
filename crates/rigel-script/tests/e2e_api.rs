@@ -34,6 +34,14 @@ impl ScriptHost for Host {
             Some("one") => Ok(json!({"id": 1})),
             Some("exec") => Ok(json!(3)),
             Some("nosql") => Ok(json!([{"_id": "a"}])),
+            Some("redis") => match arg["cmd"].as_str() {
+                Some("get") => Ok(json!("v1")),
+                Some("exists") => Ok(json!(1)),
+                Some("ttl") => Ok(json!(120)),
+                Some("hgetall") => Ok(json!({"user": "42"})),
+                Some("xrange") => Ok(json!([["1-0", {"a": "b"}]])),
+                _ => Ok(json!("OK")),
+            },
             _ => Err("nope".into()),
         }
     }
@@ -43,6 +51,7 @@ impl ScriptHost for Host {
             Some("wait") if arg["timeout_ms"] == 1 => Err("timed out after 1ms".into()),
             Some("wait") => Ok(json!({"key": "k", "json": {"type": "user.verified"}})),
             Some("listen") => Ok(Value::Null),
+            Some("expect_none") => Ok(json!({"absent": true})),
             _ => Err("nope".into()),
         }
     }
@@ -124,6 +133,67 @@ fn messages_wait_listen_and_timeout() {
     assert_eq!(seen[0]["op"], "listen");
     assert_eq!(seen[1]["match"], json!({"key": "k"}));
     assert_eq!(seen[1]["timeout_ms"], 2000);
+}
+
+#[test]
+fn redis_helpers_send_commands_and_expect_key_asserts() {
+    let host = Arc::new(Host::default());
+    let out = run(
+        r#"
+        pm.test("redis", async () => {
+            pm.expect(await pm.redis.get("cache", "k")).to.equal("v1");
+            await pm.redis.set("cache", "k", "v", { ex: 30 });
+            await pm.redis.del("cache", "a", "b");
+            pm.expect(await pm.redis.exists("cache", "k")).to.equal(true);
+            pm.expect(await pm.redis.ttl("cache", "k")).to.equal(120);
+            pm.expect((await pm.redis.hgetall("cache", "h")).user).to.equal("42");
+            const e = await pm.redis.xrange("cache", "s");
+            pm.expect(e[0].id).to.equal("1-0");
+            pm.expect(e[0].fields.a).to.equal("b");
+            await pm.redis.expectKey("cache", "h", { field: "user", fieldEquals: 42, ttlBetween: [60, 200] });
+            let err = null;
+            try { await pm.redis.expectKey("cache", "h", { ttlBetween: [1, 10] }); } catch (x) { err = x.message; }
+            pm.expect(err).to.contain("ttl 120");
+            err = null;
+            try { await pm.redis.expectKey("cache", "k", { exists: false }); } catch (x) { err = x.message; }
+            pm.expect(err).to.contain("expected to be absent");
+        });
+        "#,
+        Some(host.clone()),
+    );
+    assert_all_pass(&out);
+    let seen = host.db.lock().unwrap();
+    assert_eq!(seen[0]["op"], "redis");
+    assert_eq!(seen[0]["conn"], "cache");
+    assert_eq!(seen[0]["cmd"], "get");
+    assert_eq!(seen[1]["args"], json!(["k", "v", "EX", 30]));
+    assert_eq!(seen[2]["args"], json!(["a", "b"]));
+    assert_eq!(seen[5]["shape"], "one");
+    let x = seen.iter().find(|a| a["cmd"] == "xrange").unwrap();
+    assert_eq!(x["args"], json!(["s", "-", "+"]));
+    assert_eq!(x["shape"], "many");
+}
+
+#[test]
+fn expect_none_and_new_match_fields_reach_the_host() {
+    let host = Arc::new(Host::default());
+    let out = run(
+        r#"
+        pm.test("none", async () => {
+            const r = await pm.messages.expectNone(
+                { source: "kafka:orders", match: { bodyRegex: /fail(ed)?/, header: { name: "type", contains: "x" } } },
+                { within: 750 });
+            pm.expect(r.absent).to.equal(true);
+        });
+        "#,
+        Some(host.clone()),
+    );
+    assert_all_pass(&out);
+    let seen = host.messages.lock().unwrap();
+    assert_eq!(seen[0]["op"], "expect_none");
+    assert_eq!(seen[0]["timeout_ms"], 750);
+    assert_eq!(seen[0]["match"]["bodyRegex"], "fail(ed)?");
+    assert_eq!(seen[0]["match"]["header"]["contains"], "x");
 }
 
 #[test]

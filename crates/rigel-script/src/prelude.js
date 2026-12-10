@@ -750,6 +750,7 @@ const finish = (function () {
     get tls() { return extras().tls; },
     get jwt() { return extras().jwt; },
     get db() { return extras().db; },
+    get redis() { return extras().redis; },
     get messages() { return extras().messages; },
     get storage() { return extras().storage; },
     get logs() { return extras().logs; },
