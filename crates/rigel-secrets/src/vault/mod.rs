@@ -32,7 +32,7 @@ use std::time::SystemTime;
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 
-use crate::{Result, SecretError, SecretKey, SecretStore};
+use crate::{ResetReport, Result, SecretError, SecretKey, SecretStore};
 
 const MAGIC: &[u8; 6] = b"RGLVLT";
 const VERSION: u8 = 1;
@@ -387,35 +387,39 @@ impl SecretStore for VaultStore {
 
     fn reset(&self, scope: &str, force: bool) -> Result<Option<String>> {
         *lock(&self.key)? = KeyState::default();
-        match self.reset_one(scope, force)? {
+        match self.reset_one(scope, force, false, false)? {
             Reset::Aside(name) => Ok(Some(name)),
             Reset::NoFile => Ok(None),
             Reset::Readable => Err(SecretError::Vault(
                 "this vault opens fine, so there is nothing to reset".into(),
             )),
+            Reset::Newer => Err(SecretError::NewerFormat),
         }
     }
 
-    fn reset_all(&self, force: bool) -> Result<Vec<String>> {
-        *lock(&self.key)? = KeyState::default();
-        let mut aside = Vec::new();
-        let Ok(rd) = std::fs::read_dir(&self.dir) else {
-            return Ok(aside);
-        };
-        let mut scopes: Vec<String> = rd
-            .filter_map(|e| e.ok())
-            .filter_map(|e| {
-                let name = e.file_name().to_string_lossy().into_owned();
-                scope_from_stem(name.strip_suffix(".vault")?)
-            })
-            .collect();
-        scopes.sort();
-        for scope in scopes {
-            if let Reset::Aside(name) = self.reset_one(&scope, force)? {
-                aside.push(name);
+    fn reset_all(&self, force: bool) -> Result<ResetReport> {
+        self.reset_all_impl(force, false)
+    }
+
+    fn reset_preview(&self, scope: Option<&str>, force: bool) -> Result<ResetReport> {
+        match scope {
+            None => self.reset_all_impl(force, true),
+            Some(scope) => {
+                let mut r = ResetReport::default();
+                match self.reset_one(scope, force, false, true) {
+                    Ok(Reset::Aside(n)) => r.set_aside.push(n),
+                    Ok(Reset::Newer) => r.newer.push(format!("{}.vault", file_stem(scope))),
+                    Ok(Reset::NoFile) => {}
+                    Ok(Reset::Readable) => {
+                        return Err(SecretError::Vault(
+                            "this vault opens fine, so there is nothing to reset".into(),
+                        ));
+                    }
+                    Err(e) => return Err(e),
+                }
+                Ok(r)
             }
         }
-        Ok(aside)
     }
 }
 
@@ -423,13 +427,64 @@ impl SecretStore for VaultStore {
 enum Reset {
     NoFile,
     Readable,
+    Newer,
     Aside(String),
 }
 
 impl VaultStore {
+    /// Every directory entry whose real name ends in `.vault` (sync-conflict copies such as
+    /// `p (1).vault` included), sorted. [`vault_exists`] counts exactly the same entries.
+    fn vault_entries(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".vault"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn reset_all_impl(&self, force: bool, dry: bool) -> Result<ResetReport> {
+        *lock(&self.key)? = KeyState::default();
+        let mut report = ResetReport::default();
+        let mut strays = Vec::new();
+        for name in self.vault_entries() {
+            let stem = name.strip_suffix(".vault").unwrap_or(&name);
+            // A canonical name maps to a scope, so the file can be tried with its key.
+            let scope = scope_from_stem(stem).filter(|s| file_stem(s) == stem);
+            let Some(scope) = scope else {
+                strays.push(name);
+                continue;
+            };
+            match self.reset_one(&scope, force, true, dry)? {
+                Reset::Aside(n) => report.set_aside.push(n),
+                Reset::Newer => report.newer.push(name),
+                Reset::NoFile | Reset::Readable => {}
+            }
+        }
+        // Files Rigel did not name itself can never be opened (the project id is part of
+        // what seals them) and would block creating a new key: set them aside by real name.
+        for name in strays {
+            if dry {
+                report.set_aside.push(name);
+            } else {
+                report.set_aside.push(set_aside(&self.dir.join(&name))?);
+            }
+        }
+        if !dry {
+            self.backend.forget_if_unusable();
+            *lock(&self.key)? = KeyState::default();
+        }
+        Ok(report)
+    }
+
     /// Set one vault aside if (and only if) it cannot be opened. A key that is merely
-    /// unavailable refuses unless `force`; a readable vault is never set aside.
-    fn reset_one(&self, scope: &str, force: bool) -> Result<Reset> {
+    /// unavailable refuses unless `force`; a readable vault is never set aside; a vault of a
+    /// newer Rigel is reported, not touched; a missing key is only handled by a reset of
+    /// everything (`all_ok`). With `dry` nothing is changed.
+    fn reset_one(&self, scope: &str, force: bool, all_ok: bool, dry: bool) -> Result<Reset> {
         let slot = self.slot(scope)?;
         let mut c = lock(&slot)?;
         std::fs::create_dir_all(&self.dir)
@@ -443,22 +498,62 @@ impl VaultStore {
         }
         match self.read_disk(scope) {
             Ok(_) => return Ok(Reset::Readable),
-            Err(SecretError::Undecryptable | SecretError::KeyMissing(_)) => {}
-            Err(e) if force => drop(e),
+            Err(SecretError::Undecryptable) => {}
+            Err(SecretError::KeyMissing(_)) if all_ok => {}
+            Err(SecretError::NewerFormat) => return Ok(Reset::Newer),
+            Err(e @ SecretError::KeyUnavailable(_)) if force => drop(e),
             Err(e) => return Err(e),
         }
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let name = format!("{}.vault.unreadable-{stamp}", file_stem(scope));
-        std::fs::rename(&path, self.dir.join(&name))
-            .map_err(|e| io_err("could not set the secrets vault aside", &e))?;
-        // A key that cannot be used any more (Windows profile rebuilt) goes aside too, and
-        // the process forgets what it knew about the key.
-        self.backend.forget_if_unusable();
-        *lock(&self.key)? = KeyState::default();
+        if dry {
+            return Ok(Reset::Aside(format!("{}.vault", file_stem(scope))));
+        }
+        let name = set_aside(&path)?;
+        if !all_ok {
+            // A key that cannot be used any more goes aside too, and the process forgets
+            // what it knew about the key.
+            self.backend.forget_if_unusable();
+            *lock(&self.key)? = KeyState::default();
+        }
         Ok(Reset::Aside(name))
     }
+}
+
+/// Rename `path` to `<name>.unreadable-<unix time>` (with a counter if that exists), never
+/// overwriting anything. Returns the new file name.
+fn set_aside(path: &Path) -> Result<String> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    for n in 0..1000 {
+        let cand = if n == 0 {
+            format!("{name}.unreadable-{stamp}")
+        } else {
+            format!("{name}.unreadable-{stamp}-{n}")
+        };
+        let target = dir.join(&cand);
+        // create_new claims the name; the rename then replaces the empty placeholder.
+        match create_private(&target) {
+            Ok(_) => {
+                return match std::fs::rename(path, &target) {
+                    Ok(()) => Ok(cand),
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&target);
+                        Err(io_err("could not set the secrets vault aside", &e))
+                    }
+                };
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(io_err("could not set the secrets vault aside", &e)),
+        }
+    }
+    Err(SecretError::Vault(
+        "could not find a free name to set the vault aside".into(),
+    ))
 }
 
 /// The process-wide vault store every app and CLI command uses.

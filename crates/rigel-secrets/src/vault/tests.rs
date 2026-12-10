@@ -386,7 +386,7 @@ fn a_missing_key_is_typed_and_reset_all_sets_every_vault_aside() {
         Err(SecretError::KeyMissing(_))
     ));
     // github.vault (not a project) is reset too, and nothing is deleted.
-    let mut aside = s.reset_all(false).unwrap();
+    let mut aside = s.reset_all(false).unwrap().set_aside;
     aside.sort();
     assert_eq!(aside.len(), 2, "{aside:?}");
     assert!(aside[0].starts_with("github.vault.unreadable-"));
@@ -413,7 +413,7 @@ fn reset_refuses_a_readable_vault_and_reset_all_skips_it() {
         s.reset("p", true).is_err(),
         "force does not override a readable vault"
     );
-    assert!(s.reset_all(false).unwrap().is_empty());
+    assert_eq!(s.reset_all(false).unwrap(), crate::ResetReport::default());
     assert_eq!(std::fs::read(s.path_for("p")).unwrap(), before);
     assert_eq!(s.get(&k("p", None, "x")).unwrap().as_deref(), Some("v"));
 }
@@ -482,4 +482,45 @@ fn an_unopenable_vault_is_not_re_examined_on_every_get() {
     s.retry_key();
     assert!(s.get(&k("p", None, "x")).is_err());
     assert!(sw.reads() > first);
+}
+
+#[test]
+fn reset_all_sets_aside_a_vault_with_a_non_canonical_name_and_agrees_with_vault_exists() {
+    let t = tempfile::tempdir().unwrap();
+    std::fs::write(t.path().join("p (1).vault"), b"conflict copy").unwrap();
+    let (s, _) = store_with(t.path(), 1);
+    assert!(vault_exists(t.path()));
+    let r = s.reset_all(false).unwrap();
+    assert_eq!(r.set_aside.len(), 1, "{r:?}");
+    assert!(r.set_aside[0].starts_with("p (1).vault.unreadable-"));
+    assert!(!vault_exists(t.path()));
+}
+
+#[test]
+fn set_aside_never_overwrites_an_earlier_file() {
+    let t = tempfile::tempdir().unwrap();
+    let mut names = std::collections::HashSet::new();
+    for i in 0..3 {
+        let f = t.path().join("p.vault");
+        std::fs::write(&f, [i]).unwrap();
+        assert!(names.insert(set_aside(&f).unwrap()));
+    }
+    assert_eq!(names.len(), 3);
+    for n in names {
+        assert!(t.path().join(n).exists());
+    }
+}
+
+#[test]
+fn reset_all_reports_newer_vaults_and_keeps_going() {
+    let t = tempfile::tempdir().unwrap();
+    two_vaults(t.path());
+    let (s, _) = store_with(t.path(), 1);
+    let p = s.path_for("p");
+    let mut bytes = std::fs::read(&p).unwrap();
+    bytes[6] = 99;
+    std::fs::write(&p, bytes).unwrap();
+    let r = s.reset_all(false).unwrap();
+    assert_eq!(r.newer, vec!["p.vault".to_owned()], "{r:?}");
+    assert!(p.exists());
 }

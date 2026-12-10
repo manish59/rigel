@@ -102,6 +102,15 @@ pub fn scope_for_project(meta: &rigel_model::project::ProjectMeta) -> String {
     meta.id.trim().to_owned()
 }
 
+/// What a reset did (or, for a preview, would do).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResetReport {
+    /// Files set aside (preview: their current names).
+    pub set_aside: Vec<String>,
+    /// Vaults written by a newer Rigel: left alone, listed here.
+    pub newer: Vec<String>,
+}
+
 /// A place to keep secret values.
 pub trait SecretStore: Send + Sync {
     /// Fetch a secret; `Ok(None)` when absent.
@@ -122,10 +131,17 @@ pub trait SecretStore: Send + Sync {
     fn reset(&self, _scope: &str, _force: bool) -> Result<Option<String>> {
         Ok(None)
     }
-    /// [`SecretStore::reset`] for every vault in the folder (every project and the GitHub
-    /// sign-in), skipping any that open fine. Returns the new file names.
-    fn reset_all(&self, _force: bool) -> Result<Vec<String>> {
-        Ok(Vec::new())
+    /// [`SecretStore::reset`] for every vault file in the folder (every project, the GitHub
+    /// sign-in, and stray copies such as sync-conflict files), skipping any that open fine
+    /// and any written by a newer Rigel (reported in [`ResetReport::newer`]).
+    fn reset_all(&self, _force: bool) -> Result<ResetReport> {
+        Ok(ResetReport::default())
+    }
+    /// What [`SecretStore::reset`] (one project) or [`SecretStore::reset_all`] (`None`) would
+    /// set aside right now, as current file names, without changing anything. Empty when
+    /// there is nothing to reset.
+    fn reset_preview(&self, _scope: Option<&str>, _force: bool) -> Result<ResetReport> {
+        Ok(ResetReport::default())
     }
 }
 

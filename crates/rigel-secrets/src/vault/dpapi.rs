@@ -22,9 +22,10 @@ enum Fail {
 }
 
 /// Last-error codes that mean "this blob is not valid for this user": ERROR_INVALID_DATA,
-/// ERROR_DECRYPTION_FAILED, NTE_BAD_DATA, NTE_BAD_KEY_STATE.
+/// ERROR_DECRYPTION_FAILED, NTE_BAD_DATA. NTE_BAD_KEY_STATE (0x8009000B) is not here: on a
+/// domain-joined machine it can be transient (offline after a password change).
 fn is_definite(code: u32) -> bool {
-    matches!(code, 13 | 6001 | 0x8009_0005 | 0x8009_000B)
+    matches!(code, 13 | 6001 | 0x8009_0005)
 }
 
 /// Result of reading the key file.
@@ -97,7 +98,15 @@ fn unseal(path: &Path) -> Unseal {
             Ok(plain) => MasterKey::try_from(plain).map_or(Unseal::Bad, Unseal::Key),
             Err(Fail::Bad) => Unseal::Bad,
             Err(Fail::Transient(code)) => {
-                Unseal::Transient(format!("Windows error {code:#x} while unlocking the key"))
+                let hint = if code == 0x8009_000B {
+                    ". If your password was reset or you are off the company network, sign in \
+                     on the network and Retry; otherwise reset all saved secrets."
+                } else {
+                    ""
+                };
+                Unseal::Transient(format!(
+                    "Windows error {code:#x} while unlocking the key{hint}"
+                ))
             }
         },
         Err(e) if e.kind() == ErrorKind::NotFound => Unseal::NotFound,
@@ -108,9 +117,8 @@ fn unseal(path: &Path) -> Unseal {
 
 fn bad_key() -> SecretError {
     SecretError::KeyMissing(
-        "Windows can no longer unlock the key that protects saved secrets (the Windows profile \
-         may have been rebuilt or restored). Reset the saved secrets (`rigel secrets reset \
-         --all`) and enter them again"
+        "Windows can no longer unlock the key that protects saved secrets (the profile may have \
+         been rebuilt or restored); retry, or reset all saved secrets and enter them again"
             .into(),
     )
 }

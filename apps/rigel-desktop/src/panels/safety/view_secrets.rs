@@ -76,6 +76,16 @@ pub(super) fn problem_of(e: &rigel_secrets::SecretError) -> Option<VaultProblem>
 }
 
 impl State {
+    /// Retry fits a locked keychain; on Windows a key Windows cannot unlock may also be
+    /// transient (domain account offline), so Retry sits beside Reset there.
+    fn offers_retry(&self) -> bool {
+        match self.vault {
+            Some(VaultProblem::Retry) => true,
+            Some(VaultProblem::Reset { all: true }) => cfg!(windows),
+            _ => false,
+        }
+    }
+
     pub(super) fn new(window: &mut Window, cx: &mut Context<SafetyView>) -> Self {
         let cfg = secrets::session_cfg();
         Self {
@@ -168,8 +178,8 @@ impl SafetyView {
             return;
         };
         let (store, scope) = crate::panels::env::secrets::store_for(&root);
-        let done = if all {
-            store.reset_all(false)
+        let done: Result<Vec<String>, _> = if all {
+            store.reset_all(false).map(|r| r.set_aside)
         } else {
             store.reset(&scope, false).map(|n| n.into_iter().collect())
         };
@@ -426,7 +436,7 @@ impl SafetyView {
                     .when(
                         self.secrets.sub == 0
                             && self.ctx.root.is_some()
-                            && self.secrets.vault == Some(VaultProblem::Retry),
+                            && self.secrets.offers_retry(),
                         |d| {
                             d.child(
                                 small_btn("sec-retry", "Retry", None, BtnKind::Secondary, p)
@@ -444,11 +454,23 @@ impl SafetyView {
                                 Some(VaultProblem::Reset { all: true })
                             );
                             if self.secrets.confirm_reset {
-                                d.child(
+                                d.child(div().text_size(s(12.)).text_color(p.c(p.muted)).child(
+                                    if all {
+                                        "The key that unlocks your saved secrets is gone, so none \
+                                         of them can be read. Rigel will keep the old files \
+                                         (renamed) and start fresh. You'll need to enter your \
+                                         secrets again, for every project and the GitHub sign-in."
+                                    } else {
+                                        "This project's saved secrets cannot be read. Rigel will \
+                                         keep the old file (renamed) and start fresh. You'll need \
+                                         to enter this project's secrets again."
+                                    },
+                                ))
+                                .child(
                                     small_btn(
                                         "sec-reset-yes",
                                         if all {
-                                            "Set aside ALL saved secrets (every project and GitHub)"
+                                            "Set aside all saved secrets"
                                         } else {
                                             "Set aside and start over"
                                         },

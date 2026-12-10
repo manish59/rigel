@@ -208,23 +208,8 @@ pub async fn run(args: SecretsArgs, json: bool) -> Result<bool> {
             force,
             yes,
         } => {
-            let what = if all {
-                format!(
-                    "every saved secret in {} (all projects and the GitHub sign-in)",
-                    rigel_secrets::vault::default_dir().display()
-                )
-            } else {
-                format!("the saved secrets of {}", project.display())
-            };
-            confirm(
-                &format!(
-                    "Set aside {what}? The files are kept (renamed) but Rigel will no longer \
-                     read them."
-                ),
-                yes,
-            )?;
             let store = rigel_secrets::default_store();
-            reset_secrets(&*store, &project, all, force, json)
+            reset_secrets(&*store, &project, all, force, yes, json)
         }
         SecretsCommand::Check {
             collection,
@@ -283,28 +268,53 @@ pub fn reset_secrets(
     project: &Path,
     all: bool,
     force: bool,
+    yes: bool,
     json: bool,
 ) -> Result<bool> {
-    let aside: Vec<String> = if all {
-        store.reset_all(force).map_err(|e| anyhow::anyhow!("{e}"))?
+    let scope = if all { None } else { Some(scope_of(project)?) };
+    // Find out what would be set aside first, so nothing is asked when there is nothing to do.
+    let plan = store
+        .reset_preview(scope.as_deref(), force)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let report = if plan.set_aside.is_empty() {
+        plan
     } else {
-        let scope = scope_of(project)?;
-        store
-            .reset(&scope, force)
-            .map_err(|e| anyhow::anyhow!("{e}"))?
-            .into_iter()
-            .collect()
+        let what = match &scope {
+            None => format!(
+                "every saved secret in {} (all projects and the GitHub sign-in)",
+                rigel_secrets::vault::default_dir().display()
+            ),
+            Some(_) => format!("the saved secrets of {}", project.display()),
+        };
+        confirm(
+            &format!(
+                "Set aside {what}? The files are kept (renamed) but Rigel will no longer read them."
+            ),
+            yes,
+        )?;
+        match &scope {
+            None => store.reset_all(force),
+            Some(s) => store.reset(s, force).map(|n| rigel_secrets::ResetReport {
+                set_aside: n.into_iter().collect(),
+                newer: Vec::new(),
+            }),
+        }
+        .map_err(|e| anyhow::anyhow!("{e}"))?
     };
+    let (aside, newer) = (report.set_aside, report.newer);
     if json {
         crate::json_out::emit(
             "secrets",
             true,
-            &serde_json::json!({"reset": !aside.is_empty(), "kept_as": aside}),
+            &serde_json::json!({"reset": !aside.is_empty(), "kept_as": aside, "newer_format": newer}),
             &[],
         );
-    } else if aside.is_empty() {
+    } else if aside.is_empty() && newer.is_empty() {
         println!("Nothing to reset: no saved secrets file, or every file opens fine.");
     } else {
+        for n in &newer {
+            println!("Left {n} alone: it was written by a newer Rigel. Update Rigel to read it.");
+        }
         for n in &aside {
             println!("Saved secrets set aside as {n}.");
         }
@@ -558,9 +568,9 @@ mod tests {
         let vaults = tempfile::tempdir().unwrap();
         let good = rigel_secrets::VaultStore::new(vaults.path(), Arc::new(FixedKey(1)));
         set_secret(&good, t.path(), None, "A", "x", false).unwrap();
-        let e = reset_secrets(&good, t.path(), false, false, false).unwrap_err();
+        let e = reset_secrets(&good, t.path(), false, false, true, false).unwrap_err();
         assert!(e.to_string().contains("nothing to reset"), "{e}");
-        assert!(reset_secrets(&good, t.path(), true, false, false).unwrap());
+        assert!(reset_secrets(&good, t.path(), true, false, true, false).unwrap());
         let count = |s: &str| {
             std::fs::read_dir(vaults.path())
                 .unwrap()
@@ -576,7 +586,7 @@ mod tests {
         assert_eq!(count(".vault.unreadable-"), 0, "readable vault untouched");
         // The same file under another key cannot be opened: now it is set aside, not deleted.
         let wrong = rigel_secrets::VaultStore::new(vaults.path(), Arc::new(FixedKey(2)));
-        assert!(reset_secrets(&wrong, t.path(), false, false, false).unwrap());
+        assert!(reset_secrets(&wrong, t.path(), false, false, true, false).unwrap());
         assert_eq!(count(".vault.unreadable-"), 1);
     }
 
