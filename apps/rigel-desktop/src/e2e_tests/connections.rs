@@ -86,7 +86,7 @@ async fn connections_grid_and_test_passes(cx: &mut TestAppContext) {
     assert_eq!(
         names,
         ["dead", "local", "orders"],
-        "recent collections are not listed"
+        "recent projects are not listed"
     );
     let ok = press_test(&win, vcx, "local");
     assert!(ok.text().starts_with("✓ Connected in "), "{ok:?}");

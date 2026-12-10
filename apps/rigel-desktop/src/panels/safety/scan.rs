@@ -71,7 +71,7 @@ pub fn apply(
             .components()
             .any(|c| matches!(c, std::path::Component::ParentDir))
     {
-        return Err("The finding points outside the collection".into());
+        return Err("The finding points outside the project".into());
     }
     let path = root.join(rel);
     let original = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;

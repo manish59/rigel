@@ -227,7 +227,7 @@ impl RunsView {
                 .map(|m| if m.success { p.ok } else { p.err })
                 .unwrap_or(p.faint);
             let scope = if c.selection.is_empty() {
-                "Whole collection".to_owned()
+                "Whole folder".to_owned()
             } else {
                 format!("{} selected", c.selection.len())
             };
@@ -644,7 +644,7 @@ impl RunsView {
                         div()
                             .flex_1()
                             .text_color(p.c(p.faint))
-                            .child("runs per collection, local only"),
+                            .child("runs per folder, local only"),
                     ),
             )
             .into_any_element()
@@ -2269,7 +2269,7 @@ impl RunsView {
                 div()
                     .text_size(s(font::S))
                     .text_color(p.c(p.muted))
-                    .child("Whole collection, in order"),
+                    .child("Whole folder, in order"),
             );
         }
         let n = cfg.selection.len();

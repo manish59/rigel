@@ -260,7 +260,7 @@ impl AppView {
                     .child(title(
                         p,
                         format!(
-                            "{} collection{} in {name}",
+                            "{} project{} in {name}",
                             found.len(),
                             if found.len() == 1 { "" } else { "s" }
                         ),
@@ -299,12 +299,12 @@ impl AppView {
                         .items_center()
                         .gap(s(8.))
                         .child(icon("info", 18.0, p.c(p.info)))
-                        .child(title(p, format!("No Rigel collection in {name}"))),
+                        .child(title(p, format!("No Rigel project in {name}"))),
                 )
                 .child(muted(
                     p,
                     format!(
-                        "There is no rigel.toml in this folder{}. Create a collection here, or choose another folder.",
+                        "There is no rigel.toml in this folder{}. Create a project here, or choose another folder.",
                         if *truncated {
                             " or in the first levels below it"
                         } else {
@@ -333,7 +333,7 @@ impl AppView {
                 .child(muted(
                     p,
                     "Rigel works in projects: a project holds the app's environments, \
-                     connections and collections. This writes rigel-project.toml and a green \
+                     connections and folders. This writes rigel-project.toml and a green \
                      `local` environment here (unless the folder has environments); your files \
                      stay as they are. Cancel opens nothing."
                         .into(),
@@ -361,16 +361,7 @@ impl AppView {
                 .child(
                     buttons()
                         .child(cancel(p, cx))
-                        .child(choose_another(p, cx))
-                        // A collection tab that cannot open can be closed from here.
-                        .when(
-                            crate::coll_tabs::position(
-                                &self.settings.open_collections,
-                                st.root(),
-                            )
-                            .is_some(),
-                            |d| d.child(close_tab(p, st.root().to_owned(), cx)),
-                        ),
+                        .child(choose_another(p, cx)),
                 )
                 .child(esc_hint(p, "closes"))
                 .into_any_element(),
@@ -402,9 +393,7 @@ impl AppView {
                 .flex()
                 .items_center()
                 .gap(s(5.))
-                .tooltip(crate::ui::tip(
-                    "Checking the collection for changes on disk",
-                ))
+                .tooltip(crate::ui::tip("Checking the project for changes on disk"))
                 .child(spinner("reval-spin", 11.0, p.c(p.faint)))
                 .child("Refreshing")
                 .into_any_element()
@@ -523,21 +512,6 @@ fn create_project_here(
         } else {
             this.make_project(root.clone(), window, cx);
         }
-    }))
-}
-
-fn close_tab(p: Palette, root: PathBuf, cx: &mut Context<AppView>) -> impl IntoElement {
-    button(
-        "open-close-tab",
-        "Close tab",
-        Some("x"),
-        BtnKind::Primary,
-        BtnSize::Md,
-        false,
-        p,
-    )
-    .on_click(cx.listener(move |this, _, window, cx| {
-        this.close_collection_now(&root, window, cx);
     }))
 }
 

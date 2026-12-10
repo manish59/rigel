@@ -96,13 +96,13 @@ async fn form_without_a_collection_says_so(cx: &mut TestAppContext) {
     set_field(&view, vcx, Field::Name, "x");
     view.update(vcx, |v, cx| v.form_save(cx));
     let (m, err) = status(&view, vcx);
-    assert!(err && m.contains("Open a collection first"), "{m}");
+    assert!(err && m.contains("Open a project first"), "{m}");
     view.update(vcx, |v, cx| {
         v.status = None;
         v.form_test(cx);
     });
     let (m, err) = status(&view, vcx);
-    assert!(err && m.contains("Open a collection first"), "{m}");
+    assert!(err && m.contains("Open a project first"), "{m}");
     // The form stays open so nothing typed is lost.
     assert!(view.read_with(vcx, |v, _| matches!(v.mode, Mode::NewConn)));
 }

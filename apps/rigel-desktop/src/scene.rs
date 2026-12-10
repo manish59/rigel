@@ -126,9 +126,6 @@ async fn coll_tabs(view: &WeakEntity<AppView>, step: &str, cx: &mut AsyncWindowC
             }
         }
     }
-    let _ = view.update_in(cx, |this, window, cx| {
-        this.switch_collection(0, window, cx);
-    });
     sleep(500).await;
     let _ = view.update_in(cx, |this, window, cx| {
         this.open_request("users/list-users.req.toml", window, cx);

@@ -10,7 +10,7 @@ pub fn cases() -> Vec<Case> {
     let mut v = crate::qa_requests![
         (
             "D1.1",
-            "Inherit from the collection (01 Health)",
+            "Inherit from the project (01 Health)",
             "01-public/01-health.req.toml",
             200
         ),
@@ -278,7 +278,7 @@ async fn d3_8(q: &mut Qa, cx: &mut AsyncWindowContext) {
         )
         .collect();
     q.check(
-        format!("no collection file changed (changed: {changed:?})"),
+        format!("no request file changed (changed: {changed:?})"),
         changed.is_empty(),
     );
     q.panel(cx, "scripts").await;

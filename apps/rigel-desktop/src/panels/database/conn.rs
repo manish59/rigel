@@ -39,7 +39,7 @@ pub struct DbContext {
 }
 
 /// Shown when an untrusted collection tries to connect.
-pub const UNTRUSTED: &str = "This collection isn't trusted, so it can't connect to databases. \
+pub const UNTRUSTED: &str = "This project isn't trusted, so it can't connect to databases. \
 Trust it to continue (or run `rigel trust <dir>` for the CLI).";
 
 /// All built-in drivers plus MongoDB, Redis and DynamoDB.

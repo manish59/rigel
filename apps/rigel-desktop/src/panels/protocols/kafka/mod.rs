@@ -255,7 +255,7 @@ impl KafkaView {
     fn named_profile(&self, name: &str, cx: &gpui::App) -> Result<KafkaProfile, String> {
         let panel = self.conn.read(cx);
         let scope = panel.scope().clone();
-        let root = scope.root.clone().ok_or("Open a collection first")?;
+        let root = scope.root.clone().ok_or("Open a project first")?;
         let legacy =
             rigel_stream::config::KafkaProfile::locate(name, &root).is_some_and(|l| l.legacy);
         if !legacy {
@@ -271,7 +271,7 @@ impl KafkaView {
         }
         if !scope.trusted {
             return Err(
-                "This collection is restricted: trust it to open its saved connections".into(),
+                "This project is restricted: trust it to open its saved connections".into(),
             );
         }
         let (mut p, _) = KafkaProfile::resolve_noting(name, &crate::project_ui::conns(&root))

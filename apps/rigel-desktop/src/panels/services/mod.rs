@@ -63,7 +63,7 @@ const DESCRIPTIONS: [(Service, &str); 5] = [
     ),
     (
         Service::Mock,
-        "Serves a collection's saved examples as a fake API.",
+        "Serves a folder's saved examples as a fake API.",
     ),
 ];
 
@@ -301,8 +301,7 @@ impl ServicesView {
                     .detach();
                 }
                 None => {
-                    self.status =
-                        Some("Mock servers: pick a collection (Use open collection)".into());
+                    self.status = Some("Mock servers: pick a folder (Use open project)".into());
                 }
             }
         }
@@ -349,7 +348,7 @@ impl ServicesView {
 
     fn use_open_collection(&mut self, cx: &mut Context<Self>) {
         let (Some(root), Some(c)) = (&self.root, &self.collection) else {
-            self.status = Some("Open a collection first".into());
+            self.status = Some("Open a project first".into());
             cx.notify();
             return;
         };
@@ -512,7 +511,7 @@ impl ServicesView {
                 .mock
                 .collection
                 .clone()
-                .unwrap_or_else(|| "no collection chosen".into());
+                .unwrap_or_else(|| "no folder chosen".into());
             body = body.child(
                 div()
                     .flex()
@@ -524,7 +523,7 @@ impl ServicesView {
                     .child(
                         button(
                             "svc-mock-use",
-                            "Use open collection",
+                            "Use open project",
                             None,
                             BtnKind::Secondary,
                             BtnSize::Sm,

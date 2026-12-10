@@ -227,7 +227,7 @@ impl SpecView {
                                 .py(s(6.))
                                 .text_size(s(font::S))
                                 .text_color(p.c(p.muted))
-                                .child("No OpenAPI files in this collection")
+                                .child("No OpenAPI files in this project")
                         }))
                         .children(rows)
                         .child(
@@ -848,55 +848,56 @@ impl SpecView {
             .map(|t| t.folder.as_str())
             .collect::<std::collections::BTreeSet<_>>()
             .len();
-        let config = div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .gap(s(10.))
-            .w(s(340.))
-            .p(s(14.))
-            .border_r_1()
-            .border_color(p.c(p.hairline))
-            .child(label("Kinds of tests", p))
-            .children(kinds)
-            .child(div().h(s(4.)))
-            .child(label("Target folder", p))
-            .child(
-                div()
-                    .flex_none()
-                    .rounded(s(radius::M))
-                    .border_1()
-                    .border_color(p.c(p.border))
-                    .bg(p.c(p.panel))
-                    .child(Input::new(&self.target).appearance(false).bordered(false)),
-            )
-            .child(div().text_size(s(font::XS)).text_color(p.c(p.faint)).child(
-                "Relative to the collection. Existing files with the same names are replaced.",
-            ))
-            .child(div().flex_1())
-            .child(
-                div()
-                    .text_size(s(font::S))
-                    .text_color(p.c(p.muted))
-                    .child(format!(
-                        "{} requests from {} operations",
-                        self.preview.len(),
-                        ops
-                    )),
-            )
-            .child(
-                button(
-                    "spec-generate",
-                    "Generate tests",
-                    Some("flask-conical"),
-                    BtnKind::Primary,
-                    BtnSize::Lg,
-                    false,
-                    p,
+        let config =
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(s(10.))
+                .w(s(340.))
+                .p(s(14.))
+                .border_r_1()
+                .border_color(p.c(p.hairline))
+                .child(label("Kinds of tests", p))
+                .children(kinds)
+                .child(div().h(s(4.)))
+                .child(label("Target folder", p))
+                .child(
+                    div()
+                        .flex_none()
+                        .rounded(s(radius::M))
+                        .border_1()
+                        .border_color(p.c(p.border))
+                        .bg(p.c(p.panel))
+                        .child(Input::new(&self.target).appearance(false).bordered(false)),
                 )
-                .when(self.preview.is_empty(), |d| d.opacity(0.5))
-                .on_click(cx.listener(|this, _, _, cx| this.generate(cx))),
-            );
+                .child(div().text_size(s(font::XS)).text_color(p.c(p.faint)).child(
+                    "Relative to the project. Existing files with the same names are replaced.",
+                ))
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .text_size(s(font::S))
+                        .text_color(p.c(p.muted))
+                        .child(format!(
+                            "{} requests from {} operations",
+                            self.preview.len(),
+                            ops
+                        )),
+                )
+                .child(
+                    button(
+                        "spec-generate",
+                        "Generate tests",
+                        Some("flask-conical"),
+                        BtnKind::Primary,
+                        BtnSize::Lg,
+                        false,
+                        p,
+                    )
+                    .when(self.preview.is_empty(), |d| d.opacity(0.5))
+                    .on_click(cx.listener(|this, _, _, cx| this.generate(cx))),
+                );
         // Preview: operation headers and their cases.
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut last = "";
@@ -1277,7 +1278,7 @@ impl SpecView {
                 .child(empty_state_i(
                     "shield-check",
                     if on { "Waiting for traffic" } else { "Checking is off" },
-                    "Send a request or run the collection; each exchange with a documented operation is listed here.",
+                    "Send a request or run the project; each exchange with a documented operation is listed here.",
                     None,
                     p,
                 ))

@@ -91,7 +91,7 @@ async fn a_missing_connection_is_named_and_can_be_created(cx: &mut TestAppContex
         assert_eq!(v.missing_connection(), Some("postgres"));
         assert_eq!(
             v.tab_notice().as_deref(),
-            Some("Connection 'postgres' is not in this collection")
+            Some("Connection 'postgres' is not in this project")
         );
         let bar = v.tab_bar(cx);
         assert_eq!(bar.target_text, "postgres (missing)");
@@ -102,10 +102,7 @@ async fn a_missing_connection_is_named_and_can_be_created(cx: &mut TestAppContex
     view.update(vcx, |v, cx| v.tab_primary(cx));
     assert_eq!(
         status(&view, vcx),
-        (
-            "Connection 'postgres' is not in this collection".into(),
-            true
-        )
+        ("Connection 'postgres' is not in this project".into(), true)
     );
 
     // "Pick another" asks the tab to open the dropdown.

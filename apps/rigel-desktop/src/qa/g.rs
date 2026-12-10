@@ -22,7 +22,7 @@ pub fn cases() -> Vec<Case> {
         ("G6.1", "An endless loop is stopped by the sandbox", g6_1),
         (
             "G7.1",
-            "Untrusted collection runs no scripts until trusted",
+            "Untrusted folder runs no scripts until trusted",
             g7_1
         ),
     ]

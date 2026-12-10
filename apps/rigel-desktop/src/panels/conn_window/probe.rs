@@ -22,10 +22,10 @@ use crate::panels::protocols::connections::{self, OpenError, Scope};
 pub const TEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Shown when a credential has no value in the keychain for that collection and environment.
-pub const SIGN_IN: &str = "Sign in needed — open the collection to enter it";
+pub const SIGN_IN: &str = "Sign in needed — open the project to enter it";
 
 /// Shown for a restricted (not trusted) collection.
-pub const RESTRICTED: &str = "Restricted collection: open it and trust it to test its connections";
+pub const RESTRICTED: &str = "Restricted project: open it and trust it to test its connections";
 
 /// Shown for kinds without a connection test.
 pub const NOT_AVAILABLE: &str = "Test not available for this kind";

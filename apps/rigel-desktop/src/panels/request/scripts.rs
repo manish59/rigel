@@ -26,8 +26,7 @@ pub mod vars;
 use snippets::Phase;
 
 /// Shown above the snippets: where script-set variables live.
-pub(crate) const SCRIPT_VARS_NOTE: &str =
-    "Variables scripts set last for this session; they are never saved to files.";
+pub(crate) const SCRIPT_VARS_NOTE: &str = "Values scripts set are passed to the next steps until you close Rigel; they are never saved to files.";
 
 /// Registration entry for this panel.
 pub const DEF: PanelDef = PanelDef {

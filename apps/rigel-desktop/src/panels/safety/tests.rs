@@ -158,7 +158,7 @@ async fn trust_tab_trusts_and_revokes_a_folder(cx: &mut TestAppContext) {
     assert!(store.is_trusted(d.path()));
     view.read_with(vcx, |v, _| {
         assert_eq!(v.trust.entries.len(), 1);
-        assert!(v.ctx.trusted, "the open collection is now trusted");
+        assert!(v.ctx.trusted, "the open project is now trusted");
     });
     view.update(vcx, |v, cx| v.revoke_path(&root, cx));
     assert!(!store.is_trusted(d.path()));

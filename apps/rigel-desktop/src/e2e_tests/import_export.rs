@@ -37,7 +37,7 @@ fn shortcuts_work_after_an_import(cx: &mut TestAppContext) {
     let go = vcx.debug_bounds("imp-go").expect("Import button drawn");
     vcx.simulate_click(go.center(), gpui::Modifiers::none());
     let want = out.path().canonicalize().unwrap();
-    wait_until(vcx, "the imported collection", |c| {
+    wait_until(vcx, "the imported folder", |c| {
         view.read_with(c, |v, _| {
             v.tools.qa_import().is_none()
                 && v.ws
@@ -125,7 +125,7 @@ fn postman_environment_joins_the_open_collection(cx: &mut TestAppContext) {
         });
         assert!(
             imp.read_with(vcx, |i, _| i.qa_adds_to_open()),
-            "an environment is added to the open collection"
+            "an environment is added to the open project"
         );
         super::qa_ui::click(vcx, "imp-go");
         wait_until(vcx, "the environment to be added", |c| {
@@ -144,7 +144,7 @@ fn postman_environment_joins_the_open_collection(cx: &mut TestAppContext) {
                 v.toast.clone().unwrap_or_default(),
             )
         });
-        assert!(same_root, "no new collection was made");
+        assert!(same_root, "no new folder was made");
         assert!(names.contains(&"local".to_owned()), "{names:?}");
         if round == 1 {
             assert_eq!(toast, "Added environment “QA staging” to e2e");
@@ -217,7 +217,7 @@ fn imports_with_no_project_ask_which_project(cx: &mut TestAppContext) {
             v.create_new_collection(w, cx);
         })
     });
-    wait_until(vcx, "the cURL collection to open", |c| {
+    wait_until(vcx, "the cURL folder to open", |c| {
         view.read_with(c, |v, _| v.ws.is_some() && v.opening.is_none())
     });
     let project = std::fs::canonicalize(dir.path().join("clip")).unwrap();
@@ -232,7 +232,7 @@ fn imports_with_no_project_ask_which_project(cx: &mut TestAppContext) {
     let file = dir.path().join("round.postman_collection.json");
     std::fs::write(&file, POSTMAN).unwrap();
     vcx.update(|w, a| view.update(a, |v, cx| v.import_dropped(&[file], w, cx)));
-    wait_until(vcx, "the dropped collection to open", |c| {
+    wait_until(vcx, "the dropped folder to open", |c| {
         view.read_with(c, |v, _| {
             v.opening.is_none()
                 && v.ws

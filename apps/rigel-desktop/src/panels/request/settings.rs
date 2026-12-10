@@ -259,7 +259,7 @@ impl SettingsPanel {
     }
 }
 
-const OUTSIDE_NOTE: &str = "This file is outside the collection. Enable \"allow files outside the collection\" in app settings to send with it.";
+const OUTSIDE_NOTE: &str = "This file is outside the project. Enable \"allow files outside the project\" in app settings to send with it.";
 
 // ---- small widgets ------------------------------------------------------------
 
@@ -703,7 +703,7 @@ impl SettingsPanel {
                     div()
                         .text_size(s(font::S))
                         .text_color(p.c(p.text))
-                        .child(format!("{name} is outside the collection.")),
+                        .child(format!("{name} is outside the project.")),
                 )
                 .child(
                     div()
@@ -711,7 +711,7 @@ impl SettingsPanel {
                         .gap(s(8.))
                         .when(can_copy, |d| {
                             d.child(
-                                small_btn("pend-copy", "Copy into collection (recommended)", p)
+                                small_btn("pend-copy", "Copy into folder (recommended)", p)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.place(Placement::CopyIntoCollection, cx)
                                     })),

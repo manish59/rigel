@@ -12,7 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, Window, div};
@@ -23,8 +23,9 @@ use crate::theme::{font, pal, radius, s};
 /// What the window knows about the files of its open tabs.
 #[derive(Default)]
 pub struct DiskWatch {
-    /// Hash of each tab file as the app last read or wrote it (collection-relative path).
-    seen: HashMap<String, u64>,
+    /// Hash of each tab file as the app last read or wrote it (by its full path, so
+    /// requests of different top-level folders never mix).
+    seen: HashMap<PathBuf, u64>,
     /// Tabs (by id) with unsaved edits whose file changed on disk.
     conflicts: HashSet<u64>,
     /// Clean tabs to reload from disk when next drawn (they need a window).
@@ -37,9 +38,9 @@ impl DiskWatch {
         self.conflicts.contains(&tab)
     }
 
-    /// The file at `rel` has a remembered version.
-    pub fn seen_has(&self, rel: &str) -> bool {
-        self.seen.contains_key(rel)
+    /// The file at `path` has a remembered version.
+    pub fn seen_has(&self, path: &Path) -> bool {
+        self.seen.contains_key(path)
     }
 }
 
@@ -52,36 +53,37 @@ fn file_hash(path: &Path) -> Option<u64> {
 }
 
 impl AppView {
-    /// Remember the file of a tab as it is on disk now (after loading or saving it).
-    pub(crate) fn note_disk(&mut self, rel: &str) {
-        let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
-            return;
-        };
-        match file_hash(&root.join(rel)) {
+    /// Remember the file `rel` of the top-level folder `root` as it is on disk now
+    /// (after loading or saving it).
+    pub(crate) fn note_disk(&mut self, root: &Path, rel: &str) {
+        let path = root.join(rel);
+        match file_hash(&path) {
             Some(h) => {
-                self.disk.seen.insert(rel.to_owned(), h);
+                self.disk.seen.insert(path, h);
             }
             None => {
-                self.disk.seen.remove(rel);
+                self.disk.seen.remove(&path);
             }
         }
     }
 
-    /// A re-scan found `changed` request files: reload clean tabs, flag edited ones.
-    pub(crate) fn disk_changed(&mut self, changed: &[String], cx: &mut Context<Self>) {
-        let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
-            return;
-        };
+    /// A re-scan of the top-level folder `root` found `changed` request files: reload
+    /// clean tabs, flag edited ones.
+    pub(crate) fn disk_changed(&mut self, root: &Path, changed: &[String], cx: &mut Context<Self>) {
         let mut any = false;
         for ix in 0..self.tabs.len() {
+            if self.tabs[ix].folder.as_deref() != Some(root) {
+                continue;
+            }
             let Some(src) = self.tabs[ix].src.clone() else {
                 continue;
             };
             if !changed.contains(&src) {
                 continue;
             }
-            let now = file_hash(&root.join(&src));
-            let seen = self.disk.seen.get(&src).copied();
+            let path = root.join(&src);
+            let now = file_hash(&path);
+            let seen = self.disk.seen.get(&path).copied();
             if now.is_some() && now == seen {
                 continue; // our own save, or unchanged bytes
             }
@@ -101,7 +103,7 @@ impl AppView {
                 t.live = None;
                 t.pending = None;
                 if let Some(h) = now {
-                    self.disk.seen.insert(src, h);
+                    self.disk.seen.insert(path, h);
                 }
             }
             any = true;
@@ -133,8 +135,8 @@ impl AppView {
         t.live = None;
         t.pending = None;
         t.dirty = false;
-        if let Some(src) = t.src.clone() {
-            self.note_disk(&src);
+        if let (Some(src), Some(root)) = (t.src.clone(), t.folder.clone()) {
+            self.note_disk(&root, &src);
         }
         if ix == self.active {
             self.activate(ix, window, cx);
@@ -145,14 +147,14 @@ impl AppView {
     /// Keep the tab's edits; the next save overwrites the file on disk deliberately.
     pub(crate) fn disk_keep_mine(&mut self, id: u64, cx: &mut Context<Self>) {
         self.disk.conflicts.remove(&id);
-        if let Some(src) = self
+        if let Some((root, src)) = self
             .tabs
             .iter()
             .find(|t| t.id == id)
-            .and_then(|t| t.src.clone())
+            .and_then(|t| t.folder.clone().zip(t.src.clone()))
         {
             // Acknowledged: this version on disk is the one the user chose to replace.
-            self.note_disk(&src);
+            self.note_disk(&root, &src);
         }
         cx.notify();
     }

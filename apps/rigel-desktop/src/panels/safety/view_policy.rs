@@ -326,7 +326,7 @@ impl SafetyView {
                     .flex()
                     .items_center()
                     .gap(s(8.))
-                    .child(caption("Collection policy", p))
+                    .child(caption("Folder policy", p))
                     .child(div().flex_1())
                     .child(
                         div()
@@ -391,7 +391,7 @@ impl SafetyView {
                 div()
                     .text_size(s(font::S))
                     .text_color(p.c(p.muted))
-                    .child("A collection policy only applies once you trust the collection, and it can only add restrictions to an org policy (RIGEL_POLICY)."),
+                    .child("A folder policy only applies once you trust the project, and it can only add restrictions to an org policy (RIGEL_POLICY)."),
             )
             .into_any_element()
     }

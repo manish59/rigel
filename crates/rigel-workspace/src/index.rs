@@ -172,6 +172,21 @@ impl WorkspaceIndex {
         Ok((scan.index, Freshness::Built))
     }
 
+    /// An index with no folders and no requests for `root` (a project without any
+    /// top-level folder yet). Reads nothing besides canonicalizing `root`.
+    pub fn empty(root: &Path, name: &str) -> Self {
+        Self {
+            collection_name: name.to_owned(),
+            root: IndexFolder {
+                name: name.to_owned(),
+                seq: 0,
+                path: String::new(),
+                items: Vec::new(),
+            },
+            root_hash: root_hash(root),
+        }
+    }
+
     /// Persist this index atomically under `cache_dir`.
     pub fn save(&self, cache_dir: &Path) -> Result<(), WorkspaceError> {
         let payload = postcard::to_stdvec(self).map_err(|e| WorkspaceError::Encode {

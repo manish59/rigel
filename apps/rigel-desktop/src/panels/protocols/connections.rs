@@ -184,10 +184,10 @@ pub fn resolve(
     let root = scope
         .root
         .as_deref()
-        .ok_or_else(|| OpenError::Other("Open a collection first".into()))?;
+        .ok_or_else(|| OpenError::Other("Open a project first".into()))?;
     if !scope.trusted {
         return Err(OpenError::Other(
-            "This collection is restricted: trust it to open its saved connections (they choose \
+            "This project is restricted: trust it to open its saved connections (they choose \
              the host your credentials go to)"
                 .into(),
         ));

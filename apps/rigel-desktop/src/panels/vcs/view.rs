@@ -422,7 +422,7 @@ impl VcsView {
                     "Nothing staged",
                     "Stage files or hunks to build the next commit.",
                 ),
-                _ => ("No changes", "The collection matches what was committed."),
+                _ => ("No changes", "The project matches what was committed."),
             };
             empty_state_i("git-branch", t, sub, None, p).into_any_element()
         } else {
@@ -1582,8 +1582,8 @@ impl Render for VcsView {
         let body: AnyElement = if self.root.is_none() {
             empty_state_i(
                 "git-branch",
-                "Open a collection",
-                "Version control works on the open collection.",
+                "Open a project",
+                "Version control works on the open project.",
                 None,
                 p,
             )
@@ -1592,7 +1592,7 @@ impl Render for VcsView {
             empty_state_i(
                 "git-branch",
                 "Not a git repository",
-                "Put the collection under git (git init) to review changes and merge branches.",
+                "Put the project under git (git init) to review changes and merge branches.",
                 None,
                 p,
             )

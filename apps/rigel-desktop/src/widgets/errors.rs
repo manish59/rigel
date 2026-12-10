@@ -392,7 +392,7 @@ mod tests {
         );
         assert_eq!(source_of("Import failed: x"), Source::Import);
         assert_eq!(source_of("Couldn't check for updates"), Source::Update);
-        assert_eq!(source_of("Cannot rename the collection: busy"), Source::App);
+        assert_eq!(source_of("Cannot rename the project: busy"), Source::App);
     }
 
     /// A toast that is an error lands in the error log, with Copy and Details on it.

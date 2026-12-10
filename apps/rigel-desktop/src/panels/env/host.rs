@@ -29,6 +29,9 @@ pub struct EnvHost {
     pub missing_send: Option<String>,
     /// The next `send` skips the missing-values prompt once ("Send anyway").
     pub bypass_missing: bool,
+    /// Where each run value ("From earlier steps") came from, by name. Kept beside
+    /// `Workspace::run`; set by [`AppView::apply_var_sets`] and the variable popup.
+    pub run_from: HashMap<String, scope::RunFrom>,
     sub: Option<Subscription>,
 }
 
@@ -143,26 +146,28 @@ impl AppView {
         Some((env.name.clone(), color::effective(&env.name, chosen)))
     }
 
-    /// Hover text for the `{{var}}`s in `text` (value and scope), if any.
-    pub fn var_hover(&self, text: &str) -> Option<String> {
+    /// The variable layers of the open workspace: run values (with where each came from)
+    /// over the active environment.
+    pub fn var_layers(&self) -> Option<Layers<'_>> {
         let ws = self.ws.as_ref()?;
-        let env = ws
-            .active_env
-            .and_then(|i| ws.envs.get(i))
-            .map(|e| e.variables.as_slice());
-        scope::hover_summary(
-            Layers {
-                run: &ws.run,
-                environment: env,
-            },
-            text,
-        )
+        let env = ws.active_env.and_then(|i| ws.envs.get(i));
+        Some(Layers {
+            run: &ws.run,
+            run_from: Some(&self.env_panel.run_from),
+            environment: env.map(|e| e.variables.as_slice()),
+            env_name: env.map(|e| e.name.as_str()),
+        })
+    }
+
+    /// Hover text for the `{{var}}`s in `text` (value and where it comes from), if any.
+    pub fn var_hover(&self, text: &str) -> Option<String> {
+        scope::hover_summary(self.var_layers()?, text)
     }
 
     /// Open the environment editor sheet.
     pub fn open_env_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ws) = &self.ws else {
-            self.toast("Open a collection first", cx);
+            self.toast("Open a project first", cx);
             return;
         };
         if self.env_panel.editor.is_some() {

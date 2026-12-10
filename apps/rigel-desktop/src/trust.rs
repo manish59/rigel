@@ -12,10 +12,10 @@ use rigel_workspace::TrustStore;
 
 /// Banner shown above an untrusted collection.
 pub const BANNER: &str = "Restricted mode: scripts are skipped and request-level proxy, TLS and \
-file settings are ignored until you trust this collection.";
+file settings are ignored until you trust this project.";
 
 /// Label of the banner's action button.
-pub const TRUST_BUTTON: &str = "Trust this collection";
+pub const TRUST_BUTTON: &str = "Trust this project";
 
 /// The trust store: `RIGEL_TRUST_FILE` if set (same as the CLI), else the app config directory.
 pub fn store() -> Option<TrustStore> {

@@ -172,7 +172,7 @@ impl ScriptsPanel {
                             )
                         }))
                         .child(div().w(s(12.)))
-                        .child(label("into a run value", p))
+                        .child(label("and pass it to the next steps", p))
                         .child(div().flex_1())
                         .child(opt(("ex-del", i), "Remove", false, p).on_click(cx.listener(
                             move |this, _, _, cx| {

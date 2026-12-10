@@ -293,7 +293,7 @@ impl AppView {
         else {
             return Err("nothing to export".into());
         };
-        let root = self.root().ok_or("no collection is open")?;
+        let root = self.root().ok_or("no project is open")?;
         let req = rigel_workspace::load_request(&root.join(path)).map_err(|e| e.to_string())?;
         let f = ReqFormat::ALL
             .get(*choice)
@@ -336,7 +336,7 @@ impl AppView {
                     export_workspace(&roots, format, &dir).map(|r| {
                         (
                             format!(
-                                "Exported {} collections to {} (secrets left blank)",
+                                "Exported {} folders to {} (secrets left blank)",
                                 r.collections,
                                 r.dir.display()
                             ),
@@ -407,7 +407,7 @@ impl AppView {
         };
         let note = match &d.target {
             ExportTarget::Workspace => format!(
-                "One export per collection ({}) plus {DUMP_FILE}, a Postman data dump that \
+                "One export per folder ({}) plus {DUMP_FILE}, a Postman data dump that \
                  Import reads back. Passwords, tokens, keys and usernames are left blank; \
                  {{{{variables}}}} are kept.",
                 self.wsh.view.as_ref().map_or(0, |v| v.members.len())

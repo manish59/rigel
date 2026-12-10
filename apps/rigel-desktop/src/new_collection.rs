@@ -235,7 +235,7 @@ pub fn create(parent: &Path, name: &str, git: bool, template: Template) -> Resul
                     warning = Some(format!("Could not write .gitattributes: {e}"));
                 }
             }
-            Err(e) => warning = Some(format!("Collection created, but git init failed: {e}")),
+            Err(e) => warning = Some(format!("Folder created, but git init failed: {e}")),
         }
     }
     crate::trust::WorkspaceTrust::trust_created(&root);
@@ -255,7 +255,7 @@ impl AppView {
         self.close_palette(window, cx);
         let name = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Collection name")
+                .placeholder("Folder name")
                 .default_value(DEFAULT_NAME)
         });
         let sub = cx.subscribe_in(
@@ -521,8 +521,8 @@ impl AppView {
         let name = d.name.read(cx).value().trim().to_owned();
         if name.is_empty() {
             d.error = Some(match d.kind {
-                Kind::Collection => "Give the collection a name.".into(),
-                _ => "Give the project a name.".into(),
+                Kind::Collection => "Give the folder a name.".into(),
+                _ => "Give the folder a name.".into(),
             });
             cx.notify();
             return;
@@ -631,8 +631,8 @@ impl AppView {
         let (title, intro, create_label) = if scratch {
             (
                 "Save scratch requests",
-                "Your scratch requests move into a new collection: pick the project it goes in, \
-                 or a folder for a new project. Or add them to a collection you already have.",
+                "Your scratch requests move into a new folder: pick the project it goes in, \
+                 or a folder for a new project. Or add them to a folder you already have.",
                 "Create and save",
             )
         } else if is_import {
@@ -646,17 +646,17 @@ impl AppView {
         } else if is_project {
             (
                 "New project",
-                "A project is one app: its environments, connections and collections, in one \
+                "A project is one app: its environments, connections and folders, in one \
                  folder you can keep in git. It starts with a green `local` environment pointing \
-                 at your app, and a first collection.",
+                 at your app, and a first folder.",
                 "Create project",
             )
         } else {
             (
-                "New collection",
+                "New folder",
                 "Start empty, or from a template for the kind of testing you want to do. Every \
                  template is documented and runs as it is.",
-                "Create collection",
+                "Create folder",
             )
         };
         let picker = (!scratch && !is_import).then(|| self.render_template_picker(cx));
@@ -739,7 +739,7 @@ impl AppView {
                     if is_import {
                         "Or a new project"
                     } else {
-                        "New collection"
+                        "New folder"
                     },
                     p,
                 ))
@@ -910,7 +910,7 @@ impl AppView {
                                         row.child(
                                             button(
                                                 "nc-existing",
-                                                "Existing collection…",
+                                                "Existing folder…",
                                                 Some("folder-open"),
                                                 BtnKind::Ghost,
                                                 BtnSize::Md,
@@ -1205,7 +1205,7 @@ mod tests {
         });
         assert_eq!(name, DEFAULT_NAME);
         cx.update(|window, app| view.update(app, |v, cx| v.create_new_collection(window, cx)));
-        crate::e2e_tests::wait_until_opened(cx, &view, "the new collection to open", |v| {
+        crate::e2e_tests::wait_until_opened(cx, &view, "the new folder to open", |v| {
             v.ws.is_some() && !v.tabs.is_empty()
         });
         let root =
@@ -1314,7 +1314,7 @@ mod tests {
             assert_eq!(d.name.read(cx).value(), "Chained CRUD flow");
         });
         cx.update(|window, app| view.update(app, |v, cx| v.create_new_collection(window, cx)));
-        crate::e2e_tests::wait_until(cx, "the template collection to open", |c| {
+        crate::e2e_tests::wait_until(cx, "the template folder to open", |c| {
             view.read_with(c, |v, _| v.ws.is_some() && !v.tabs.is_empty())
         });
         let root = rigel_model::portable::canonicalize(
@@ -1516,7 +1516,7 @@ mod tests {
             "nothing written yet"
         );
         cx.update(|window, app| view.update(app, |v, cx| v.create_new_collection(window, cx)));
-        crate::e2e_tests::wait_until_opened(cx, &view, "the imported collection to open", |v| {
+        crate::e2e_tests::wait_until_opened(cx, &view, "the imported folder to open", |v| {
             v.ws.is_some()
         });
         let project = dir.path().join("shop-api");

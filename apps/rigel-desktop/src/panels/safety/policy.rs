@@ -10,12 +10,12 @@ use rigel_policy::{Level, Loaded, Policy, PolicyGuard, RunContext, Severity};
 /// Starter text for a new `.rigel/policy.toml`.
 pub const TEMPLATE: &str = "\
 version = 1
-name = \"Collection policy\"
+name = \"Folder policy\"
 
-# A collection policy can only add restrictions to an org policy.
+# A folder policy can only add restrictions to an org policy.
 [[rule]]
 id = \"no-private-networks\"
-description = \"Never reach internal addresses from this collection\"
+description = \"Never reach internal addresses from this project\"
 no_private_networks = true
 
 [[rule]]

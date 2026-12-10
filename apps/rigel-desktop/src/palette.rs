@@ -46,7 +46,7 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.open_new_project(w, cx),
     },
     Cmd {
-        title: "New collection…",
+        title: "New folder…",
         keys: "",
         run: |a, w, cx| a.open_new_collection(w, cx),
     },
@@ -87,7 +87,7 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.new_scratch(w, cx),
     },
     Cmd {
-        title: "Runner: run collection…",
+        title: "Runner: run the project or a folder…",
         keys: "secondary-alt-R",
         run: |a, w, cx| a.toggle_tool(Tool::Runner, w, cx),
     },
@@ -97,7 +97,7 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.toggle_tool(Tool::Runs, w, cx),
     },
     Cmd {
-        title: "Load test: performance test a request, folder or collection",
+        title: "Load test: performance test a request, folder or project",
         keys: "secondary-alt-L",
         run: |a, w, cx| a.toggle_tool(Tool::Load, w, cx),
     },
@@ -112,7 +112,7 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.toggle_tool(Tool::Console, w, cx),
     },
     Cmd {
-        title: "Collection: settings",
+        title: "Folder settings…",
         keys: "",
         run: |a, w, cx| a.toggle_tool(Tool::Settings, w, cx),
     },
@@ -152,12 +152,12 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.toggle_tool(Tool::Examples, w, cx),
     },
     Cmd {
-        title: "Import collection…",
+        title: "Import…",
         keys: "secondary-shift-I",
         run: |a, w, cx| a.toggle_tool(Tool::Import, w, cx),
     },
     Cmd {
-        title: "Export collection…",
+        title: "Export folder…",
         keys: "secondary-shift-E",
         run: |a, w, cx| a.toggle_tool(Tool::Export, w, cx),
     },
@@ -396,7 +396,7 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, _, cx| a.zoom_ui(0, cx),
     },
     Cmd {
-        title: "Revalidate collection from disk",
+        title: "Revalidate the project from disk",
         keys: "",
         run: |a, _, cx| a.revalidate(cx),
     },
@@ -404,16 +404,6 @@ pub const COMMANDS: &[Cmd] = &[
         title: "Import cURL from clipboard",
         keys: "",
         run: |a, w, cx| a.import_curl_clipboard(w, cx),
-    },
-    Cmd {
-        title: "Next collection",
-        keys: crate::actions::NEXT_COLLECTION_KEYS,
-        run: |a, w, cx| a.step_collection(1, w, cx),
-    },
-    Cmd {
-        title: "Previous collection",
-        keys: crate::actions::PREV_COLLECTION_KEYS,
-        run: |a, w, cx| a.step_collection(-1, w, cx),
     },
     Cmd {
         title: "Show welcome screen",
@@ -538,8 +528,8 @@ struct Entry {
 enum Go {
     /// Run a command from [`COMMANDS`].
     Cmd(Run),
-    /// Activate collection tab `n`.
-    Collection(usize),
+    /// Open a recent project.
+    Project(std::path::PathBuf),
 }
 
 /// Palette state.
@@ -598,16 +588,18 @@ impl AppView {
             .as_ref()
             .map(|p| p.input.read(cx).value().to_string())
             .unwrap_or_default();
-        // "Switch to <name>", one per collection tab (see `coll_tabs.rs`).
-        let tabs = &self.settings.open_collections;
-        let switch = tabs
+        // "Open project <name>", one per recent project (see `coll_tabs.rs`).
+        let here = self.ws.as_ref().map(|w| w.project.project_root.clone());
+        let switch = self
+            .settings
+            .recent_projects
             .iter()
-            .enumerate()
-            .filter(|_| tabs.len() > 1)
-            .map(|(i, c)| Entry {
-                title: format!("Switch to {}", c.name).into(),
+            .filter(|r| here.as_ref() != Some(*r))
+            .take(8)
+            .map(|r| Entry {
+                title: format!("Open project {}", crate::open_ui::folder_name(r)).into(),
                 keys: "",
-                run: Go::Collection(i),
+                run: Go::Project(r.clone()),
             });
         let mut v: Vec<(u32, Entry)> = COMMANDS
             .iter()
@@ -632,7 +624,7 @@ impl AppView {
         self.close_palette(window, cx);
         match cmd.run {
             Go::Cmd(run) => run(self, window, cx),
-            Go::Collection(ix) => self.switch_collection(ix, window, cx),
+            Go::Project(root) => self.open_workspace_folder(root, window, cx),
         }
     }
 

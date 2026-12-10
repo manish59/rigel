@@ -88,7 +88,7 @@ impl AppView {
         let ws = self.ws.as_ref()?;
         Some(sidecar_path(&rigel_workspace::session_file(
             &self.cache_dir,
-            &ws.root,
+            &ws.project.project_root,
         )))
     }
 

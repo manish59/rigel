@@ -1580,7 +1580,7 @@ impl EnvEditor {
     fn usages_pane(&self, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (name, st) = self.usages.as_ref()?;
         let body: AnyElement = match st {
-            UsageState::Loading => div().child("Scanning collection…").into_any_element(),
+            UsageState::Loading => div().child("Scanning the project…").into_any_element(),
             UsageState::Failed(e) => div()
                 .text_color(p.c(p.err))
                 .child(e.clone())
@@ -1957,7 +1957,7 @@ impl Render for EnvEditor {
                         div()
                             .text_size(s(font::S))
                             .text_color(p.c(p.faint))
-                            .child("Shared by every collection of the project"),
+                            .child("Shared by every folder of the project"),
                     ),
             )
             .child(self.toolbar(p, cx))

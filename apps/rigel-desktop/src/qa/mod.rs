@@ -795,7 +795,7 @@ impl Qa {
         let want = root.clone();
         self.act(cx, move |v, w, cx| v.open_workspace(root, w, cx));
         let ok = self
-            .wait(cx, "the collection to open", 30, |v, _| {
+            .wait(cx, "the project to open", 30, |v, _| {
                 v.opening.is_none() && v.ws.as_ref().is_some_and(|w| same(&w.root, &want))
             })
             .await;

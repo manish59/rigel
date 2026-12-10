@@ -18,7 +18,7 @@ pub fn cases() -> Vec<Case> {
         ("B1.6", "Sidebar: filter", b1_6),
         (
             "B1.7",
-            "Workspace view: the filter searches every collection",
+            "Workspace view: the filter searches every folder",
             super::ws::b1_7
         ),
         ("B2.1", "Tabs: open, pin, reorder, close others", b2_1),
@@ -26,10 +26,10 @@ pub fn cases() -> Vec<Case> {
         ("B2.3", "Tabs: closing an unsaved tab asks first", b2_3),
         (
             "B3.1",
-            "Session restore after quit: tabs, drafts, collection",
+            "Session restore after quit: tabs, drafts, folder",
             b3_1
         ),
-        ("B4.1", "Collection settings: every tab", b4_1),
+        ("B4.1", "Folder settings: every tab", b4_1),
         ("B4.2", "Folder settings", b4_2),
         ("B5.1", "Request docs (Markdown)", b5_1),
     ]
@@ -459,7 +459,7 @@ async fn b3_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
         q.relaunch();
         return;
     }
-    q.wait(cx, "the collection to reopen", 20, |v, _| {
+    q.wait(cx, "the project to reopen", 20, |v, _| {
         v.ws.is_some() && v.opening.is_none()
     })
     .await;
@@ -509,7 +509,7 @@ async fn b4_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
         .flatten()
         .unwrap_or_default();
     q.check(
-        format!("collection settings tabs ({titles:?})"),
+        format!("folder settings tabs ({titles:?})"),
         ["Variables", "Auth", "Scripts", "Fixtures", "Integrations"]
             .iter()
             .all(|t| titles.contains(t)),

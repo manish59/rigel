@@ -25,7 +25,7 @@ use super::import::{ImportEvent, ImportView};
 use super::inbox::InboxView;
 use super::load::{LoadContext, LoadView};
 use super::protocols::Protocols;
-use super::runner::RunnerView;
+use super::runner::{RunnerEvent, RunnerView};
 use super::runs::{RunsContext, RunsView};
 use super::safety::{SafetyEvent, SafetyView};
 use super::traffic::{
@@ -103,7 +103,7 @@ pub enum Tool {
 impl Tool {
     fn title(self) -> &'static str {
         match self {
-            Tool::Runner => "Collection runner",
+            Tool::Runner => "Runner",
             Tool::Runs => "Runs",
             Tool::Load => "Load test",
             Tool::History => "History",
@@ -387,7 +387,7 @@ impl AppView {
                 | Tool::Vcs
         );
         if needs_ws && self.ws.is_none() {
-            self.toast("Open a collection first", cx);
+            self.toast("Open a project first", cx);
             return;
         }
         if matches!(tool, Tool::Codegen | Tool::Examples) && self.active_live().is_none() {
@@ -403,7 +403,8 @@ impl AppView {
             Tool::Console => self.tools.open = Some(Tool::Console),
             Tool::History => self.open_history(window, cx),
             Tool::Import => self.open_import(window, cx),
-            Tool::Runner | Tool::Export => self.open_with_collection(tool, None, window, cx),
+            Tool::Runner => self.open_runner(None, window, cx),
+            Tool::Export => self.open_with_collection(tool, window, cx),
             Tool::Runs => self.open_runs(cx),
             Tool::Load => self.open_load(None, window, cx),
             Tool::Codegen => self.open_codegen(window, cx),
@@ -455,7 +456,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
-            self.toast("Open a collection first", cx);
+            self.toast("Open a project first", cx);
             return;
         };
         self.close_tool(cx);
@@ -475,7 +476,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
-            self.toast("Open a collection first", cx);
+            self.toast("Open a project first", cx);
             return;
         };
         let view = match self.tools.spec.clone() {
@@ -512,13 +513,7 @@ impl AppView {
             scopes: scopes.clone(),
             trusted: ws.trust.level() == rigel_engine::Trust::Full,
         });
-        let others: Vec<std::path::PathBuf> = self
-            .settings
-            .open_collections
-            .iter()
-            .map(|c| c.path.clone())
-            .chain(self.settings.recent.iter().cloned())
-            .collect();
+        let others: Vec<std::path::PathBuf> = self.settings.recent.to_vec();
         self.tools
             .conns
             .update(cx, |v, cx| v.open(here, others, scopes.local, cx));
@@ -549,7 +544,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         if self.ws.is_none() {
-            self.toast("Open a collection first", cx);
+            self.toast("Open a project first", cx);
             return;
         }
         let target = target.or_else(super::load::take_preselect);
@@ -634,7 +629,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
-            self.toast("Open a collection first", cx);
+            self.toast("Open a project first", cx);
             return;
         };
         if self.tools.loading {
@@ -885,41 +880,76 @@ impl AppView {
         .detach();
     }
 
-    /// Sidebar "Run folder…" / "Run collection…": open the runner on `folder` (`None`: the
-    /// whole collection), replacing whatever tool is open.
+    /// "Run folder…" / Runner: open the runner on `folder` of the current top-level folder
+    /// (`None`: all of it; the whole project when it has none), replacing any open tool.
     pub fn open_runner(
         &mut self,
         folder: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
+            self.toast("Open a project first", cx);
+            return;
+        };
+        let target = if self.has_folder() {
+            super::runner::Target::Folder { root, only: folder }
+        } else {
+            super::runner::Target::Project
+        };
+        self.open_runner_on(target, window, cx);
+    }
+
+    /// Open request `path` of whichever top-level folder has it (current one first): the
+    /// runner's "Pick a step to pass it".
+    fn open_step(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let here = self.ws.as_ref().map(|w| w.root.clone());
+        let others = self
+            .wsh
+            .view
+            .as_ref()
+            .map(|v| v.members.iter().map(|m| m.root.clone()).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let root = here
+            .into_iter()
+            .chain(others)
+            .find(|r| r.join(path).is_file());
+        if let Some(root) = root {
+            self.switch_folder(&root, cx);
+        }
+        self.open_request(path, window, cx);
+    }
+
+    /// Open the Runner on `target`: the whole project, a top-level folder, a folder or a
+    /// request (ADR 0035). Every top-level folder is loaded off the UI thread, so the
+    /// picker can switch between them.
+    pub fn open_runner_on(
+        &mut self,
+        target: super::runner::Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.ws.is_none() {
-            self.toast("Open a collection first", cx);
+            self.toast("Open a project first", cx);
             return;
         }
         if self.tools.loading {
+            return;
+        }
+        let roots: Vec<std::path::PathBuf> = self
+            .wsh
+            .view
+            .as_ref()
+            .map(|v| v.members.iter().map(|m| m.root.clone()).collect())
+            .unwrap_or_default();
+        if roots.is_empty() {
+            self.toast("Nothing to run yet: add a request first", cx);
             return;
         }
         self.close_tool(cx);
         self.git_panel = None;
         // The menu that asked is gone: keep the keyboard on the window (⌥⌘R, Esc).
         window.focus(&self.focus);
-        self.open_with_collection(Tool::Runner, folder, window, cx);
-        cx.notify();
-    }
-
-    /// Runner and Export need the whole collection: load it off the UI thread. The runner
-    /// starts on `folder` (`None`: the whole collection).
-    fn open_with_collection(
-        &mut self,
-        tool: Tool,
-        folder: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
-            return;
-        };
         let env_name = self
             .ws
             .as_ref()
@@ -930,6 +960,75 @@ impl AppView {
             .as_ref()
             .map(|w| w.trust.level())
             .unwrap_or_default();
+        self.tools.loading = true;
+        let job = runtime().spawn_blocking(move || {
+            roots
+                .into_iter()
+                .map(|root| {
+                    rigel_model::fs::load_collection(&root)
+                        .map(|c| super::runner::Part {
+                            root: root.clone(),
+                            collection: Arc::new(c),
+                        })
+                        .map_err(|e| format!("{}: {e}", root.display()))
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let res = job.await.map_err(|e| e.to_string());
+            this.update_in(cx, |this, window, cx| {
+                this.tools.loading = false;
+                let loaded = match res {
+                    Ok(l) => l,
+                    Err(e) => {
+                        this.toast_error(format!("Cannot load the project: {e}"), cx);
+                        return;
+                    }
+                };
+                let mut parts = Vec::new();
+                for r in loaded {
+                    match r {
+                        Ok(p) => parts.push(p),
+                        // One unreadable folder does not stop the others from running.
+                        Err(e) => this.toast_error(format!("Cannot load a folder: {e}"), cx),
+                    }
+                }
+                let Some(runner) =
+                    super::runner::RunnerView::new_project(parts, target, trust, env_name)
+                else {
+                    return;
+                };
+                this.close_tool(cx);
+                let view = cx.new(|_| runner);
+                // The missing-value check's buttons (`RunnerEvent`).
+                this.tools.sub = Some(cx.subscribe_in(
+                    &view,
+                    window,
+                    |this: &mut Self, _, ev: &RunnerEvent, window, cx| match ev {
+                        RunnerEvent::AddToEnvironment(name) => {
+                            this.create_variable(name, window, cx)
+                        }
+                        RunnerEvent::OpenStep(path) => {
+                            this.close_tool(cx);
+                            this.open_step(path, window, cx);
+                        }
+                    },
+                ));
+                this.tools.runner = Some(view);
+                this.tools.open = Some(Tool::Runner);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Export needs the whole current folder: load it off the UI thread.
+    fn open_with_collection(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
+            return;
+        };
         self.tools.loading = true;
         let r2 = root.clone();
         let job = runtime().spawn_blocking(move || rigel_model::fs::load_collection(&r2));
@@ -943,30 +1042,21 @@ impl AppView {
                 let c: Collection = match res {
                     Ok(c) => c,
                     Err(e) => {
-                        this.toast_error(format!("Cannot load the collection: {e}"), cx);
+                        this.toast_error(format!("Cannot load the project: {e}"), cx);
                         return;
                     }
                 };
                 this.close_tool(cx);
-                if tool == Tool::Runner {
-                    let c = Arc::new(c);
-                    let view = cx.new(|_| RunnerView::new(c, root, trust, env_name));
-                    if folder.is_some() {
-                        view.update(cx, |v, cx| v.select_path(folder, cx));
-                    }
-                    this.tools.runner = Some(view);
-                } else {
-                    let view = cx.new(|_| ExportView::new(c));
-                    this.tools.sub = Some(cx.subscribe_in(
-                        &view,
-                        window,
-                        |this: &mut Self, _, _: &ExportEvent, window, cx| {
-                            window.focus(&this.focus);
-                            this.close_tool(cx);
-                        },
-                    ));
-                    this.tools.export = Some(view);
-                }
+                let view = cx.new(|_| ExportView::new(c));
+                this.tools.sub = Some(cx.subscribe_in(
+                    &view,
+                    window,
+                    |this: &mut Self, _, _: &ExportEvent, window, cx| {
+                        window.focus(&this.focus);
+                        this.close_tool(cx);
+                    },
+                ));
+                this.tools.export = Some(view);
                 this.tools.open = Some(tool);
                 cx.notify();
             })

@@ -719,7 +719,7 @@ impl DatabaseView {
                     match *uses {
                         0 => format!("No request uses {old}."),
                         n => format!(
-                            "{} {old} in this collection and will be updated to {new}.",
+                            "{} {old} in this project and will be updated to {new}.",
                             requests(n)
                         ),
                     }

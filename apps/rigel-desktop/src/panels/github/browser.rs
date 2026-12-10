@@ -76,7 +76,7 @@ pub fn resolve_collection(
         .iter()
         .find(|c| c.kind == rigel_vcs::CollectionKind::Rigel)
         .map(|c| repo_root.join(&c.path))
-        .ok_or_else(|| format!("No Rigel collection found in {}", dir.display()))
+        .ok_or_else(|| format!("No Rigel project found in {}", dir.display()))
 }
 
 #[cfg(test)]

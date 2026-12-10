@@ -1,5 +1,7 @@
-//! Sidebar: collection tree, filter, inline rename, drag to reorder, and the
-//! context-menu operations. All edits go through `ops` (`rigel_model::fs`).
+//! Sidebar rows of the project tree (filter, inline rename, drag to reorder or move,
+//! context-menu operations; `ws_view.rs` lays them out) and the scratch sidebar. All
+//! edits go through `ops` (`rigel_model::fs`) on the current top-level folder; a row of
+//! another top-level folder makes that folder current first.
 
 use gpui::prelude::*;
 use gpui::{
@@ -19,6 +21,8 @@ use crate::ui::{icon_btn, label};
 /// Drag payload for a sidebar row.
 #[derive(Clone)]
 pub struct DragRow {
+    /// Root of the top-level folder the row belongs to.
+    root: std::path::PathBuf,
     path: String,
     is_folder: bool,
     label: SharedString,
@@ -118,7 +122,7 @@ impl AppView {
                             .flex_basis(s(110.))
                             .max_w_full()
                             .min_w(s(110.))
-                            .child(label("Collection", p).whitespace_nowrap())
+                            .child(label("Scratch", p).whitespace_nowrap())
                             .child(
                                 div()
                                     .truncate()
@@ -134,24 +138,26 @@ impl AppView {
                             .flex_none()
                             .gap(s(2.))
                             .child(
-                                icon_btn("sb-import", "@import", "Import a collection (⇧⌘I)", p)
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                                icon_btn("sb-import", "@import", "Import… (⇧⌘I)", p).on_click(
+                                    cx.listener(|this, _, window, cx| {
                                         this.toggle_tool(
                                             crate::panels::host::Tool::Import,
                                             window,
                                             cx,
                                         )
-                                    })),
+                                    }),
+                                ),
                             )
                             .child(
-                                icon_btn("sb-settings", "@settings", "Collection settings", p)
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                                icon_btn("sb-settings", "@settings", "Settings", p).on_click(
+                                    cx.listener(|this, _, window, cx| {
                                         this.toggle_tool(
                                             crate::panels::host::Tool::Settings,
                                             window,
                                             cx,
                                         )
-                                    })),
+                                    }),
+                                ),
                             )
                             .child(
                                 icon_btn("sb-new-req", "@file-plus", "New request (⌘N)", p)
@@ -176,8 +182,6 @@ impl AppView {
                             ),
                     ),
             )
-            // Workspace | Collection, when the collection belongs to a workspace.
-            .children(self.view_toggle(cx))
             .child(
                 div().px(s(10.)).pb(s(6.)).child(
                     div()
@@ -273,8 +277,8 @@ impl AppView {
             )
     }
 
-    /// Row `ix` of the open collection, `indent` levels deeper than its depth (the
-    /// workspace view nests it under its collection node).
+    /// Row `ix` of the current top-level folder, `indent` levels deeper than its depth
+    /// (the project tree nests it under its top-level folder).
     pub(crate) fn sidebar_row(
         &self,
         ix: usize,
@@ -282,31 +286,55 @@ impl AppView {
         indent: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let p = pal(cx);
         let row = &self.rows[ix];
+        self.tree_row(("row", ix), row, None, active_src, indent, cx)
+    }
+
+    /// A folder or request row: of the current top-level folder (`member` `None`), or of
+    /// member `member` (any action makes that folder current first).
+    pub(crate) fn tree_row(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        row: &crate::app::Row,
+        member: Option<usize>,
+        active_src: &str,
+        indent: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = pal(cx);
         let depth = row.depth + indent;
         let pad = s(6. + depth as f32 * 14.);
         let path = row.path.to_string();
         let is_folder = matches!(row.kind, RowKind::Folder { .. });
+        let root = match member {
+            Some(i) => self.ws_member_root(i),
+            None => self.ws.as_ref().map(|w| w.root.clone()),
+        }
+        .unwrap_or_default();
+        let here = member.is_none();
         let renaming = self
             .rename
             .as_ref()
-            .filter(|r| r.tab.is_none() && r.path == row.path)
+            .filter(|r| here && r.tab.is_none() && r.path == row.path)
             .map(|r| r.input.clone());
-        let selected = !is_folder && active_src == row.path.as_ref();
+        let active_folder = self.tabs.get(self.active).and_then(|t| t.folder.as_ref());
+        let selected =
+            !is_folder && active_src == row.path.as_ref() && active_folder == Some(&root);
         // The row a context menu belongs to stays highlighted while it is open.
-        let menu_target = matches!(
-            self.menu.as_ref().map(|m| &m.target),
-            Some(MenuTarget::Row { path, .. }) if *path == row.path
-        );
+        let menu_target = here
+            && matches!(
+                self.menu.as_ref().map(|m| &m.target),
+                Some(MenuTarget::Row { path, .. }) if *path == row.path
+            );
         let drag = DragRow {
+            root,
             path: row.path.to_string(),
             is_folder,
             label: row.label.clone(),
         };
         let (p1, p2) = (path.clone(), path.clone());
 
-        let base = crate::qa::idiv(("row", ix))
+        let base = crate::qa::idiv(id)
             .flex()
             .items_center()
             .h(s(crate::theme::row_h()))
@@ -348,12 +376,19 @@ impl AppView {
             .drag_over::<DragRow>(move |d, _, _, _| d.border_color(p.c(p.accent)))
             .on_drag(drag, |d, _, _, cx| cx.new(|_| DragGhost(d.label.clone())))
             .on_drop(cx.listener(move |this, d: &DragRow, _, cx| {
+                if let Some(i) = member {
+                    this.with_member(i, cx);
+                }
                 this.drop_on(d, &p1, is_folder, cx);
             }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
+                    // The row's folder becomes current, so the menu acts on it.
+                    if let Some(i) = member {
+                        this.with_member(i, cx);
+                    }
                     this.menu = Some(CtxMenu {
                         pos: e.position,
                         target: MenuTarget::Row {
@@ -408,6 +443,10 @@ impl AppView {
         match &row.kind {
             RowKind::Folder { open, count } => base
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(i) = member {
+                        this.ws_toggle_folder(i, &path, cx);
+                        return;
+                    }
                     if !this.expanded.remove(&path) {
                         this.expanded.insert(path.clone());
                     }
@@ -437,8 +476,9 @@ impl AppView {
                 )
                 .into_any_element(),
             RowKind::Req { method } => base
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_request(&path, window, cx);
+                .on_click(cx.listener(move |this, _, window, cx| match member {
+                    Some(i) => this.ws_open_request(i, &path, window, cx),
+                    None => this.open_request(&path, window, cx),
                 }))
                 .child(method_badge(method, p, 36.))
                 .child(label_el)
@@ -482,8 +522,13 @@ impl AppView {
             self.new_blank_tab(window, cx);
             return;
         }
-        let Some(root) = self.root().map(|r| r.to_owned()) else {
-            return;
+        // A project without top-level folders gets its first one (ADR 0035).
+        let root = match self.ensure_folder(cx) {
+            Ok(r) => r,
+            Err(e) => {
+                self.toast_error(e, cx);
+                return;
+            }
         };
         match ops::new_request(
             &root,
@@ -509,7 +554,7 @@ impl AppView {
         if self.is_scratch() {
             self.toast(
                 format!(
-                    "Save your scratch requests to a collection first ({}S)",
+                    "Save your scratch requests to a project first ({}S)",
                     crate::ui::mod_key()
                 ),
                 cx,
@@ -760,6 +805,19 @@ impl AppView {
         let Some(root) = self.root().map(|r| r.to_owned()) else {
             return;
         };
+        if d.root != root {
+            // From another top-level folder: the file (or folder) moves across.
+            let dest = if target_is_folder {
+                target.to_owned()
+            } else {
+                target
+                    .rsplit_once('/')
+                    .map(|(a, _)| a.to_owned())
+                    .unwrap_or_default()
+            };
+            self.move_across(&d.root, &d.path, &dest, cx);
+            return;
+        }
         if d.path == target {
             return;
         }
@@ -807,6 +865,54 @@ impl AppView {
             Ok(()) => self.revalidate(cx),
             Err(e) => self.toast_error(e, cx),
         }
+    }
+
+    /// Move `path` of the top-level folder `from` into folder `dest` of the current one.
+    /// Its open tabs follow; references to it inside `from` are not rewritten.
+    fn move_across(
+        &mut self,
+        from: &std::path::Path,
+        path: &str,
+        dest: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.root().map(|r| r.to_owned()) else {
+            return;
+        };
+        let name = path.rsplit('/').next().unwrap_or(path).to_owned();
+        let to = if dest.is_empty() {
+            name.clone()
+        } else {
+            format!("{dest}/{name}")
+        };
+        let target = root.join(&to);
+        if target.exists() {
+            self.toast_error(format!("{to} already exists here"), cx);
+            return;
+        }
+        if let Err(e) = std::fs::rename(from.join(path), &target) {
+            self.toast_error(format!("Cannot move {name}: {e}"), cx);
+            return;
+        }
+        for t in self
+            .tabs
+            .iter_mut()
+            .filter(|t| t.folder.as_deref() == Some(from))
+        {
+            if let Some(n) = t
+                .src
+                .as_deref()
+                .and_then(|s| crate::model::remap_path(s, path, &to))
+            {
+                t.src = Some(n);
+                t.folder = Some(root.clone());
+            }
+        }
+        if !dest.is_empty() {
+            self.expanded.insert(dest.to_owned());
+        }
+        self.schedule_session_save(cx);
+        self.revalidate(cx);
     }
 
     fn sibling_paths(&self, parent: &str) -> Vec<ops::Sibling> {

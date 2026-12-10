@@ -193,8 +193,7 @@ impl FormInputs {
 }
 
 /// Status when the window has no collection to read `databases/` from.
-const NO_COLLECTION: &str =
-    "Open a collection first: connections are saved in its databases/ folder";
+const NO_COLLECTION: &str = "Open a project first: connections are saved in its databases/ folder";
 
 /// Write a connection (blocking): SQLite files first (created when asked), then secrets to
 /// the keychain, then environment values, then `databases/<name>.toml`. The collection
@@ -2282,7 +2281,7 @@ impl DatabaseView {
         let body: AnyElement = if self.conns.is_empty() {
             empty_state(
                 "No connections",
-                "Add one with New connection, or put a file in databases/ in the collection.",
+                "Add one with New connection, or put a file in databases/ in the project.",
                 p,
             )
             .into_any_element()
@@ -3073,7 +3072,7 @@ impl DatabaseView {
                             "db-new-env-add",
                             "Add",
                             "Add a tab with this environment's own values (the environment \
-                             is created on Save when the collection lacks it)",
+                             is created on Save when the project lacks it)",
                             true,
                             p,
                         )
@@ -3293,7 +3292,7 @@ impl DatabaseView {
             }
             "sqlite" => {
                 "The file opens read-only until you allow writes. A relative path is taken \
-                 from the collection folder."
+                 from the folder."
             }
             "dynamodb" => {
                 "Credentials come from the AWS profile, or from AWS_ACCESS_KEY_ID / \
@@ -3405,7 +3404,7 @@ impl DatabaseView {
                                  saved values; renaming updates every request that uses it.",
                                     e.name
                                 ),
-                                None => "Saved as databases/<name>.toml in the collection. \
+                                None => "Saved as databases/<name>.toml in the project. \
                                      Read-only until you allow writes."
                                     .to_owned(),
                             }),
@@ -3420,8 +3419,8 @@ impl DatabaseView {
                         .child(
                             Self::btn(
                                 "db-copy-from",
-                                "Copy from another collection…",
-                                "Start from a connection of a recent collection (credentials \
+                                "Copy from another project…",
+                                "Start from a connection of a recent project (credentials \
                                  are never copied)",
                                 false,
                                 p,
@@ -4062,7 +4061,7 @@ impl DatabaseView {
             )
             .child(div().text_size(s(font::S)).text_color(p.c(p.muted)).child(
                 "Your credentials are saved in this computer's keychain for this \
-                         collection and environment. They are never written to the collection.",
+                         project and environment. They are never written to the project.",
             ));
         for (_, label, input) in &si.fields {
             col = col.child(
@@ -4142,7 +4141,7 @@ impl DatabaseView {
                     Self::btn(
                         "db-trust",
                         crate::trust::TRUST_BUTTON,
-                        "Trust this collection: scripts run and databases connect",
+                        "Trust this project: scripts run and databases connect",
                         true,
                         p,
                     )

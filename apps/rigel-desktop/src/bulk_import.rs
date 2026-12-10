@@ -87,7 +87,7 @@ pub fn summary_lines(plan: &BulkPlan) -> Vec<String> {
     let mut out = Vec::new();
     if !envs.is_empty() {
         out.push(format!(
-            "Environment{} {} → the project's environments/ folder, shared by every collection",
+            "Environment{} {} → the project's environments/ folder, shared by every folder",
             if envs.len() == 1 { "" } else { "s" },
             envs.join(", ")
         ));
@@ -105,7 +105,7 @@ pub fn summary_lines(plan: &BulkPlan) -> Vec<String> {
 /// The toast after an import.
 pub fn done_message(plan: &BulkPlan, into: &Path) -> String {
     let mut parts = vec![format!(
-        "Imported {} collection{} ({} requests) into {}",
+        "Imported {} folder{} ({} requests) into {}",
         plan.collections.len(),
         if plan.collections.len() == 1 { "" } else { "s" },
         plan.requests(),
@@ -247,24 +247,26 @@ impl AppView {
         cx.notify();
     }
 
-    /// Open `folder` as a workspace in Workspace view.
+    /// Open the project `folder` (or refresh its tree when it is open).
     fn bulk_open_workspace(
         &mut self,
         folder: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // An import shows what it made: Workspace view, whatever was chosen before.
-        let ws = self.settings.projects.iter_mut().find(|w| w.path == folder);
-        match ws {
-            Some(w) => w.view = crate::model::SidebarView::Workspace,
-            None => self.settings.projects.insert(
+        // Into the open project: its tree picks up the new top-level folders.
+        if self.wsh.view.as_ref().is_some_and(|v| v.root == folder) {
+            self.ws_refresh_members(cx);
+            return;
+        }
+        if !self.settings.projects.iter().any(|w| w.path == folder) {
+            self.settings.projects.insert(
                 0,
                 crate::model::WorkspacePref {
                     path: folder.clone(),
                     ..Default::default()
                 },
-            ),
+            );
         }
         self.save_settings();
         self.open_workspace_folder(folder, window, cx);
@@ -296,7 +298,7 @@ impl AppView {
                         .child(
                             div()
                                 .text_color(p.c(p.muted))
-                                .child("Finding collections and environments"),
+                                .child("Finding folders and environments"),
                         )
                         .into_any_element(),
                     false,
@@ -378,7 +380,7 @@ impl AppView {
                     let summary = summary_lines(plan);
                     (
                         format!(
-                            "Import {} collection{} ({} requests)",
+                            "Import {} folder{} ({} requests)",
                             plan.collections.len(),
                             if plan.collections.len() == 1 { "" } else { "s" },
                             plan.requests()
@@ -464,7 +466,7 @@ impl AppView {
                     .text_size(s(font::S))
                     .text_color(p.c(p.muted))
                     .child(format!(
-                        "From {what}. Each collection gets its own folder in {into_note}; \
+                        "From {what}. Each one gets its own folder in {into_note}; \
                          nothing is overwritten."
                     )),
             )
@@ -582,12 +584,12 @@ mod tests {
         assert!(lines.iter().any(|(n, r, _)| n == "Shop API" && *r == 3));
         let msg = done_message(&plan, Path::new("/x/ws"));
         assert!(
-            msg.starts_with("Imported 3 collections (6 requests) into ws"),
+            msg.starts_with("Imported 3 folders (6 requests) into ws"),
             "{msg}"
         );
         assert!(
-            msg.contains("the project's environments/ folder, shared by every collection")
-                && !msg.contains("copied to every collection"),
+            msg.contains("the project's environments/ folder, shared by every folder")
+                && !msg.contains("copied to every folder"),
             "{msg}"
         );
         assert!(msg.contains("Globals (1 variable)"), "{msg}");

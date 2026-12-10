@@ -233,7 +233,7 @@ impl ImportView {
                         cx.emit(ImportEvent::Bulk(vec![root]));
                     }
                     Ok(Err((root, false))) => {
-                        this.status = Some("Already a Rigel collection: it will be opened".into());
+                        this.status = Some("Already a Rigel project: it will be opened".into());
                         this.existing = Some(root);
                     }
                     Err(e) => this.fail(e, cx),
@@ -638,7 +638,7 @@ impl Render for ImportView {
                             .text_size(s(font::S))
                             .text_color(p.c(p.text))
                             .child(match &adds_to {
-                                Some(name) => format!("{name} (open collection)"),
+                                Some(name) => format!("{name} (open project)"),
                                 None if self.ask_project => {
                                     "A project: you pick one, or create one, next".to_owned()
                                 }

@@ -519,7 +519,7 @@ impl DatabaseView {
                         Self::btn(
                             "dbtab-new-conn",
                             "+ New connection",
-                            "Add a database connection to this collection",
+                            "Add a database connection to this project",
                             self.conns.is_empty(),
                             p,
                         )
@@ -659,8 +659,8 @@ impl DatabaseView {
                         )
                     } else {
                         format!(
-                            "This item uses databases/{name}.toml, which this collection does \
-                                 not have. Create it here, or pick one of the collection's \
+                            "This item uses databases/{name}.toml, which this project does \
+                                 not have. Create it here, or pick one of the project's \
                                  connections."
                         )
                     },

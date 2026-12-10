@@ -286,7 +286,7 @@ impl LoadView {
 
     fn target_label(&self) -> String {
         if self.target.is_empty() {
-            return "Whole collection".into();
+            return "Whole folder".into();
         }
         self.targets
             .iter()
@@ -651,7 +651,7 @@ impl LoadView {
                     .text_size(s(font::S))
                     .hover(move |st| st.bg(p.c(p.raised)))
                     .on_click(cx.listener(|this, _, _, cx| this.pick_target(String::new(), cx)))
-                    .child("Whole collection (all requests as one journey)")
+                    .child("Whole folder (all requests as one journey)")
                     .into_any_element(),
             ];
             for (i, t) in self.targets.iter().enumerate() {

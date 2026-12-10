@@ -17,7 +17,7 @@ pub const RESTRICTED: &[&str] = &[
     "Request-level proxy and TLS overrides are ignored.",
     "File bodies and multipart files are not read.",
     "External secret references (Vault, AWS, ...) are not fetched.",
-    "The collection's own policy file is not applied.",
+    "The folder's own policy file is not applied.",
 ];
 
 /// State of the Trusted folders tab.
@@ -163,20 +163,24 @@ impl SafetyView {
                                     self.ctx
                                         .collection
                                         .clone()
-                                        .unwrap_or_else(|| "This collection".into()),
+                                        .unwrap_or_else(|| "This project".into()),
                                 )),
                         )
                         .child(badge(label, p.c(col)))
                         .child(div().flex_1())
                         .child(if trusted {
-                            small_btn("trust-revoke-this", "Revoke trust", None, BtnKind::Danger, p)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.revoke_path(&r2, cx)
-                                }))
+                            small_btn(
+                                "trust-revoke-this",
+                                "Revoke trust",
+                                None,
+                                BtnKind::Danger,
+                                p,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| this.revoke_path(&r2, cx)))
                         } else {
                             small_btn(
                                 "trust-this",
-                                "Trust this collection",
+                                "Trust this project",
                                 Some("shield-check"),
                                 BtnKind::Primary,
                                 p,
@@ -196,12 +200,9 @@ impl SafetyView {
                             .flex()
                             .flex_col()
                             .gap(s(3.))
-                            .child(
-                                div()
-                                    .text_size(s(font::S))
-                                    .text_color(p.c(p.muted))
-                                    .child("Restricted mode keeps a collection from someone else safe to open:"),
-                            )
+                            .child(div().text_size(s(font::S)).text_color(p.c(p.muted)).child(
+                                "Restricted mode keeps a project from someone else safe to open:",
+                            ))
                             .children(RESTRICTED.iter().map(|t| {
                                 div()
                                     .flex()
@@ -282,7 +283,7 @@ impl SafetyView {
             empty_state_i(
                 "shield-check",
                 "No trusted folders",
-                "Collections you open from elsewhere run in restricted mode until you trust them. A trusted folder covers everything inside it.",
+                "Projects you open from elsewhere run in restricted mode until you trust them. A trusted folder covers everything inside it.",
                 None,
                 p,
             )
@@ -320,10 +321,9 @@ impl SafetyView {
                 .child(list)
                 .child(div().text_size(s(font::S)).text_color(p.c(p.faint)).child(
                     SharedString::from(match self.trust.store.as_ref() {
-                        Some(s) => format!(
-                            "Stored in {} (never inside a collection).",
-                            s.file().display()
-                        ),
+                        Some(s) => {
+                            format!("Stored in {} (never inside a project).", s.file().display())
+                        }
                         None => {
                             "No config directory is available, so trust cannot be saved.".into()
                         }

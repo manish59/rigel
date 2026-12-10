@@ -419,7 +419,7 @@ impl Render for GitPanel {
                     div()
                         .text_size(s(font::M))
                         .text_color(p.c(p.muted))
-                        .child("This collection is not inside a git repository."),
+                        .child("This project is not inside a git repository."),
                 )
                 .into_any_element();
         }
@@ -636,7 +636,7 @@ impl crate::app::AppView {
             return;
         }
         let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
-            self.toast = Some("Open a collection first".into());
+            self.toast = Some("Open a project first".into());
             cx.notify();
             return;
         };

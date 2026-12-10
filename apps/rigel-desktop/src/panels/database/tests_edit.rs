@@ -336,7 +336,7 @@ async fn delete_removes_the_file_and_keychain_entries(cx: &mut TestAppContext) {
     });
     assert_eq!(
         view.read_with(vcx, |v, _| v.tab_notice()).as_deref(),
-        Some("Connection 'lite' is not in this collection")
+        Some("Connection 'lite' is not in this project")
     );
 }
 

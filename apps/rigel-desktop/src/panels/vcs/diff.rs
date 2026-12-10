@@ -127,7 +127,7 @@ pub fn fields(fd: &FileDiff, p: Palette) -> Div {
     let col = div().flex().flex_col().flex_none();
     if fd.fields.is_empty() {
         let note = if fd.kind == "other" {
-            "Not a collection file: switch to Raw to see the text diff."
+            "Not a request file: switch to Raw to see the text diff."
         } else if fd.status == "renamed" {
             "Moved without changing any field."
         } else {

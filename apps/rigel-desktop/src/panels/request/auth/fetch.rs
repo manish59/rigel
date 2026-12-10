@@ -53,7 +53,7 @@ impl AppView {
             this.update(cx, |this, cx| {
                 let state = match res {
                     Ok(t) => {
-                        this.toast("Token stored: Send uses it for this collection", cx);
+                        this.toast("Token stored: Send uses it for this project", cx);
                         TokenState::Done(t.into())
                     }
                     Err(e) => TokenState::Failed(e),

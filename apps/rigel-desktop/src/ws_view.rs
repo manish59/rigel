@@ -1,21 +1,17 @@
-//! Project view (ADR 0029, 0030): every collection of a project in one sidebar. The code
-//! still says "workspace" for it; the window says "Project".
+//! The project tree (ADR 0035): the project is the root of the sidebar, its top-level
+//! folders are what is on disk `collections/<service>/` (a collection each), with their
+//! folders and requests below. There is no collection view and no "open collection" to
+//! manage: the code still says "workspace" and "member" for the project and its
+//! top-level folders.
 //!
-//! A workspace is a folder holding collection folders (what the open-folder chooser
-//! finds). In Workspace view the sidebar shows each collection as a top-level node
-//! (name, request count) with its folders and requests below; Collection view is the
-//! sidebar as it always was. The choice, the answer to the large-workspace prompt and
-//! the collections removed from the view are remembered per workspace folder
-//! (`settings.projects`).
-//!
-//! Only one `Workspace` (collection) is ever live, as with collection tabs: the open
-//! collection's rows are the ordinary sidebar rows (`AppView::rows`); the other
-//! collections show from their own index, loaded in the background (cached index,
-//! then a re-stat), several at a time, never on the UI thread. Clicking a request of
-//! another collection opens that collection through the ordinary open path
-//! (`AppView::open_workspace`, the same as activating its title-bar tab: drafts are
-//! parked in the session store or the Save all / Discard prompt appears), then the
-//! request. Environments, connections, trust, variables and the session follow.
+//! The open project (`AppView::ws`) holds every top-level folder: each member here has
+//! its own index, loaded in the background (cached index, then a re-stat), several at a
+//! time, never on the UI thread. The **current** folder is the folder of the active tab
+//! (or of the last sidebar action); its index is mirrored in `AppView::ws` and its rows
+//! are the ordinary sidebar rows (`AppView::rows`). Acting on a row of another folder
+//! makes that folder current first ([`AppView::switch_folder`]): instant, no tab
+//! closes, nothing is re-read. What is remembered per project (hidden folders, the last
+//! current one) is in `settings.projects`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -34,32 +30,32 @@ use rigel_workspace::{FoundCollection, WorkspaceIndex};
 use crate::app::{AppView, CtxMenu, MenuTarget, Row, RowKind};
 use crate::chrome::Act;
 use crate::exec::runtime;
-use crate::model::{SidebarView, WorkspacePref};
+use crate::model::WorkspacePref;
 use crate::open_ui::folder_name;
 use crate::sidebar_index::TreeIndex;
 use crate::theme::{font, pal, radius, s};
-use crate::ui::{BtnKind, BtnSize, button, icon, icon_btn, label};
+use crate::ui::{icon, icon_btn, label};
 
-/// A workspace with more collections than this is "large".
-pub const LARGE_COLLECTIONS: usize = 15;
-/// A workspace with more requests in all than this is "large".
-pub const LARGE_REQUESTS: usize = 3_000;
-/// Collections indexed at the same time in the background.
+/// Top-level folders indexed at the same time in the background.
 const LOAD_PARALLEL: usize = 4;
-/// Up to this many nodes over the other collections, the filter runs on the UI thread.
+/// Up to this many nodes over the other folders, the filter runs on the UI thread.
 const SYNC_FILTER_NODES: usize = 5_000;
+/// Directory name of the first top-level folder of a project that has none.
+pub const FIRST_FOLDER: &str = "api";
 
-/// One collection of the workspace.
+/// One top-level folder of the project (on disk, a collection).
 pub struct Member {
-    /// Collection root (canonical spelling).
+    /// Its root (canonical spelling).
     pub root: PathBuf,
-    /// Path below the workspace folder, `/`-separated.
+    /// Path below the project root, `/`-separated.
     pub rel: String,
-    /// Collection name (from its manifest).
+    /// Its name (from its manifest).
     pub name: String,
-    /// Its flat sidebar index once loaded (the open collection uses the live one).
+    /// Its index once loaded (the current folder's live one is `AppView::ws`).
+    pub index: Option<Arc<WorkspaceIndex>>,
+    /// Its flat sidebar index once loaded.
     pub tree: Option<Arc<TreeIndex>>,
-    /// Its expanded folders (the open collection uses `AppView::expanded`).
+    /// Its expanded folders (the current folder uses `AppView::expanded`).
     pub expanded: HashSet<String>,
     /// Being indexed in the background.
     pub loading: bool,
@@ -73,6 +69,7 @@ impl Member {
             root: f.root.clone(),
             rel: f.rel.clone(),
             name: f.name.clone(),
+            index: None,
             tree: None,
             expanded: HashSet::new(),
             loading: false,
@@ -81,15 +78,15 @@ impl Member {
     }
 }
 
-/// The open workspace.
+/// The open project's tree.
 pub struct WsView {
-    /// The workspace folder (canonical spelling).
+    /// The project root (canonical spelling).
     pub root: PathBuf,
-    /// Its collections (hidden ones left out), sorted by path.
+    /// Its top-level folders (hidden ones left out), sorted by path.
     pub members: Vec<Member>,
-    /// The search for collections hit a limit (there may be more).
+    /// The search for top-level folders hit a limit (there may be more).
     pub truncated: bool,
-    /// Expanded collection nodes (by root).
+    /// Expanded top-level folders (by root).
     pub open: HashSet<PathBuf>,
     /// Number of the newest membership (results for an older one are dropped).
     generation: u64,
@@ -101,77 +98,63 @@ impl WsView {
         self.members.iter().position(|m| m.root == root)
     }
 
-    /// Display name of the workspace folder.
+    /// Display name of the project folder.
     pub fn name(&self) -> String {
         folder_name(&self.root)
     }
 }
 
-/// A line of the workspace sidebar.
+/// A line of the project tree.
 pub enum WsItem {
-    /// A collection node (member index).
+    /// A top-level folder (member index).
     Coll(usize),
-    /// Row `n` of the open collection (`AppView::rows`).
+    /// Row `n` of the current folder (`AppView::rows`).
     Live(usize),
-    /// A row of another collection (member index, row).
+    /// A row of another top-level folder (member index, row).
     Row(usize, Row),
-    /// A note under a collection node (loading, error, empty).
+    /// A note under a top-level folder (loading, error, empty).
     Note(SharedString),
 }
 
-/// What to do once a collection has opened.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum WsAfter {
-    /// Open this request.
-    Open(String),
-    /// New request at the top level.
-    NewRequest,
-    /// New folder at the top level.
-    NewFolder,
-    /// Collection settings.
-    Settings,
-    /// The collection runner.
-    Run,
-    /// The Export dialog for the collection.
-    Export,
-}
-
-/// A collection node's context-menu action (member index).
+/// A project or top-level folder action of the tree (member index).
 #[derive(Clone, Debug)]
 pub enum WsAct {
-    /// Open the collection (it becomes the active one).
-    Open(usize),
     /// New request in it.
     NewRequest(usize),
     /// New folder in it.
     NewFolder(usize),
     /// Run it.
     Run(usize),
-    /// Its settings.
+    /// Its settings (shared auth, base URL, scripts, variables).
     Settings(usize),
-    /// Rename it (its manifest name; the folder keeps its name).
+    /// Rename it (its manifest name; the directory keeps its name).
     Rename(usize),
-    /// Show its folder in the file manager.
+    /// Show its directory in the file manager.
     Reveal(usize),
-    /// Remove it from the workspace view (nothing is deleted).
+    /// Hide it from the tree (nothing is deleted).
     Hide(usize),
     /// Export it (the Export dialog).
     Export(usize),
-    /// Export every collection of the workspace.
+    /// Export every top-level folder of the project.
     ExportWorkspace,
-    /// Export one request of the open collection.
+    /// Export one request of the current folder.
     ExportRequest(String),
+    /// A new top-level folder of the project (named inline).
+    NewTopFolder,
+    /// Run the whole project.
+    RunProject,
+    /// The project settings.
+    ProjectSettings,
 }
 
 impl WsAct {
     /// Menu icon.
     pub fn icon(&self) -> &'static str {
         match self {
-            WsAct::Open(_) => "folder-open",
             WsAct::NewRequest(_) => "file-plus",
-            WsAct::NewFolder(_) => "folder-plus",
-            WsAct::Run(_) => "play",
-            WsAct::Settings(_) => "settings",
+            WsAct::NewFolder(_) | WsAct::NewTopFolder => "folder-plus",
+            WsAct::Run(_) | WsAct::RunProject => "play",
+            WsAct::Settings(_) | WsAct::ProjectSettings => "settings",
             WsAct::Rename(_) => "pencil",
             WsAct::Reveal(_) => "external-link",
             WsAct::Hide(_) => "eye-off",
@@ -180,7 +163,7 @@ impl WsAct {
     }
 }
 
-/// The filter over the other collections.
+/// The filter over the other top-level folders.
 #[derive(Default)]
 pub(crate) struct WsFilter {
     generation: u64,
@@ -191,32 +174,30 @@ pub(crate) struct WsFilter {
     task: Option<gpui::Task<()>>,
 }
 
-/// An inline rename of a collection node.
+/// An inline rename of a top-level folder.
 pub(crate) struct CollRename {
     root: PathBuf,
     input: Entity<InputState>,
     _sub: Subscription,
 }
 
-/// Workspace-view state of the window.
+/// Project-tree state of the window.
 #[derive(Default)]
 pub struct WsHost {
-    /// The workspace of the open collection, if it belongs to one.
+    /// The open project's tree.
     pub view: Option<WsView>,
-    /// The visible lines in Workspace view.
+    /// The visible lines.
     pub items: Vec<WsItem>,
-    /// A workspace about to be entered: (folder, its collections, truncated).
+    /// A project about to be entered: (root, its top-level folders, truncated).
     want: Option<(PathBuf, Vec<FoundCollection>, bool)>,
-    /// Something to do when this collection has opened.
-    pending: Option<(PathBuf, WsAfter)>,
     pub(crate) filter: WsFilter,
     rename: Option<CollRename>,
-    /// Remove this collection's title-bar tab once another one has opened.
-    drop_tab: Option<PathBuf>,
     /// The bulk-import dialog (`bulk_import.rs`).
     pub(crate) bulk: Option<crate::bulk_import::BulkDialog>,
-    /// The workspace / request export dialog (`ws_export.rs`).
+    /// The project / request export dialog (`ws_export.rs`).
     pub(crate) export: Option<crate::ws_export::ExportDialog>,
+    /// The project settings dialog (`project_settings.rs`).
+    pub(crate) project_settings: Option<crate::project_settings::ProjectSettings>,
     next_gen: u64,
 }
 
@@ -225,31 +206,46 @@ fn count(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
-/// True when a workspace of `collections` holding `requests` is large.
-pub fn is_large(collections: usize, requests: usize) -> bool {
-    collections > LARGE_COLLECTIONS || requests > LARGE_REQUESTS
+/// Context-menu items of the project root (the tree's background).
+pub(crate) fn project_menu_items() -> Vec<(String, Act, bool)> {
+    vec![
+        ("New request".into(), Act::NewRequest(String::new()), false),
+        ("New folder".into(), Act::Ws(WsAct::NewTopFolder), false),
+        ("Run project…".into(), Act::Ws(WsAct::RunProject), false),
+        (
+            "Project settings…".into(),
+            Act::Ws(WsAct::ProjectSettings),
+            false,
+        ),
+        (
+            crate::ui::plat("Import…  (Shift+Cmd+I)"),
+            Act::Tool(crate::panels::host::Tool::Import),
+            false,
+        ),
+        (
+            "Export project…".into(),
+            Act::Ws(WsAct::ExportWorkspace),
+            false,
+        ),
+    ]
 }
 
-/// Context-menu items of collection node `i`.
+/// Context-menu items of top-level folder `i`.
 pub(crate) fn coll_menu_items(i: usize, view: &AppView) -> Vec<(String, Act, bool)> {
-    let active = view
+    let current = view
         .wsh
         .view
         .as_ref()
         .and_then(|v| v.members.get(i))
         .zip(view.ws.as_ref())
         .is_some_and(|(m, w)| m.root == w.root);
-    let mut v = Vec::new();
-    if !active {
-        v.push(("Open collection".into(), Act::Ws(WsAct::Open(i)), false));
-    }
-    v.extend([
+    let mut v = vec![
         ("New request".into(), Act::Ws(WsAct::NewRequest(i)), false),
         ("New folder".into(), Act::Ws(WsAct::NewFolder(i)), false),
-        ("Run collection…".into(), Act::Ws(WsAct::Run(i)), false),
-    ]);
-    // Checks on the tests themselves need the collection open.
-    if active {
+        ("Run folder…".into(), Act::Ws(WsAct::Run(i)), false),
+    ];
+    // Checks on the tests themselves read the current folder (one click makes it so).
+    if current {
         v.extend(
             crate::assure_ui::menu_entries("")
                 .into_iter()
@@ -258,27 +254,14 @@ pub(crate) fn coll_menu_items(i: usize, view: &AppView) -> Vec<(String, Act, boo
     }
     v.extend([
         ("Settings…".into(), Act::Ws(WsAct::Settings(i)), false),
-        (
-            "Export collection…".into(),
-            Act::Ws(WsAct::Export(i)),
-            false,
-        ),
-        (
-            "Export project…".into(),
-            Act::Ws(WsAct::ExportWorkspace),
-            false,
-        ),
+        ("Export folder…".into(), Act::Ws(WsAct::Export(i)), false),
         ("Rename".into(), Act::Ws(WsAct::Rename(i)), false),
         (
             "Reveal in file manager".into(),
             Act::Ws(WsAct::Reveal(i)),
             false,
         ),
-        (
-            "Remove from project view".into(),
-            Act::Ws(WsAct::Hide(i)),
-            false,
-        ),
+        ("Hide from the tree".into(), Act::Ws(WsAct::Hide(i)), false),
     ]);
     v
 }
@@ -286,29 +269,33 @@ pub(crate) fn coll_menu_items(i: usize, view: &AppView) -> Vec<(String, Act, boo
 impl AppView {
     // ---- state ----------------------------------------------------------------
 
-    /// The sidebar shows the workspace (the open collection belongs to one and its
-    /// view is Workspace).
+    /// The sidebar shows the project tree (a project is open; the scratch request
+    /// has its own sidebar).
     pub fn ws_mode(&self) -> bool {
-        let (Some(v), Some(ws)) = (&self.wsh.view, &self.ws) else {
-            return false;
-        };
-        v.member(&ws.root).is_some() && self.ws_pref_view(&v.root) == SidebarView::Workspace
+        self.ws.is_some() && self.wsh.view.is_some() && !self.is_scratch()
+    }
+
+    /// A project is open (with or without top-level folders).
+    pub fn in_workspace(&self) -> bool {
+        self.ws_mode()
+    }
+
+    /// The project has a current top-level folder (false while it has none).
+    pub fn has_folder(&self) -> bool {
+        match &self.ws {
+            Some(w) if self.is_scratch() => !w.root.as_os_str().is_empty(),
+            Some(w) => self.ws_member_ix(&w.root).is_some(),
+            None => false,
+        }
+    }
+
+    /// Index of the top-level folder at `root`.
+    pub fn ws_member_ix(&self, root: &Path) -> Option<usize> {
+        self.wsh.view.as_ref().and_then(|v| v.member(root))
     }
 
     fn ws_pref(&self, folder: &Path) -> Option<&WorkspacePref> {
         self.settings.projects.iter().find(|w| w.path == folder)
-    }
-
-    fn ws_pref_view(&self, folder: &Path) -> SidebarView {
-        self.ws_pref(folder).map(|w| w.view).unwrap_or_default()
-    }
-
-    /// The open collection belongs to a workspace (the view toggle shows).
-    pub fn in_workspace(&self) -> bool {
-        match (&self.wsh.view, &self.ws) {
-            (Some(v), Some(w)) => v.member(&w.root).is_some(),
-            _ => false,
-        }
     }
 
     /// The remembered state of `folder` (created, newest first).
@@ -331,19 +318,7 @@ impl AppView {
         &mut list[ix]
     }
 
-    /// Show Workspace or Collection view for the current workspace.
-    pub fn set_sidebar_view(&mut self, view: SidebarView, cx: &mut Context<Self>) {
-        let Some(folder) = self.wsh.view.as_ref().map(|v| v.root.clone()) else {
-            return;
-        };
-        self.ws_pref_mut(&folder).view = view;
-        self.save_settings();
-        self.rebuild_rows(cx);
-        self.ws_filter_changed(cx);
-        cx.notify();
-    }
-
-    /// Index into the drawn sidebar list of row `ix` of the open collection.
+    /// Index into the drawn sidebar list of row `ix` of the current folder.
     pub fn sidebar_list_ix(&self, ix: usize) -> usize {
         if !self.ws_mode() {
             return ix;
@@ -355,10 +330,124 @@ impl AppView {
             .unwrap_or(ix)
     }
 
+    // ---- the current top-level folder -------------------------------------------
+
+    /// Make the top-level folder at `root` the current one: instant, no tab closes and
+    /// nothing is re-read (a folder not indexed yet shows once its index has loaded).
+    pub fn switch_folder(&mut self, root: &Path, cx: &mut Context<Self>) {
+        let Some(ws) = &mut self.ws else { return };
+        if ws.root == root {
+            return;
+        }
+        let Some(v) = &mut self.wsh.view else { return };
+        let Some(i) = v.member(root) else { return };
+        // The folder being left keeps its index, tree and open folders.
+        if let Some(j) = v.member(&ws.root) {
+            let m = &mut v.members[j];
+            m.index = Some(ws.index.clone());
+            m.tree = Some(ws.tree.clone());
+            m.expanded = std::mem::take(&mut self.expanded);
+            m.name = ws.index.collection_name.clone();
+        } else {
+            self.expanded.clear();
+        }
+        let m = &mut v.members[i];
+        let (index, tree) = match (&m.index, &m.tree) {
+            (Some(ix), Some(t)) => (ix.clone(), t.clone()),
+            _ => {
+                let ix = Arc::new(WorkspaceIndex::empty(root, &m.name));
+                let t = Arc::new(TreeIndex::build(&ix));
+                (ix, t)
+            }
+        };
+        self.expanded = std::mem::take(&mut m.expanded);
+        v.open.insert(root.to_owned());
+        let project = v.root.clone();
+        ws.root = root.to_owned();
+        ws.index = index;
+        ws.tree = tree;
+        // A re-scan of the folder left behind is dropped (it re-scans as a member).
+        self.reval_bump();
+        self.ws_pref_mut(&project).last_active = Some(root.to_owned());
+        self.save_settings();
+        self.filtering.matches = None;
+        self.filter_changed(cx);
+        self.rebuild_rows(cx);
+        self.ws_load_members(cx);
+    }
+
+    /// Make member `i` current, then run `f` (a sidebar action on that folder).
+    pub(crate) fn with_member(&mut self, i: usize, cx: &mut Context<Self>) -> Option<PathBuf> {
+        let root = self.ws_member_root(i)?;
+        self.switch_folder(&root, cx);
+        Some(root)
+    }
+
+    /// The current top-level folder, made first when the project has none: a new
+    /// project's first request or import lands in `collections/api` (ADR 0035).
+    pub fn ensure_folder(&mut self, cx: &mut Context<Self>) -> Result<PathBuf, String> {
+        if self.has_folder() || self.is_scratch() {
+            return self
+                .ws
+                .as_ref()
+                .map(|w| w.root.clone())
+                .ok_or_else(|| "Open a project first".to_owned());
+        }
+        let project = self
+            .ws
+            .as_ref()
+            .map(|w| w.project.project_root.clone())
+            .ok_or("Open a project first")?;
+        let root = create_top_folder(&project, FIRST_FOLDER)?;
+        self.ws_adopt(&root, FIRST_FOLDER, cx);
+        Ok(root)
+    }
+
+    /// A new top-level folder of the project, then its name is edited in place.
+    pub fn new_top_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.ws.as_ref().map(|w| w.project.project_root.clone()) else {
+            return;
+        };
+        match create_top_folder(&project, "New folder") {
+            Ok(root) => {
+                self.ws_adopt(&root, "New folder", cx);
+                if let Some(i) = self.ws_member_ix(&root) {
+                    self.ws_start_rename(i, window, cx);
+                }
+            }
+            Err(e) => self.toast_error(format!("Cannot create the folder: {e}"), cx),
+        }
+    }
+
+    /// A top-level folder that just appeared in the open project (created, imported):
+    /// add it to the tree and make it current.
+    pub(crate) fn ws_adopt(&mut self, root: &Path, name: &str, cx: &mut Context<Self>) {
+        let root = rigel_model::portable::canonicalize(root).unwrap_or(root.to_owned());
+        let Some(v) = &mut self.wsh.view else { return };
+        if v.member(&root).is_none() {
+            let rel = root
+                .strip_prefix(&v.root)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            let mut m = Member::new(&FoundCollection {
+                root: root.clone(),
+                rel,
+                name: name.to_owned(),
+            });
+            m.index = Some(Arc::new(WorkspaceIndex::empty(&root, name)));
+            m.tree = m.index.as_ref().map(|ix| Arc::new(TreeIndex::build(ix)));
+            v.members.push(m);
+            v.members.sort_by(|a, b| a.rel.cmp(&b.rel));
+        }
+        self.switch_folder(&root, cx);
+        self.revalidate(cx);
+        cx.notify();
+    }
+
     // ---- entering and leaving ---------------------------------------------------
 
-    /// Open `folder` (holding `found`) as a workspace: its last active collection
-    /// (else the first) opens, and the sidebar shows them all.
+    /// Open the project at `folder` (holding `found`) on its last current top-level
+    /// folder (else the first; a project without any opens as it is).
     pub fn open_as_workspace(
         &mut self,
         folder: PathBuf,
@@ -383,18 +472,10 @@ impl AppView {
         self.ws_pref_mut(&folder);
         self.save_settings();
         self.wsh.want = Some((folder, found, truncated));
-        if self.opening.is_none() && self.ws.as_ref().is_some_and(|w| w.root == target) {
-            // Already open: only the sidebar changes.
-            self.ws_entered(&target, cx);
-            self.rebuild_rows(cx);
-            cx.notify();
-            return;
-        }
         self.open_workspace(target, window, cx);
     }
 
-    /// A collection picked in the open-folder chooser: it opens in its folder's
-    /// workspace view.
+    /// A collection picked in the open-folder chooser: its project opens on it.
     pub(crate) fn pick_from_chooser(
         &mut self,
         target: PathBuf,
@@ -416,7 +497,7 @@ impl AppView {
     }
 
     /// Search `folder` for collections (bounded, off the UI thread), then open it as a
-    /// workspace; a folder without any shows the usual message.
+    /// project; a folder without any shows the usual message.
     pub fn open_workspace_folder(
         &mut self,
         folder: PathBuf,
@@ -445,106 +526,71 @@ impl AppView {
         .detach();
     }
 
-    /// Before the open collection is replaced: it keeps its tree and folders.
-    pub(crate) fn ws_leaving(&mut self) {
-        let (Some(v), Some(ws)) = (&mut self.wsh.view, &self.ws) else {
+    /// The project of `root` has just opened on it (its rows not built yet; `root` is
+    /// the project root when it has no top-level folder): build its tree.
+    pub(crate) fn ws_entered(&mut self, root: &Path, cx: &mut Context<Self>) {
+        let Some(project) = self.ws.as_ref().map(|w| w.project.project_root.clone()) else {
             return;
         };
-        if let Some(i) = v.member(&ws.root) {
-            let m = &mut v.members[i];
-            m.tree = Some(ws.tree.clone());
-            m.expanded = self.expanded.clone();
-            m.name = ws.index.collection_name.clone();
-        }
-    }
-
-    /// `root` has just opened (its rows not built yet): decide which workspace it
-    /// belongs to, if any.
-    pub(crate) fn ws_entered(&mut self, root: &Path, cx: &mut Context<Self>) {
-        if let Some(gone) = self.wsh.drop_tab.take()
-            && gone != root
-            && let Some(ix) = crate::coll_tabs::position(&self.settings.open_collections, &gone)
-        {
-            self.settings.open_collections.remove(ix);
-            if let Some(a) = self.coll_active() {
-                self.settings.active_collection = a;
-            }
+        let project = rigel_model::portable::canonicalize(&project).unwrap_or(project);
+        if self.is_scratch() {
+            self.wsh.view = None;
+            self.wsh.items.clear();
+            return;
         }
         let want = self.wsh.want.take();
-        let known_member = self
-            .wsh
-            .view
-            .as_ref()
-            .is_some_and(|v| v.member(root).is_some());
-        if let Some((folder, found, truncated)) =
-            want.filter(|(_, f, _)| f.iter().any(|c| c.root == root))
-        {
-            self.ws_set_members(folder, &found, truncated, root);
-        } else if !known_member {
-            // A collection inside a folder opened as a workspace before (a restart,
-            // a recent, a title-bar tab) is shown in it again.
-            let folder = self
-                .settings
-                .projects
-                .iter()
-                .map(|w| w.path.clone())
-                .filter(|w| root.starts_with(w) && root != w)
-                .max_by_key(|w| w.components().count())
-                // A collection of a project shows in its project (ADR 0030).
-                .or_else(|| {
-                    self.ws
-                        .as_ref()
-                        .map(|w| w.project.project_root.clone())
-                        .filter(|p| p != root)
-                });
-            match folder {
-                Some(folder) => {
-                    let me = FoundCollection {
-                        root: root.to_owned(),
-                        rel: root
-                            .strip_prefix(&folder)
-                            .map(|r| r.to_string_lossy().replace('\\', "/"))
-                            .unwrap_or_default(),
-                        name: self
-                            .ws
-                            .as_ref()
-                            .map(|w| w.index.collection_name.clone())
-                            .unwrap_or_default(),
+        match want.filter(|(f, _, _)| *f == project) {
+            Some((folder, found, truncated)) => {
+                self.ws_set_members(folder, &found, truncated, root);
+            }
+            None => {
+                // The project's folders come from a bounded search in the background;
+                // the one that opened shows right away.
+                let me: Vec<FoundCollection> =
+                    if root == project && !rigel_workspace::is_collection(root) {
+                        Vec::new()
+                    } else {
+                        vec![FoundCollection {
+                            root: root.to_owned(),
+                            rel: root
+                                .strip_prefix(&project)
+                                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                                .unwrap_or_default(),
+                            name: self
+                                .ws
+                                .as_ref()
+                                .map(|w| w.index.collection_name.clone())
+                                .unwrap_or_default(),
+                        }]
                     };
-                    self.ws_set_members(folder.clone(), &[me], false, root);
-                    self.ws_rescan(folder, cx);
-                }
-                None => {
-                    self.wsh.view = None;
-                    self.wsh.items.clear();
-                    return;
-                }
+                self.ws_set_members(project.clone(), &me, false, root);
+                self.ws_rescan(project.clone(), cx);
             }
         }
         let Some(v) = &mut self.wsh.view else { return };
         v.open.insert(root.to_owned());
         let folder = v.root.clone();
+        let is_member = v.member(root).is_some();
         if let Some(i) = v.member(root) {
             let m = &mut v.members[i];
             if let Some(ws) = &self.ws {
+                m.index = Some(ws.index.clone());
                 m.tree = Some(ws.tree.clone());
                 m.name = ws.index.collection_name.clone();
             }
             m.error = None;
-            // The folders it had open in this workspace come back.
-            if !m.expanded.is_empty() {
-                self.expanded = std::mem::take(&mut m.expanded);
-            }
         }
         let pref = self.ws_pref_mut(&folder);
-        pref.last_active = Some(root.to_owned());
-        pref.hidden.retain(|h| h != root);
+        if is_member {
+            pref.last_active = Some(root.to_owned());
+            pref.hidden.retain(|h| h != root);
+        }
         self.save_settings();
         self.ws_load_members(cx);
     }
 
     /// Replace the members by `found` (hidden ones left out, `active` always in),
-    /// keeping what is known about collections that stay.
+    /// keeping what is known about folders that stay.
     fn ws_set_members(
         &mut self,
         folder: PathBuf,
@@ -586,7 +632,8 @@ impl AppView {
         self.wsh.filter.matches.clear();
     }
 
-    /// Search the workspace folder again (bounded, background) and update the members.
+    /// Search the project again (bounded, background), update the members, then
+    /// re-scan the ones already indexed.
     fn ws_rescan(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
         let f2 = folder.clone();
         let job = runtime().spawn_blocking(move || {
@@ -611,7 +658,7 @@ impl AppView {
                 }
                 let mut list = found.found;
                 if !list.iter().any(|f| f.root == active) {
-                    // Deeper than the search goes: keep the open one anyway.
+                    // Deeper than the search goes: keep the current one anyway.
                     if let Some(me) = this
                         .wsh
                         .view
@@ -625,14 +672,29 @@ impl AppView {
                         });
                     }
                 }
+                let had_folder = this.has_folder();
                 this.ws_set_members(folder.clone(), &list, found.truncated, &active);
                 if let Some(v) = &mut this.wsh.view {
                     v.open.insert(active.clone());
                     if let (Some(i), Some(ws)) = (v.member(&active), &this.ws) {
+                        v.members[i].index = Some(ws.index.clone());
                         v.members[i].tree = Some(ws.tree.clone());
                     }
                 }
+                // Folders made outside the app in a project that had none: the first
+                // becomes current.
+                if !had_folder
+                    && let Some(first) = this
+                        .wsh
+                        .view
+                        .as_ref()
+                        .and_then(|v| v.members.first())
+                        .map(|m| m.root.clone())
+                {
+                    this.switch_folder(&first, cx);
+                }
                 this.ws_load_members(cx);
+                this.ws_revalidate_members(cx);
                 this.rebuild_rows(cx);
                 this.ws_filter_changed(cx);
                 cx.notify();
@@ -642,7 +704,99 @@ impl AppView {
         .detach();
     }
 
-    /// Index every member without a tree, a few at a time, off the UI thread.
+    /// The project's top-level folders are looked for again and each re-scanned in
+    /// the background (window activation, after saves): files changed outside the app
+    /// show in every folder, and their open tabs follow.
+    pub(crate) fn ws_refresh_members(&mut self, cx: &mut Context<Self>) {
+        if let Some(folder) = self.wsh.view.as_ref().map(|v| v.root.clone()) {
+            self.ws_rescan(folder, cx);
+        }
+    }
+
+    /// Re-stat every indexed folder but the current one (that one has its own
+    /// revalidation), a few at a time, off the UI thread.
+    fn ws_revalidate_members(&mut self, cx: &mut Context<Self>) {
+        let cache_dir = self.cache_dir.clone();
+        let current = self.ws.as_ref().map(|w| w.root.clone());
+        let Some(v) = &mut self.wsh.view else { return };
+        let generation = v.generation;
+        let sem = Arc::new(tokio::sync::Semaphore::new(LOAD_PARALLEL));
+        for m in v
+            .members
+            .iter_mut()
+            .filter(|m| Some(&m.root) != current.as_ref() && !m.loading)
+        {
+            let Some(index) = m.index.clone() else {
+                continue;
+            };
+            m.loading = true;
+            let root = m.root.clone();
+            let cache_dir = cache_dir.clone();
+            let sem = sem.clone();
+            cx.spawn(async move |this, cx| {
+                let permit = sem.acquire_owned().await;
+                let r2 = root.clone();
+                let job = runtime().spawn_blocking(move || {
+                    let (new, delta) = index.revalidate(&r2).map_err(|e| e.to_string())?;
+                    let removed = crate::model::confirmed_removed(&r2, delta.removed.clone());
+                    if delta.is_empty() {
+                        return Ok(None);
+                    }
+                    let _ = new.save(&cache_dir);
+                    let changed: Vec<String> =
+                        delta.changed.iter().map(|r| r.path.clone()).collect();
+                    let tree = Arc::new(TreeIndex::build(&new));
+                    Ok(Some((Arc::new(new), tree, changed, removed)))
+                });
+                let res: Result<_, String> = job.await.map_err(|e| e.to_string()).and_then(|r| r);
+                drop(permit);
+                this.update(cx, |this, cx| {
+                    this.ws_member_revalidated(generation, root, res, cx)
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn ws_member_revalidated(
+        &mut self,
+        generation: u64,
+        root: PathBuf,
+        res: Result<
+            Option<(
+                Arc<WorkspaceIndex>,
+                Arc<TreeIndex>,
+                Vec<String>,
+                Vec<String>,
+            )>,
+            String,
+        >,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.ws.as_ref().is_some_and(|w| w.root == root);
+        let Some(v) = &mut self.wsh.view else { return };
+        let Some(i) = v.member(&root) else { return };
+        let m = &mut v.members[i];
+        m.loading = false;
+        if v.generation != generation || current {
+            return;
+        }
+        let Ok(Some((index, tree, changed, removed))) = res else {
+            return;
+        };
+        m.index = Some(index.clone());
+        m.tree = Some(tree);
+        m.name = index.collection_name.clone();
+        self.folder_files_changed(&root, &changed, &removed, cx);
+        self.sync_tab_titles(&root, &index);
+        self.ws_filter_changed(cx);
+        self.rebuild_rows(cx);
+        cx.notify();
+    }
+
+    /// Index every member without one, a few at a time, off the UI thread.
     fn ws_load_members(&mut self, cx: &mut Context<Self>) {
         let cache_dir = self.cache_dir.clone();
         let Some(v) = &mut self.wsh.view else { return };
@@ -676,10 +830,11 @@ impl AppView {
         &mut self,
         generation: u64,
         root: PathBuf,
-        res: Result<(Arc<TreeIndex>, String), String>,
+        res: Result<(Arc<WorkspaceIndex>, Arc<TreeIndex>), String>,
         cx: &mut Context<Self>,
     ) {
         let q = self.wsh.filter.query.clone();
+        let current = self.ws.as_ref().is_some_and(|w| w.root == root);
         let Some(v) = &mut self.wsh.view else { return };
         let Some(i) = v.member(&root) else { return };
         let m = &mut v.members[i];
@@ -688,7 +843,7 @@ impl AppView {
             return;
         }
         match res {
-            Ok((tree, name)) => {
+            Ok((index, tree)) => {
                 if !q.is_empty() {
                     let hits = Arc::new(tree.filter(&q, None));
                     self.wsh
@@ -696,78 +851,29 @@ impl AppView {
                         .matches
                         .insert(root.clone(), (tree.clone(), hits));
                 }
-                m.tree = Some(tree);
-                if !name.is_empty() {
-                    m.name = name;
+                if !index.collection_name.is_empty() {
+                    m.name = index.collection_name.clone();
                 }
+                m.index = Some(index.clone());
+                m.tree = Some(tree.clone());
                 m.error = None;
+                if current && let Some(ws) = &mut self.ws {
+                    // The current folder was switched to before its index had loaded.
+                    ws.index = index.clone();
+                    ws.tree = tree;
+                    for r in &index.root.items {
+                        if let rigel_workspace::IndexItem::Folder(f) = r {
+                            self.expanded.insert(f.path.clone());
+                        }
+                    }
+                    self.filter_changed(cx);
+                }
+                self.sync_tab_titles(&root, &index);
             }
             Err(e) => m.error = Some(e),
         }
         self.rebuild_rows(cx);
         cx.notify();
-    }
-
-    /// After the open collection's session came back: do what was asked for it.
-    pub(crate) fn ws_after_open(
-        &mut self,
-        root: &Path,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((target, after)) = self.wsh.pending.take() else {
-            return;
-        };
-        if target != root {
-            return; // the user went elsewhere meanwhile
-        }
-        self.ws_run_after(after, window, cx);
-    }
-
-    fn ws_run_after(&mut self, after: WsAfter, window: &mut Window, cx: &mut Context<Self>) {
-        match after {
-            WsAfter::Open(path) => self.open_request(&path, window, cx),
-            WsAfter::NewRequest => self.show_type_picker(String::new(), cx),
-            WsAfter::NewFolder => self.new_folder_in("", cx),
-            WsAfter::Settings => self.open_coll_settings(
-                crate::panels::coll_settings::model::Target::Collection,
-                window,
-                cx,
-            ),
-            WsAfter::Run => self.open_runner(None, window, cx),
-            WsAfter::Export => {
-                if self.tools.open != Some(crate::panels::host::Tool::Export) {
-                    self.toggle_tool(crate::panels::host::Tool::Export, window, cx);
-                }
-            }
-        }
-    }
-
-    /// Make member `i` the open collection (the title-bar tab switch), then `after`.
-    pub fn ws_switch_then(
-        &mut self,
-        i: usize,
-        after: Option<WsAfter>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(root) = self
-            .wsh
-            .view
-            .as_ref()
-            .and_then(|v| v.members.get(i))
-            .map(|m| m.root.clone())
-        else {
-            return;
-        };
-        if self.opening.is_none() && self.ws.as_ref().is_some_and(|w| w.root == root) {
-            if let Some(a) = after {
-                self.ws_run_after(a, window, cx);
-            }
-            return;
-        }
-        self.wsh.pending = after.map(|a| (root.clone(), a));
-        self.open_workspace(root, window, cx);
     }
 
     /// Open request `path` of member `i`.
@@ -778,10 +884,12 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.ws_switch_then(i, Some(WsAfter::Open(path.to_owned())), window, cx);
+        if self.with_member(i, cx).is_some() {
+            self.open_request(path, window, cx);
+        }
     }
 
-    /// Expand or collapse collection node `i`.
+    /// Expand or collapse top-level folder `i`.
     pub fn ws_toggle_coll(&mut self, i: usize, cx: &mut Context<Self>) {
         let Some(v) = &mut self.wsh.view else { return };
         let Some(root) = v.members.get(i).map(|m| m.root.clone()) else {
@@ -794,7 +902,7 @@ impl AppView {
         cx.notify();
     }
 
-    /// Expand or collapse folder `path` of member `i` (not the open collection).
+    /// Expand or collapse folder `path` of member `i` (not the current folder).
     pub fn ws_toggle_folder(&mut self, i: usize, path: &str, cx: &mut Context<Self>) {
         let Some(m) = self.wsh.view.as_mut().and_then(|v| v.members.get_mut(i)) else {
             return;
@@ -806,32 +914,59 @@ impl AppView {
         cx.notify();
     }
 
-    /// Run a collection node's menu action.
+    /// Run a project or top-level folder action.
     pub(crate) fn run_ws_act(&mut self, act: WsAct, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::panels::coll_settings::model::Target;
         match act {
-            WsAct::Open(i) => self.ws_switch_then(i, None, window, cx),
-            WsAct::NewRequest(i) => self.ws_switch_then(i, Some(WsAfter::NewRequest), window, cx),
-            WsAct::NewFolder(i) => self.ws_switch_then(i, Some(WsAfter::NewFolder), window, cx),
-            WsAct::Run(i) => self.ws_switch_then(i, Some(WsAfter::Run), window, cx),
-            WsAct::Settings(i) => self.ws_switch_then(i, Some(WsAfter::Settings), window, cx),
+            WsAct::NewRequest(i) => {
+                if self.with_member(i, cx).is_some() {
+                    self.show_type_picker(String::new(), cx);
+                }
+            }
+            WsAct::NewFolder(i) => {
+                if self.with_member(i, cx).is_some() {
+                    self.new_folder_in("", cx);
+                }
+            }
+            WsAct::Run(i) => {
+                if let Some(root) = self.ws_member_root(i) {
+                    self.open_runner_on(crate::panels::runner::Target::folder(root), window, cx);
+                }
+            }
+            WsAct::Settings(i) => {
+                if self.with_member(i, cx).is_some() {
+                    self.open_coll_settings(Target::Collection, window, cx);
+                }
+            }
             WsAct::Rename(i) => self.ws_start_rename(i, window, cx),
             WsAct::Reveal(i) => {
                 if let Some(root) = self.ws_member_root(i) {
                     self.reveal_in_file_manager(root, cx);
                 }
             }
-            WsAct::Hide(i) => self.ws_hide(i, window, cx),
-            WsAct::Export(i) => self.ws_switch_then(i, Some(WsAfter::Export), window, cx),
+            WsAct::Hide(i) => self.ws_hide(i, cx),
+            WsAct::Export(i) => {
+                if self.with_member(i, cx).is_some()
+                    && self.tools.open != Some(crate::panels::host::Tool::Export)
+                {
+                    self.toggle_tool(crate::panels::host::Tool::Export, window, cx);
+                }
+            }
             WsAct::ExportWorkspace => {
                 self.open_export_dialog(crate::ws_export::ExportTarget::Workspace, cx)
             }
             WsAct::ExportRequest(path) => {
                 self.open_export_dialog(crate::ws_export::ExportTarget::Request(path), cx)
             }
+            WsAct::NewTopFolder => self.new_top_folder(window, cx),
+            WsAct::RunProject => {
+                self.open_runner_on(crate::panels::runner::Target::Project, window, cx)
+            }
+            WsAct::ProjectSettings => self.open_project_settings(window, cx),
         }
     }
 
-    fn ws_member_root(&self, i: usize) -> Option<PathBuf> {
+    pub(crate) fn ws_member_root(&self, i: usize) -> Option<PathBuf> {
         self.wsh
             .view
             .as_ref()
@@ -839,31 +974,25 @@ impl AppView {
             .map(|m| m.root.clone())
     }
 
-    /// Remove member `i` from the workspace view (and close its title-bar tab).
-    /// Its files stay; "Show all" brings it back. The open collection hands over to
-    /// a neighbour first (its drafts are parked, as when switching).
-    pub fn ws_hide(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Hide member `i` from the tree. Its files stay; "Show" brings it back. When it is
+    /// the current folder, a neighbour becomes current (no tab closes).
+    pub fn ws_hide(&mut self, i: usize, cx: &mut Context<Self>) {
         let Some(v) = &self.wsh.view else { return };
         if v.members.len() <= 1 {
-            self.toast("The last collection of a project stays in its view", cx);
+            self.toast("The last folder of a project stays in its tree", cx);
             return;
         }
         let Some(root) = v.members.get(i).map(|m| m.root.clone()) else {
             return;
         };
         let folder = v.root.clone();
-        let is_open = self.ws.as_ref().is_some_and(|w| w.root == root);
-        if is_open {
+        if self.ws.as_ref().is_some_and(|w| w.root == root) {
             let next = if i + 1 < v.members.len() {
                 i + 1
             } else {
                 i - 1
             };
-            if self.dirty_count() > 0 && !self.is_scratch() && !self.drafts_parked(cx) {
-                self.toast("Save or discard the unsaved changes first", cx);
-                return;
-            }
-            self.ws_switch_then(next, None, window, cx);
+            self.with_member(next, cx);
         }
         let pref = self.ws_pref_mut(&folder);
         if !pref.hidden.contains(&root) {
@@ -874,24 +1003,12 @@ impl AppView {
             v.open.remove(&root);
         }
         self.wsh.filter.matches.remove(&root);
-        if let Some(ix) = crate::coll_tabs::position(&self.settings.open_collections, &root)
-            && !is_open
-        {
-            self.settings.open_collections.remove(ix);
-            if let Some(a) = self.coll_active() {
-                self.settings.active_collection = a;
-            }
-        } else if is_open {
-            // Its tab goes once the neighbour has opened (`close_collection_now`
-            // would open a neighbour of its own).
-            self.wsh.drop_tab = Some(root);
-        }
         self.save_settings();
         self.rebuild_rows(cx);
         cx.notify();
     }
 
-    /// Bring back the collections removed from the view.
+    /// Bring back the folders hidden from the tree.
     pub fn ws_show_hidden(&mut self, cx: &mut Context<Self>) {
         let Some(folder) = self.wsh.view.as_ref().map(|v| v.root.clone()) else {
             return;
@@ -901,7 +1018,7 @@ impl AppView {
         self.ws_rescan(folder, cx);
     }
 
-    /// Number of collections removed from the current workspace's view.
+    /// Number of folders hidden from the current project's tree.
     pub fn ws_hidden_count(&self) -> usize {
         self.wsh
             .view
@@ -940,7 +1057,7 @@ impl AppView {
         cx.notify();
     }
 
-    /// Write the new name into the collection's `rigel.toml`.
+    /// Write the new name into the folder's `rigel.toml`.
     pub(crate) fn ws_commit_rename(&mut self, cx: &mut Context<Self>) {
         let Some(r) = self.wsh.rename.take() else {
             return;
@@ -964,22 +1081,13 @@ impl AppView {
                     .as_mut()
                     .and_then(|v| v.members.iter_mut().find(|m| m.root == r.root))
                 {
-                    m.name = name.clone();
+                    m.name = name;
                 }
-                if let Some(c) = self
-                    .settings
-                    .open_collections
-                    .iter_mut()
-                    .find(|c| c.path == r.root)
-                {
-                    c.name = name;
-                }
-                self.save_settings();
                 if self.ws.as_ref().is_some_and(|w| w.root == r.root) {
                     self.revalidate(cx);
                 }
             }
-            Err(e) => self.toast_error(format!("Cannot rename the collection: {e}"), cx),
+            Err(e) => self.toast_error(format!("Cannot rename the folder: {e}"), cx),
         }
         cx.notify();
     }
@@ -991,9 +1099,7 @@ impl AppView {
         }
     }
 
-    // ---- large-workspace prompt -----------------------------------------------
-
-    /// Requests in all collections whose index is known.
+    /// Requests in all top-level folders whose index is known.
     pub fn ws_request_total(&self) -> usize {
         let Some(v) = &self.wsh.view else { return 0 };
         v.members
@@ -1007,35 +1113,6 @@ impl AppView {
             Some(ws) if ws.root == m.root => Some(ws.tree.request_count()),
             _ => m.tree.as_ref().map(|t| t.request_count()),
         }
-    }
-
-    /// Show the large-workspace prompt.
-    pub fn ws_large_prompt(&self) -> bool {
-        let Some(v) = &self.wsh.view else {
-            return false;
-        };
-        self.settings.ask_large_workspace
-            && !self.ws_pref(&v.root).is_some_and(|p| p.large_answered)
-            && is_large(v.members.len(), self.ws_request_total())
-    }
-
-    /// Answer the prompt: `Some(view)` switches to it (or keeps Workspace view) for
-    /// this workspace; `None` never asks again, for any workspace.
-    pub fn ws_answer_large(&mut self, answer: Option<SidebarView>, cx: &mut Context<Self>) {
-        let Some(folder) = self.wsh.view.as_ref().map(|v| v.root.clone()) else {
-            return;
-        };
-        match answer {
-            Some(view) => {
-                let p = self.ws_pref_mut(&folder);
-                p.large_answered = true;
-                p.view = view;
-            }
-            None => self.settings.ask_large_workspace = false,
-        }
-        self.save_settings();
-        self.rebuild_rows(cx);
-        cx.notify();
     }
 
     // ---- rows -------------------------------------------------------------------
@@ -1183,179 +1260,7 @@ impl AppView {
 
     // ---- rendering --------------------------------------------------------------
 
-    /// The Workspace | Collection switch (`None` outside a workspace).
-    pub fn view_toggle(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let v = self.wsh.view.as_ref()?;
-        let in_ws = self
-            .ws
-            .as_ref()
-            .is_some_and(|w| v.member(&w.root).is_some());
-        if !in_ws {
-            return None;
-        }
-        let p = pal(cx);
-        let current = self.ws_pref_view(&v.root);
-        let seg = |id: &'static str, text: &'static str, view: SidebarView, ic: &'static str| {
-            let on = current == view;
-            crate::qa::idiv(id)
-                .flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap(s(5.))
-                .h(s(22.))
-                .rounded(s(radius::S))
-                .cursor_pointer()
-                .text_size(s(font::S))
-                .map(|d| {
-                    if on {
-                        d.bg(p.c(p.panel))
-                            .text_color(p.c(p.text))
-                            .font_weight(FontWeight::MEDIUM)
-                            .shadow_sm()
-                    } else {
-                        d.text_color(p.c(p.muted))
-                            .hover(move |h| h.text_color(p.c(p.text)))
-                    }
-                })
-                .child(icon(
-                    ic,
-                    12.0,
-                    if on { p.c(p.accent) } else { p.c(p.faint) },
-                ))
-                .child(text)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_sidebar_view(view, cx)))
-        };
-        Some(
-            div()
-                .px(s(10.))
-                .pb(s(6.))
-                .child(
-                    crate::qa::idiv("sb-view")
-                        .flex()
-                        .gap(s(2.))
-                        .p(s(2.))
-                        .rounded(s(radius::M))
-                        .bg(p.c(p.raised))
-                        .border_1()
-                        .border_color(p.c(p.hairline))
-                        .tooltip(crate::ui::tip(format!(
-                            "Project {}: all its collections, or only the open one",
-                            v.name()
-                        )))
-                        .child(seg(
-                            "sb-view-ws",
-                            "Project",
-                            SidebarView::Workspace,
-                            "layers",
-                        ))
-                        .child(seg(
-                            "sb-view-coll",
-                            "Collection",
-                            SidebarView::Collection,
-                            "folder",
-                        )),
-                )
-                .into_any_element(),
-        )
-    }
-
-    /// The large-workspace prompt, shown in the sidebar (never blocks anything).
-    fn ws_large_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.ws_large_prompt() {
-            return None;
-        }
-        let p = pal(cx);
-        Some(
-            div()
-                .px(s(10.))
-                .pb(s(6.))
-                .child(
-                    crate::qa::idiv("ws-large")
-                        .flex()
-                        .flex_col()
-                        .gap(s(6.))
-                        .p(s(8.))
-                        .rounded(s(radius::M))
-                        .bg(p.c(p.info).opacity(0.10))
-                        .border_1()
-                        .border_color(p.c(p.info).opacity(0.35))
-                        .child(
-                            div()
-                                .flex()
-                                .gap(s(6.))
-                                .text_size(s(font::S))
-                                .text_color(p.c(p.text))
-                                .child(div().flex_none().pt(s(1.)).child(icon(
-                                    "info",
-                                    13.0,
-                                    p.c(p.info),
-                                )))
-                                .child(div().flex_1().min_w_0().child(
-                                    "This project is large. Switch to Collection view for a \
-                                     focused sidebar?",
-                                )),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap(s(4.))
-                                .child(
-                                    button(
-                                        "ws-large-switch",
-                                        "Switch",
-                                        None,
-                                        BtnKind::Primary,
-                                        BtnSize::Sm,
-                                        false,
-                                        p,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.ws_answer_large(Some(SidebarView::Collection), cx)
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    button(
-                                        "ws-large-keep",
-                                        "Keep project view",
-                                        None,
-                                        BtnKind::Secondary,
-                                        BtnSize::Sm,
-                                        false,
-                                        p,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.ws_answer_large(Some(SidebarView::Workspace), cx)
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    button(
-                                        "ws-large-never",
-                                        "Don't ask again",
-                                        None,
-                                        BtnKind::Ghost,
-                                        BtnSize::Sm,
-                                        false,
-                                        p,
-                                    )
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            this.ws_answer_large(None, cx)
-                                        }),
-                                    ),
-                                ),
-                        ),
-                )
-                .into_any_element(),
-        )
-    }
-
-    /// The sidebar in Workspace view.
+    /// The project tree sidebar.
     pub fn render_ws_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
         let Some(v) = &self.wsh.view else {
@@ -1402,16 +1307,21 @@ impl AppView {
             format!(
                 "{shown} of {} across {}",
                 count(total, "request"),
-                count(colls, "collection")
+                count(colls, "folder")
             )
         } else {
             format!(
                 "{} · {}{}",
-                count(colls, "collection"),
+                count(colls, "folder"),
                 count(total, "request"),
                 if truncated { " (search limited)" } else { "" }
             )
         };
+        // A project without requests (no folder, or one empty folder): what to do first,
+        // not an error card. Under the one folder's node, never over it.
+        let one_empty = colls == 1 && total == 0 && self.has_folder() && self.rows.is_empty();
+        let empty_hint =
+            ((colls == 0 || one_empty) && !filtering).then(|| empty_project_hint(colls == 0, cx));
         div()
             .flex()
             .flex_col()
@@ -1439,7 +1349,7 @@ impl AppView {
                             .flex_basis(s(110.))
                             .max_w_full()
                             .min_w(s(110.))
-                            .child(label("Collections", p).whitespace_nowrap())
+                            .child(label("Project", p).whitespace_nowrap())
                             .child(
                                 crate::qa::idiv("ws-name")
                                     .truncate()
@@ -1455,26 +1365,20 @@ impl AppView {
                             .flex_none()
                             .gap(s(2.))
                             .child(
-                                icon_btn(
-                                    "ws-export",
-                                    "@upload",
-                                    "Export every collection of the project",
-                                    p,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
+                                icon_btn("ws-export", "@upload", "Export the project", p).on_click(
+                                    cx.listener(|this, _, _, cx| {
                                         this.open_export_dialog(
                                             crate::ws_export::ExportTarget::Workspace,
                                             cx,
                                         )
-                                    },
-                                )),
+                                    }),
+                                ),
                             )
                             .child(
                                 icon_btn(
                                     "sb-import",
                                     "@import",
-                                    "Import collections into this project (⇧⌘I)",
+                                    "Import into this project (⇧⌘I)",
                                     p,
                                 )
                                 .on_click(cx.listener(
@@ -1488,54 +1392,31 @@ impl AppView {
                                 )),
                             )
                             .child(
-                                icon_btn(
-                                    "sb-settings",
-                                    "@settings",
-                                    "Settings of the open collection",
-                                    p,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        this.toggle_tool(
-                                            crate::panels::host::Tool::Settings,
-                                            window,
-                                            cx,
-                                        )
-                                    },
-                                )),
+                                icon_btn("sb-settings", "@settings", "Project settings", p)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_project_settings(window, cx)
+                                    })),
                             )
                             .child(
-                                icon_btn(
-                                    "sb-new-req",
-                                    "@file-plus",
-                                    "New request in the open collection (⌘N)",
-                                    p,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _window, cx| {
+                                icon_btn("sb-new-req", "@file-plus", "New request (⌘N)", p)
+                                    .on_click(cx.listener(|this, _, _window, cx| {
                                         let f = this.default_folder();
                                         this.show_type_picker(f, cx)
-                                    },
-                                )),
+                                    })),
                             )
                             .child(
-                                icon_btn(
-                                    "sb-new-folder",
-                                    "@folder-plus",
-                                    "New folder in the open collection (⇧⌘N)",
-                                    p,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        let f = this.default_folder();
-                                        this.new_folder_in(&f, cx)
-                                    },
-                                )),
+                                icon_btn("sb-new-folder", "@folder-plus", "New folder (⇧⌘N)", p)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if this.has_folder() {
+                                            let f = this.default_folder();
+                                            this.new_folder_in(&f, cx)
+                                        } else {
+                                            this.new_top_folder(window, cx)
+                                        }
+                                    })),
                             ),
                     ),
             )
-            .children(self.view_toggle(cx))
-            .children(self.ws_large_banner(cx))
             .child(
                 div().px(s(10.)).pb(s(6.)).child(
                     div()
@@ -1577,6 +1458,7 @@ impl AppView {
                         }),
                     )
                     .child(list)
+                    .children(empty_hint)
                     .when(filtering && shown == 0 && !pending, |d| {
                         d.child(
                             div()
@@ -1636,7 +1518,7 @@ impl AppView {
                                 .text_color(p.c(p.accent))
                                 .hover(|h| h.underline())
                                 .tooltip(crate::ui::tip(
-                                    "Collections removed from this view (their files are kept)",
+                                    "Folders hidden from the tree (their files are kept)",
                                 ))
                                 .on_click(cx.listener(|this, _, _, cx| this.ws_show_hidden(cx)))
                                 .child(format!("{hidden} hidden · Show")),
@@ -1651,7 +1533,9 @@ impl AppView {
         match self.wsh.items.get(ix) {
             Some(WsItem::Coll(i)) => self.ws_coll_row(*i, cx),
             Some(WsItem::Live(n)) => self.sidebar_row(*n, active_src, 1, cx),
-            Some(WsItem::Row(i, r)) => self.ws_foreign_row(ix, *i, r, cx),
+            Some(WsItem::Row(i, r)) => {
+                self.tree_row(("ws-row", ix), r, Some(*i), active_src, 1, cx)
+            }
             Some(WsItem::Note(text)) => {
                 let p = pal(cx);
                 div()
@@ -1672,7 +1556,7 @@ impl AppView {
         }
     }
 
-    /// A collection node.
+    /// A top-level folder.
     fn ws_coll_row(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
         let Some(v) = &self.wsh.view else {
@@ -1704,11 +1588,7 @@ impl AppView {
             .as_ref()
             .filter(|r| r.root == m.root)
             .map(|r| r.input.clone());
-        let tip = format!(
-            "{name} — {}{}",
-            m.root.display(),
-            if active { " (open)" } else { "" }
-        );
+        let tip = format!("{name} — {}", m.root.display());
         let label_el: AnyElement = match renaming {
             Some(input) => div()
                 .on_action(
@@ -1815,8 +1695,7 @@ impl AppView {
                     )
                 }
             })
-            // Collection settings, one click away on every collection (ADR 0032): another
-            // collection opens first, then its settings.
+            // The folder's settings (shared auth, base URL, scripts), one click away.
             .child(
                 crate::qa::idiv(("ws-coll-settings", i))
                     .flex()
@@ -1848,7 +1727,7 @@ impl AppView {
                     .group_hover("ws-coll", |d| d.visible())
                     .when(menu_target, |d| d.visible())
                     .hover(move |h| h.bg(p.c(p.border)))
-                    .tooltip(crate::ui::tip("Collection actions"))
+                    .tooltip(crate::ui::tip("Folder actions"))
                     .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
                         cx.stop_propagation();
                         this.menu = Some(CtxMenu {
@@ -1860,92 +1739,6 @@ impl AppView {
                     .child(icon("ellipsis", 13.0, p.c(p.muted))),
             )
             .into_any_element()
-    }
-
-    /// A folder or request of a collection that is not the open one.
-    fn ws_foreign_row(&self, ix: usize, i: usize, row: &Row, cx: &mut Context<Self>) -> AnyElement {
-        let p = pal(cx);
-        let depth = row.depth + 1;
-        let path = row.path.to_string();
-        let base = crate::qa::idiv(("ws-row", ix))
-            .flex()
-            .items_center()
-            .h(s(crate::theme::row_h()))
-            .pl(s(6. + depth as f32 * 14.))
-            .pr(s(8.))
-            .gap(s(6.))
-            .rounded(s(radius::M))
-            .cursor_pointer()
-            .text_size(s(font::M))
-            .relative()
-            .children((0..depth).map(|d| {
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(s(6. + d as f32 * 14. + 7.))
-                    .w(px(1.))
-                    .bg(p.c(p.hairline))
-            }))
-            .hover(move |d| d.bg(p.c(p.raised)))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                    // The collection's own menu: its rows act once it is open.
-                    cx.stop_propagation();
-                    this.menu = Some(CtxMenu {
-                        pos: e.position,
-                        target: MenuTarget::Coll(i),
-                    });
-                    cx.notify();
-                }),
-            );
-        match &row.kind {
-            RowKind::Folder { open, count } => base
-                .on_click(cx.listener(move |this, _, _, cx| this.ws_toggle_folder(i, &path, cx)))
-                .child(icon(
-                    if *open {
-                        "chevron-down"
-                    } else {
-                        "chevron-right"
-                    },
-                    13.0,
-                    p.c(p.faint),
-                ))
-                .child(icon(
-                    if *open { "folder-open" } else { "folder" },
-                    15.0,
-                    p.c(p.muted),
-                ))
-                .child(
-                    div()
-                        .flex_1()
-                        .truncate()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.c(p.text))
-                        .child(row.label.clone()),
-                )
-                .child(
-                    div()
-                        .text_size(s(font::XS))
-                        .text_color(p.c(p.faint))
-                        .child(count.to_string()),
-                )
-                .into_any_element(),
-            RowKind::Req { method } => base
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.ws_open_request(i, &path, window, cx)
-                }))
-                .child(crate::sidebar::method_badge(method, p, 36.))
-                .child(
-                    div()
-                        .flex_1()
-                        .truncate()
-                        .text_color(p.c(p.muted))
-                        .child(row.label.clone()),
-                )
-                .into_any_element(),
-        }
     }
 }
 
@@ -1963,7 +1756,10 @@ fn canonical(folder: PathBuf, found: Vec<FoundCollection>) -> (PathBuf, Vec<Foun
 }
 
 /// Index one collection (cached index, then a re-stat), off the UI thread.
-fn load_member(root: &Path, cache_dir: &Path) -> Result<(Arc<TreeIndex>, String), String> {
+fn load_member(
+    root: &Path,
+    cache_dir: &Path,
+) -> Result<(Arc<WorkspaceIndex>, Arc<TreeIndex>), String> {
     let (idx, fresh) = WorkspaceIndex::open(root, cache_dir).map_err(|e| e.to_string())?;
     let idx = if fresh == rigel_workspace::Freshness::Cached {
         match idx.revalidate(root) {
@@ -1978,10 +1774,29 @@ fn load_member(root: &Path, cache_dir: &Path) -> Result<(Arc<TreeIndex>, String)
     } else {
         idx
     };
-    Ok((
-        Arc::new(TreeIndex::build(&idx)),
-        idx.collection_name.clone(),
-    ))
+    let tree = Arc::new(TreeIndex::build(&idx));
+    Ok((Arc::new(idx), tree))
+}
+
+/// Make a new top-level folder `name` of the project at `project`
+/// (`collections/<slug>/rigel.toml`, a free directory name) and return its root.
+pub(crate) fn create_top_folder(project: &Path, name: &str) -> Result<PathBuf, String> {
+    let base = project.join(rigel_model::project::COLLECTIONS_DIR);
+    let slug = rigel_model::fs::slugify(name);
+    let mut dir = base.join(&slug);
+    let mut n = 2;
+    while dir.exists() {
+        dir = base.join(format!("{slug}-{n}"));
+        n += 1;
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let root = rigel_workspace::scaffold::create_collection(
+        &dir,
+        name,
+        rigel_workspace::scaffold::Template::Empty,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(rigel_model::portable::canonicalize(&root).unwrap_or(root))
 }
 
 /// Set the name in `root/rigel.toml`, keeping every other field.
@@ -1994,15 +1809,74 @@ fn rename_collection(root: &Path, name: &str) -> Result<(), String> {
     rigel_model::fs::save_collection_meta(root, &meta).map_err(|e| e.to_string())
 }
 
+/// The hint over the empty tree of a project without top-level folders (ADR 0035).
+fn empty_project_hint(over: bool, cx: &mut Context<AppView>) -> AnyElement {
+    let p = pal(cx);
+    let btn = |id: &'static str, text: &'static str, ic: &'static str| {
+        crate::ui::button(
+            id,
+            text,
+            Some(ic),
+            crate::ui::BtnKind::Secondary,
+            crate::ui::BtnSize::Sm,
+            false,
+            p,
+        )
+    };
+    crate::qa::idiv("ws-empty")
+        .when(over, |d| d.absolute().top_0().left_0().right_0())
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(s(8.))
+        .p(s(16.))
+        .text_size(s(font::S))
+        .text_color(p.c(p.muted))
+        .child("Nothing here yet. Start with a request, a folder, or an import.")
+        .child(
+            btn("ws-empty-request", "New request", "file-plus")
+                .on_click(cx.listener(|this, _, window, cx| this.new_request_in("", window, cx))),
+        )
+        .child(
+            btn("ws-empty-folder", "New folder", "folder-plus")
+                .on_click(cx.listener(|this, _, window, cx| this.new_top_folder(window, cx))),
+        )
+        .child(
+            btn("ws-empty-import", "Import…", "import").on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.toggle_tool(crate::panels::host::Tool::Import, window, cx)
+                },
+            )),
+        )
+        .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn large_thresholds() {
-        assert!(!is_large(LARGE_COLLECTIONS, LARGE_REQUESTS));
-        assert!(is_large(LARGE_COLLECTIONS + 1, 0));
-        assert!(is_large(1, LARGE_REQUESTS + 1));
+    fn menus_say_folder_and_project() {
+        let all: Vec<String> = project_menu_items()
+            .into_iter()
+            .map(|(l, _, _)| l)
+            .collect();
+        assert!(
+            all.iter().all(|l| !l.to_lowercase().contains("collection")),
+            "{all:?}"
+        );
+        assert!(all.iter().any(|l| l == "Project settings…"));
+        assert!(all.iter().any(|l| l == "Run project…"));
+    }
+
+    #[test]
+    fn a_new_top_folder_is_named_and_numbered() {
+        let t = tempfile::tempdir().unwrap();
+        crate::test_project::make_bare(t.path());
+        let a = create_top_folder(t.path(), FIRST_FOLDER).unwrap();
+        assert!(a.ends_with("collections/api") && a.join("rigel.toml").is_file());
+        let b = create_top_folder(t.path(), FIRST_FOLDER).unwrap();
+        assert!(b.ends_with("collections/api-2"), "{}", b.display());
     }
 
     #[test]

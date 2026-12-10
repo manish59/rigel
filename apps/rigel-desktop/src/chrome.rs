@@ -71,40 +71,15 @@ pub(crate) fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Ac
             .unwrap_or_default()
     };
     match target {
-        MenuTarget::Root => {
-            let mut v = vec![
-                ("New request".into(), Act::NewRequest(String::new()), false),
-                ("New folder".into(), Act::NewFolder(String::new()), false),
-                ("Run collection…".into(), Act::Run(None), false),
-            ];
-            v.extend(
-                crate::assure_ui::menu_entries("")
-                    .into_iter()
-                    .map(|(l, a)| (l, Act::Assure(a), false)),
-            );
-            v.extend([
-                ("Settings…".into(), Act::Settings(None), false),
-                (
-                    crate::ui::plat("Import…  (Shift+Cmd+I)"),
-                    Act::Tool(crate::panels::host::Tool::Import),
-                    false,
-                ),
-                (
-                    crate::ui::plat("Export collection…  (Shift+Cmd+E)"),
-                    Act::Tool(crate::panels::host::Tool::Export),
-                    false,
-                ),
-            ]);
-            // Every collection of the workspace at once (ADR 0029).
-            if view.in_workspace() {
-                v.push((
-                    "Export project…".into(),
-                    Act::Ws(crate::ws_view::WsAct::ExportWorkspace),
-                    false,
-                ));
-            }
-            v
-        }
+        MenuTarget::Root if view.ws_mode() => crate::ws_view::project_menu_items(),
+        MenuTarget::Root => vec![
+            ("New request".into(), Act::NewRequest(String::new()), false),
+            (
+                crate::ui::plat("Import…  (Shift+Cmd+I)"),
+                Act::Tool(crate::panels::host::Tool::Import),
+                false,
+            ),
+        ],
         MenuTarget::Row {
             path,
             is_folder: true,
@@ -141,6 +116,7 @@ pub(crate) fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Ac
             is_folder: false,
         } => vec![
             ("Open".into(), Act::Open(path.clone()), false),
+            ("Run…".into(), Act::Run(Some(path.clone())), false),
             ("Duplicate".into(), Act::Duplicate(path.clone()), false),
             ("Rename".into(), Act::Rename(path.clone()), false),
             (
@@ -525,6 +501,64 @@ impl AppView {
                 })
                 .collect::<Vec<_>>()
         });
+        // Values the test passes along by itself (run values), with where each came from.
+        let run_rows: Vec<_> = ws
+            .run
+            .iter()
+            .filter(|v| v.enabled)
+            .map(|v| {
+                let from = self
+                    .env_panel
+                    .run_from
+                    .get(&v.key)
+                    .map(|f| f.short())
+                    .unwrap_or_default();
+                div()
+                    .flex()
+                    .gap(s(10.))
+                    .text_size(s(font::S))
+                    .child(
+                        div()
+                            .w(s(110.))
+                            .truncate()
+                            .font_family(font::MONO)
+                            .text_color(p.c(p.tok_key))
+                            .child(v.key.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(font::MONO)
+                            .text_color(p.c(p.text))
+                            .child(if v.secret {
+                                "••••••••".to_owned()
+                            } else {
+                                v.value.clone()
+                            }),
+                    )
+                    .child(
+                        div()
+                            .max_w(s(120.))
+                            .truncate()
+                            .text_color(p.c(p.faint))
+                            .child(from),
+                    )
+            })
+            .collect();
+        let section = |text: String, lock: bool| {
+            div()
+                .flex()
+                .items_center()
+                .gap(s(4.))
+                .child(label(&text, p))
+                .children(lock.then(|| icon("lock", 11.0, p.c(p.faint))))
+        };
+        let env_title = match preview {
+            Some(e) => format!("Environment \u{b7} {}", e.name),
+            None => "Environment".to_owned(),
+        };
         deferred(
             div()
                 .absolute()
@@ -577,16 +611,39 @@ impl AppView {
                         .flex_1()
                         .gap(s(4.))
                         .p(s(12.))
-                        .child(label("Values", p))
+                        .child(section(env_title, true))
                         .children(vars.unwrap_or_default())
                         .when(vars_empty(preview), |d| {
                             d.child(
                                 div()
                                     .text_size(s(font::S))
                                     .text_color(p.c(p.muted))
-                                    .child("No variables. Secrets are masked."),
+                                    .child("No values yet."),
                             )
-                        }),
+                        })
+                        .child(
+                            crate::qa::idiv("env-values-edit")
+                                .text_size(s(font::S))
+                                .text_color(p.c(p.accent))
+                                .cursor_pointer()
+                                .hover(|h| h.underline())
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.env_open = false;
+                                    this.open_env_editor(w, cx);
+                                }))
+                                .child("Edit in Environments…"),
+                        )
+                        .child(div().h(px(1.)).my(s(6.)).bg(p.c(p.border)))
+                        .child(section("From earlier steps".to_owned(), false))
+                        .when(run_rows.is_empty(), |d| {
+                            d.child(
+                                crate::qa::idiv("env-run-empty")
+                                    .text_size(s(font::S))
+                                    .text_color(p.c(p.muted))
+                                    .child("Nothing yet. Values your test passes along show here."),
+                            )
+                        })
+                        .children(run_rows),
                 ),
         )
         .with_priority(20)
@@ -944,7 +1001,7 @@ impl AppView {
             ),
             Confirm::SaveAs { .. } => (
                 "Save as".to_owned(),
-                "Folder and name inside the collection, e.g. users/Get user.".to_owned(),
+                "Folder and name inside the current folder, e.g. users/Get user.".to_owned(),
                 "Save",
             ),
             Confirm::Unsaved { then, count } => (
@@ -953,8 +1010,8 @@ impl AppView {
                     "{count} tab(s) have unsaved changes. Save them before {}?",
                     match then {
                         AfterUnsaved::Quit => "quitting",
-                        AfterUnsaved::Open(_) => "opening another collection",
-                        AfterUnsaved::Close(_) => "closing this collection",
+                        AfterUnsaved::Open(_) => "opening another project",
+                        AfterUnsaved::Close => "closing this project",
                     }
                 ),
                 "Discard",

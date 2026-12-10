@@ -38,6 +38,14 @@ impl RunnerView {
     pub(crate) fn e2e_missing(&self) -> Option<String> {
         self.missing.as_ref().map(|m| m.to_string())
     }
+    /// The "nothing gives it a value" lines shown before the run, with the request path
+    /// "Pick a step to pass it" opens.
+    pub(crate) fn e2e_unset(&self) -> Vec<(String, Option<String>)> {
+        self.unset
+            .iter()
+            .map(|(u, p)| (u.message(), p.clone()))
+            .collect()
+    }
     /// "Run anyway".
     pub(crate) fn e2e_run_anyway(&mut self, cx: &mut Context<Self>) {
         self.run_anyway = true;

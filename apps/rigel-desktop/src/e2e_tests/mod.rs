@@ -92,7 +92,7 @@ pub fn wait_until_opened(
                 format!("chooser for {} ({} found)", root.display(), found.len())
             }
             Some(OpenState::NoCollection { root, .. }) => {
-                format!("no collection in {}", root.display())
+                format!("no folder in {}", root.display())
             }
             Some(OpenState::NoProject { root, .. }) => {
                 format!("no project around {}", root.display())
@@ -229,7 +229,7 @@ pub fn open_app<'a>(
     let view = slot.borrow().clone().unwrap();
     let vcx = VisualTestContext::from_window(window.into(), cx).into_mut();
     vcx.executor().allow_parking();
-    wait_until(vcx, "the collection to load", |c| {
+    wait_until(vcx, "the project to load", |c| {
         view.read_with(c, |v, _| v.ws.is_some())
     });
     (view, vcx)

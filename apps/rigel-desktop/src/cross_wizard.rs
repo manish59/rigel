@@ -3,6 +3,7 @@
 //! expects), shows the plain-English summary of what it will write, and writes the folder
 //! through the one shared implementation (`rigel_assure::author::create_cross_test`).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use gpui::prelude::*;
@@ -13,6 +14,7 @@ use rigel_assure::author::{CrossTestSpec, Expect, MatchSpec, Save, Step};
 use serde_json::Value;
 
 use crate::app::AppView;
+use crate::panels::env::flow::{FlowStep, Unset};
 use crate::theme::{font, pal, radius, s};
 use crate::ui::{BtnKind, BtnSize, button, icon, kbd};
 
@@ -149,7 +151,7 @@ impl Field {
             Field::BodyContains => ("Body contains", "OrderCreated"),
             Field::Timeout => ("Timeout (ms)", "10000"),
             Field::Key => ("Key", "order:{{order_id}}"),
-            Field::Save => ("Saves", "order_id = id, total = amount.total"),
+            Field::Save => ("Pass to next steps", "order_id = id, total = amount.total"),
             Field::Expect => (
                 "Expects",
                 "status = \"paid\"; total = 42; note contains gift; id exists",
@@ -358,6 +360,31 @@ pub fn to_spec(parent: &str, name: &str, steps: &[StepFields]) -> Result<CrossTe
     })
 }
 
+/// The steps as the missing-value check sees them: the `{{names}}` each uses (every field
+/// but its name and "Pass to next steps") and the names it passes to the next steps.
+pub fn flow_steps(steps: &[StepFields]) -> Vec<FlowStep> {
+    steps
+        .iter()
+        .map(|f| {
+            let mut uses = BTreeSet::new();
+            for field in f.kind.fields() {
+                if !matches!(field, Field::Name | Field::Save) {
+                    rigel_model::env::placeholders(f.get(*field), &mut uses);
+                }
+            }
+            FlowStep {
+                name: f.get(Field::Name).to_owned(),
+                uses,
+                passes: parse_saves(f.get(Field::Save))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|s| s.var)
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
 /// Write the test (the same code path as MCP `create_cross_test`). `Ok`: the written
 /// paths; `Err`: why nothing was written.
 pub fn write(root: &Path, spec: &CrossTestSpec) -> Result<Vec<String>, String> {
@@ -419,6 +446,10 @@ pub struct Wizard {
     pub picking: Option<usize>,
     /// Why the last write failed.
     pub error: Option<String>,
+    /// Names a step uses that nothing gives a value (checked before Create writes).
+    pub unset: Vec<Unset>,
+    /// The steps list's scroll ("Pick a step to pass it" scrolls to a step).
+    pub scroll: gpui::ScrollHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -511,7 +542,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let Some(ws) = self.ws.as_ref() else {
-            self.toast("Open a collection first", cx);
+            self.toast("Open a project first", cx);
             return;
         };
         let root = ws.root.clone();
@@ -553,6 +584,8 @@ impl AppView {
             items,
             picking: None,
             error: None,
+            unset: Vec::new(),
+            scroll: gpui::ScrollHandle::new(),
             _subs: subs,
         });
         cx.notify();
@@ -634,6 +667,53 @@ impl AppView {
         cx.notify();
     }
 
+    /// Names the wizard's steps use that no earlier step passes and the active
+    /// environment does not define.
+    fn wizard_unset(&self, cx: &gpui::App) -> Vec<Unset> {
+        let Some(w) = self.assure.wizard.as_ref() else {
+            return Vec::new();
+        };
+        let env = self
+            .ws
+            .as_ref()
+            .and_then(|ws| ws.active_env.and_then(|i| ws.envs.get(i)));
+        let defined =
+            |k: &str| env.is_some_and(|e| e.variables.iter().any(|v| v.enabled && v.key == k));
+        crate::panels::env::flow::unset_values(&flow_steps(&w.fields(cx)), defined)
+    }
+
+    /// "Pick a step to pass it": scroll to step `step` (0-based) and focus its "Pass to
+    /// next steps" field.
+    fn wizard_focus_save(&mut self, step: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(w) = self.assure.wizard.as_ref() else {
+            return;
+        };
+        w.scroll.scroll_to_item(step);
+        if let Some(input) = w
+            .steps
+            .get(step)
+            .map(|s| s.inputs[Field::Save.ix()].clone())
+        {
+            input.update(cx, |st, cx| st.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Create: check for values nothing gives first (unless `anyway`), then write.
+    fn wizard_create_checked(&mut self, anyway: bool, cx: &mut Context<Self>) {
+        if !anyway {
+            let unset = self.wizard_unset(cx);
+            if let Some(w) = self.assure.wizard.as_mut() {
+                w.unset = unset;
+                if !w.unset.is_empty() {
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        self.wizard_create(cx);
+    }
+
     fn wizard_create(&mut self, cx: &mut Context<Self>) {
         let Some(w) = self.assure.wizard.as_ref() else {
             return;
@@ -666,6 +746,11 @@ impl AppView {
 
     /// The wizard dialog.
     pub(crate) fn render_cross_wizard(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // "Add to environment" opens the environment editor: the wizard waits (state kept)
+        // until it closes.
+        if self.env_panel.editor.is_some() {
+            return None;
+        }
         let w = self.assure.wizard.as_ref()?;
         let p = pal(cx);
         let preview = w
@@ -882,8 +967,50 @@ impl AppView {
                 false,
             ),
         };
+        // Values nothing gives (checked on Create): one line each, with the two fixes.
+        let small = move |id: (&'static str, usize), text: &'static str| {
+            button(id, text, None, BtnKind::Secondary, BtnSize::Sm, false, p)
+        };
+        let unset_box = (!w.unset.is_empty()).then(|| {
+            let rows = w.unset.iter().enumerate().map(|(i, u)| {
+                let name = u.name.clone();
+                let before = u.step.checked_sub(2);
+                crate::qa::idiv(("xw-unset", i))
+                    .flex()
+                    .items_center()
+                    .gap(s(8.))
+                    .child(div().flex_1().child(u.message()))
+                    .child(
+                        small(("xw-unset-env", i), "Add to environment").on_click(cx.listener(
+                            move |this, _, window, cx| this.create_variable(&name, window, cx),
+                        )),
+                    )
+                    .children(before.map(|si| {
+                        small(("xw-unset-step", i), "Pick a step to pass it").on_click(cx.listener(
+                            move |this, _, window, cx| this.wizard_focus_save(si, window, cx),
+                        ))
+                    }))
+            });
+            crate::qa::idiv("xw-unset")
+                .flex()
+                .flex_col()
+                .gap(s(6.))
+                .p(s(8.))
+                .rounded(s(radius::M))
+                .border_1()
+                .border_color(p.c(p.err).opacity(0.6))
+                .bg(p.c(p.err).opacity(0.06))
+                .text_size(s(font::S))
+                .text_color(p.c(p.text))
+                .children(rows)
+                .child(div().flex().justify_end().child(
+                    small(("xw-create-anyway", 0), "Create anyway").on_click(
+                        cx.listener(|this, _, _, cx| this.wizard_create_checked(true, cx)),
+                    ),
+                ))
+        });
         let where_ = if w.parent.is_empty() {
-            "the collection root".to_owned()
+            "the folder root".to_owned()
         } else {
             format!("`{}`", w.parent)
         };
@@ -919,7 +1046,8 @@ impl AppView {
                     .text_color(p.c(p.muted))
                     .child(format!(
                         "A folder of numbered steps in {where_}, with Python checks you can read \
-                         and edit. Values a step saves are {{{{name}}}} in later steps."
+                         and edit. A value a step passes to the next steps is {{{{name}}}} in \
+                         later steps."
                     )),
             )
             .child(field_row(("xw-name", 0), Field::Name, &w.name).into_any_element())
@@ -931,6 +1059,7 @@ impl AppView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&w.scroll)
                     .children(steps)
                     .child(
                         div().child(
@@ -957,6 +1086,7 @@ impl AppView {
                     )
                     .child(crate::qa::idiv("xw-preview").child(preview_el)),
             )
+            .children(unset_box)
             .children(w.error.clone().map(|e| {
                 crate::qa::idiv("xw-error")
                     .text_size(s(font::S))
@@ -1004,7 +1134,9 @@ impl AppView {
                             p,
                         )
                         .when(!can_write, |b| b.opacity(0.5))
-                        .on_click(cx.listener(|this, _, _, cx| this.wizard_create(cx))),
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.wizard_create_checked(false, cx)),
+                        ),
                     ),
             );
         Some(
@@ -1117,6 +1249,32 @@ mod tests {
         assert_eq!(s[2].timeout_ms, Some(5000));
         assert!(to_spec("", "", &[]).is_err());
         assert!(parse_expects("just words").is_err());
+    }
+
+    #[test]
+    fn steps_pass_values_and_unset_ones_are_named() {
+        assert_eq!(Field::Save.label().0, "Pass to next steps");
+        // Step 1 passes order_id; step 2 uses it; step 3 uses a name nothing gives.
+        let mut third = msg();
+        third.set(Field::MatchValue, "{{shipment_id}}");
+        let steps = flow_steps(&[http("Create order"), db(), third]);
+        assert!(steps[0].passes.contains("order_id"));
+        assert!(steps[1].uses.contains("order_id"));
+        let unset = crate::panels::env::flow::unset_values(&steps, |k| k == "base_url");
+        assert_eq!(
+            crate::panels::env::flow::unset_message(&unset),
+            "`shipment_id` is used in step 3 but nothing gives it a value"
+        );
+        // Without step 1's "Pass to next steps", step 2's order_id has no value.
+        let mut first = http("Create order");
+        first.set(Field::Save, "");
+        let unset = crate::panels::env::flow::unset_values(&flow_steps(&[first, db()]), |k| {
+            k == "base_url"
+        });
+        assert_eq!(
+            unset[0].message(),
+            "`order_id` is used in step 2 but nothing gives it a value"
+        );
     }
 
     /// The wizard writes exactly what MCP `create_cross_test` writes for the same spec.

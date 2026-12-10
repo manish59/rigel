@@ -13,6 +13,7 @@ use rigel_model::{Extract, Request, Variable};
 use rigel_script::VariableScopes;
 
 use crate::app::AppView;
+use crate::panels::env::scope::RunFrom;
 
 /// One variable to set.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +86,15 @@ pub fn apply(sets: &[VarSet], run: &mut Vec<Variable>) {
     }
 }
 
+/// The toast after values were passed on: "order_id is ready for the next steps".
+pub fn sets_note(sets: &[VarSet]) -> String {
+    match sets {
+        [] => String::new(),
+        [one] => format!("{} is ready for the next steps", one.name),
+        many => format!("{} values are ready for the next steps", many.len()),
+    }
+}
+
 /// Add `rule`, replacing a rule that sets the same variable.
 pub fn upsert_rule(rules: &mut Vec<Extract>, rule: Extract) {
     match rules.iter_mut().find(|r| r.name == rule.name) {
@@ -123,21 +133,26 @@ pub fn set_auto_capture(on: bool) {
 }
 
 impl AppView {
-    /// Apply extracted or hand-set variables; returns a toast text.
-    pub fn apply_var_sets(&mut self, sets: &[VarSet], cx: &mut Context<Self>) -> String {
+    /// Apply extracted or hand-set variables (values "from earlier steps"), remembering
+    /// `from` as where each came from; returns a toast text.
+    pub fn apply_var_sets(
+        &mut self,
+        sets: &[VarSet],
+        from: RunFrom,
+        cx: &mut Context<Self>,
+    ) -> String {
         if sets.is_empty() {
             return String::new();
         }
         let Some(ws) = &mut self.ws else {
-            return "Open a collection first".into();
+            return "Open a project first".into();
         };
         apply(sets, &mut ws.run);
-        cx.notify();
-        if sets.len() == 1 {
-            format!("Set {} for this session", sets[0].name)
-        } else {
-            format!("Set {} variables for this session", sets.len())
+        for s in sets {
+            self.env_panel.run_from.insert(s.name.clone(), from.clone());
         }
+        cx.notify();
+        sets_note(sets)
     }
 
     /// "Set as variable" applied in tab `tab_id`'s response: set it now and,
@@ -148,11 +163,23 @@ impl AppView {
         ev: &crate::panels::response::setvar::SetVarEvent,
         cx: &mut Context<Self>,
     ) {
+        // The user picked a value from this request's response: it came from that step.
+        let request = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .and_then(|t| t.live.as_ref())
+            .map(|l| l.draft.read(cx).request.name.clone())
+            .unwrap_or_default();
         let note = self.apply_var_sets(
             &[VarSet {
                 name: ev.name.clone(),
                 value: ev.value.clone(),
             }],
+            RunFrom::Step {
+                step: None,
+                request,
+            },
             cx,
         );
         let mut note = note;
@@ -308,6 +335,9 @@ mod tests {
             .map(|v| (v.key.as_str(), v.value.as_str()))
             .collect();
         assert_eq!(got, [("token", "new"), ("c", "1"), ("g", "2")]);
+        assert_eq!(sets_note(&sets[..1]), "token is ready for the next steps");
+        assert_eq!(sets_note(&sets), "3 values are ready for the next steps");
+        assert_eq!(sets_note(&[]), "");
     }
 
     #[test]

@@ -28,8 +28,9 @@ impl Inherited {
     pub fn summary(&self) -> String {
         match &self.from {
             Some(f) => format!("Inherited from {f}: {}", Kind::of(&self.auth).label()),
-            None => "No auth is set on any parent folder or the collection: sent without auth."
-                .to_owned(),
+            None => {
+                "No auth is set on any parent folder or the project: sent without auth.".to_owned()
+            }
         }
     }
 }
@@ -54,7 +55,7 @@ pub fn resolve(chain: &[Ancestor]) -> Inherited {
 /// `/`-separated, e.g. `users/list.req.toml`), root first.
 pub fn chain_for(collection: &Collection, request_path: &str) -> Vec<Ancestor> {
     let mut out = vec![Ancestor {
-        label: format!("collection \"{}\"", collection.meta.name),
+        label: format!("folder \"{}\"", collection.meta.name),
         auth: collection.root.auth.clone(),
     }];
     let mut folder: &Folder = &collection.root;
@@ -138,7 +139,7 @@ mod tests {
     fn falls_back_to_collection() {
         let c = coll(bearer("root"), Auth::Inherit, Auth::Inherit);
         let r = resolve(&chain_for(&c, "api/users/get.req.toml"));
-        assert_eq!(r.from.as_deref(), Some("collection \"Shop\""));
+        assert_eq!(r.from.as_deref(), Some("folder \"Shop\""));
     }
 
     #[test]

@@ -333,7 +333,7 @@ fn menu_options(key: &str) -> &'static [&'static str] {
         "theme" => &["System", "Light", "Dark"],
         "proxy" => &["System", "No proxy", "Custom"],
         "channel" => &["Stable", "Beta"],
-        "outside" => &["Ask", "Copy into collection", "Use in place"],
+        "outside" => &["Ask", "Copy into the project", "Use in place"],
         "script_lang" => &["Python", "JavaScript"],
         "netlog_mem" => &NETLOG_MEM_LABELS,
         _ => &["Default (1.2)", "1.2", "1.3"],
@@ -904,9 +904,9 @@ impl AppSettingsView {
                     p,
                 ))
                 .child(settings_row(
-                    "Files outside the collection",
+                    "Files outside the project",
                     Some(
-                        "When you pick one: ask, copy it into the collection (teammates and \
+                        "When you pick one: ask, copy it into the project (teammates and \
                          CI get it), or use it from where it is (this computer only).",
                     ),
                     false,

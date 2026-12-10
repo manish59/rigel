@@ -53,7 +53,7 @@ impl Section {
     /// Display name.
     pub fn title(self) -> &'static str {
         match self {
-            Section::Collections => "Collections",
+            Section::Collections => "Project",
             Section::Environments => "Environments",
             Section::Connections => "Connections",
             Section::History => "History",
@@ -616,7 +616,7 @@ impl AppView {
                     .tooltip(crate::ui::tip(if on {
                         format!("{} (selected)", e.name)
                     } else {
-                        format!("Use {} for every collection of the project", e.name)
+                        format!("Use {} for every folder of the project", e.name)
                     }))
                     .on_click(cx.listener(move |this, _, _, cx| this.set_env(Some(i), cx)))
                     .child(
