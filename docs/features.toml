@@ -121,9 +121,11 @@ features = [
   { id = "test.observability", area = "End-to-end testing", name = "Log and trace assertions: pm.logs (Loki, Elasticsearch, OpenSearch) and pm.traces (Jaeger, Tempo), traceparent / x-rigel-run-id correlation (--correlate)", status = "done", verify = ["unit", "mock", "live"], task = "wave10-e2e-integrations", tested = true },
   { id = "test.browser", area = "End-to-end testing", name = "Browser step: pm.browser drives an installed Chrome/Chromium/Edge over CDP (open, click, fill, text, waitFor, screenshot, cookies, localStorage, evaluate); opt-in per collection, temp profile (Playwright CLI not integrated)", status = "partial", verify = ["unit", "mock", "live"], task = "wave10-e2e-integrations", tested = true },
   { id = "test.otp", area = "End-to-end testing", name = "TOTP / HOTP code generation for MFA flows", status = "done", verify = ["unit", "vectors"], task = "wave8-test-core" },
-  { id = "capture.mail", area = "End-to-end testing", name = "Email capture: local SMTP catcher, inbox UI, pm.mail.waitFor, links/OTP extraction, per-run inboxes", status = "partial", verify = ["unit", "mock"], task = "wave8-capture" },
+  { id = "capture.mail", area = "End-to-end testing", name = "Email capture: local SMTP catcher, inbox UI (Plain/HTML/Raw tabs, sanitized HTML preview with remote loads blocked by default, attachments list/save, search, per-run inboxes), pm.mail.waitFor, links/OTP extraction (mail.link, mail.otp)", status = "done", verify = ["unit", "mock"], task = "wave8-capture" },
   { id = "capture.webhook", area = "End-to-end testing", name = "Webhook catcher: local URL records incoming calls, pm.webhook.waitFor", status = "done", verify = ["unit", "mock"], task = "wave8-capture" },
   { id = "capture.sms", area = "End-to-end testing", name = "SMS and push capture (fake Twilio / SNS / FCM endpoints) with OTP extraction", status = "done", verify = ["unit", "mock"], task = "wave8-capture" },
+  { id = "capture.oidc", area = "End-to-end testing", name = "Fake identity provider: OIDC/OAuth2 server with Google, Entra, GitHub, Auth0, Okta, Keycloak, Cognito and generic presets (code + PKCE, refresh, client credentials, opt-in password/implicit, JWKS with a per-project RS256 key outside the project, userinfo, revoke, introspect, logout), test login page, faults on demand, pm.oauth.login/fault", status = "done", verify = ["unit", "mock"], task = "test-services" },
+  { id = "capture.services-panel", area = "End-to-end testing", name = "Test services: desktop panel with one switch each for Mail, SMS, Webhooks, OAuth/OIDC and Mock servers, status, ports, what to set in the app (Copy, Copy .env block), saved per project in services/services.toml; rigel services up|down|status|init for CI; rigel run --capture attaches to a running set", status = "done", verify = ["unit", "mock"], task = "test-services" },
 
   { id = "test.generate", area = "End-to-end testing", name = "OpenAPI-driven test generation (positive, missing-field, invalid-type, boundary, enum, auth-failure), saved as editable files", status = "done", verify = ["unit", "mock"], task = "api-design" },
   { id = "test.parallel", area = "End-to-end testing", name = "Parallel collection runs (--parallel N) with deterministic report order", status = "done", verify = ["unit", "mock"], task = "wave8-run" },
@@ -732,3 +734,7 @@ note = "docs/tasks/run-history-diff.md: stored responses, run diff, baselines (e
 [tasks.projects-envs]
 model = "opus-5.5"
 note = "docs/tasks/projects-envs-secrets.md lanes 1 and 3: project format, environments-only variables, env ops, keychain scope by project id; desktop project and environment screens (ADR 0030)"
+
+[tasks.test-services]
+model = "opus-5.5"
+note = "Plug-and-play test services: fake OIDC/OAuth2 provider (capture.oidc), Test services panel and rigel services (capture.services-panel), mail inbox completion (ADR 0033, docs/test-services.md)"
