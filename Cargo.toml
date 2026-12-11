@@ -68,7 +68,7 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["c
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 rustls-native-certs = "0.8"
-serde-saphyr = "1"
+serde-saphyr = "2"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 rigel-secrets = { path = "crates/rigel-secrets" }
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
