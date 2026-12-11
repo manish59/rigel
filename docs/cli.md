@@ -304,8 +304,8 @@ defines, literal secrets). Exit 1 on errors; `--strict` also fails on warnings.
 ### `rigel protocol run | sign-step | verify`
 
 Validation protocols and their evidence folder: see [validation.md](validation.md).
-`run` exits 0 when every step passed, 1 on any deviation, 2 on a setup error; `verify`
-exits 1 when a file differs from `SHA256SUMS`.
+`run` exits 0 when no step deviated (pending manual steps print `INCOMPLETE`), 1 on any
+deviation, 2 on a setup error; `verify` exits 1 when a file differs from `SHA256SUMS`.
 
 ### `rigel summary <path>`
 

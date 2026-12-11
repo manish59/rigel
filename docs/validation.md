@@ -13,36 +13,54 @@ that verify them (automated and manual), and an evidence folder a reviewer can c
 ## `rigel protocol run`
 
 ```sh
-rigel protocol run <project> --env qa --tester "Ada Lovelace" [--out <dir>] [--folder <path>] [--trust]
+rigel protocol run <project> --env qa --tester "Ada Lovelace" [--out <dir>] [--folder <path>] [--trust] [--policy FILE]
 ```
 
-Runs every item that has `[validation]` (or only those below `--folder`) the way `rigel run`
-does: same trust rule, same connection policy, production stays read-only (writes are never
-enabled). Manual steps are recorded as `pending` and completed with `sign-step` or in the
-desktop app. Exit code: 0 every step passed, 1 any deviation (a failed or errored step), 2
-setup error. The evidence path is printed.
+The collections that hold validation items run **in full and in their normal order**, the
+way `rigel run` does (same trust rule, same connection policy and governance policy;
+production stays read-only, writes are never enabled), so a login or setup request that sets
+a variable still runs. Only items with `[validation]` (or, with `--folder`, those below it)
+and manual items are **steps** in the evidence. Everything else that ran is listed under
+`setup` (path, status) and in the report's "Setup steps"; a failing setup item is a deviation
+of kind `setup-failed`. Manual steps are recorded as `pending` and completed with `sign-step`
+or in the desktop app.
 
-The evidence folder defaults to `<project>/.rigel/evidence/<UTC time>-<short commit>/`. It is
-never overwritten: an existing folder is an error.
+Everything that can fail without losing results is done before the first request: loading
+the project, resolving the environments, the policy preflight and creating the evidence
+folder. An existing `--out` folder is refused before anything is sent.
+
+Exit code: 0 when no step deviated (failed, errored, not run, manual failed, setup failed),
+1 on any deviation or policy refusal, 2 on a setup error. A clean run with manual steps
+still pending exits 0 but prints `INCOMPLETE: N manual step(s) pending`, and the report's
+verdict says INCOMPLETE. The evidence path and the fingerprint are printed.
+
+The evidence folder defaults to `<project>/.rigel/evidence/<UTC time>-<short commit>-<pid>/`
+(retried with a counter when it exists). It is never overwritten.
 
 | File | Content |
 |---|---|
-| `evidence.json` | protocol, commit, `clean_tree`, `dry_run`, environment, tester, start/end (UTC), tool version, steps, deviations, traceability |
-| `report.html` | self-contained, printable report: header, traceability matrix, steps, deviations, hash of `evidence.json` |
-| `captures/<n>-<step>.json` | request and response of each automated step (body up to 256 KiB), secrets masked |
+| `evidence.json` | protocol, commit, `clean_tree`, `dry_run` and its reason, personal overlay, policy file hash, environment, tester, start/end (UTC), tool version, steps, setup, deviations, traceability |
+| `report.html` | self-contained, printable report (inline CSS, content-security-policy, no external assets): header, traceability matrix, steps, setup steps, deviations, hash of `evidence.json` |
+| `captures/<n>-<step>.json` | request (method, URL, masked headers, body up to 64 KiB) and response (headers, body up to 256 KiB) of each automated step, secrets masked |
 | `log.jsonl` | append-only record of every write (what, who, when) |
 | `screenshots/` | screenshots attached to manual steps |
-| `SHA256SUMS` | SHA-256 of every other file, in `sha256sum` format |
+| `SHA256SUMS` | SHA-256 of every other file, in `sha256sum` format; written last |
 
-Secrets are masked with the same rules as stored runs: known secret values, credential
-headers and detected credentials.
+Secrets are masked with the same rules as stored runs: known secret values (including ones the
+run learned later), credential headers and detected credentials.
 
 ### Dry runs
 
-The commit is `git rev-parse HEAD` and the tree is clean when `git status --porcelain` is
-empty (`.rigel/` is ignored). With uncommitted changes, or without git, the evidence says
-`"dry_run": true` and the report shows **DRY RUN - NOT EVIDENCE (uncommitted changes)**.
-Commit first, then run, to produce evidence.
+The commit is `git rev-parse HEAD` and the tree is clean when
+`git status --porcelain --untracked-files=all` is empty (`.rigel/` is ignored). The evidence
+says `"dry_run": true` and the report shows **DRY RUN - NOT EVIDENCE (reason)** when:
+
+* there are uncommitted changes (`uncommitted changes`),
+* the folder is not a git repository (`not a git repository`) or git is missing (`git not installed`),
+* a personal environment overlay (`environments/.local`) was applied (`personal environment overlay applied`).
+
+The evidence also records whether `.rigel/policy.toml` exists and its SHA-256. Commit first,
+use a clean checkout without personal overlays, then run, to produce evidence.
 
 ## `rigel protocol sign-step`
 
@@ -52,8 +70,9 @@ rigel protocol sign-step <evidence-dir> <step-path> --result pass|fail --tester 
 
 Records a manual step (time in UTC), copies the screenshot into the folder, updates
 `evidence.json`, `report.html` and the traceability, appends to `log.jsonl` and rewrites
-`SHA256SUMS`. A step that already has a result cannot be changed, and a folder that fails
-verification is not modified.
+`SHA256SUMS` last. A step that already has a result cannot be changed, and a folder that
+fails verification is not modified. The folder is locked (`.lock`) while it changes, so two
+testers never overwrite each other.
 
 ## `rigel protocol verify`
 
@@ -61,12 +80,23 @@ verification is not modified.
 rigel protocol verify <evidence-dir>
 ```
 
-Re-hashes every file against `SHA256SUMS` and prints `OK` or each `MISMATCH`, `MISSING` and
-`EXTRA` file. Exit code 1 on any difference. `sha256sum -c SHA256SUMS` gives the same check.
+Re-hashes every file against `SHA256SUMS` and prints `OK` or each `MISMATCH`, `MISSING`,
+`EXTRA`, `UNSAFE` (symlink or other non-regular entry, never followed) and `ERROR` file, then
+`fingerprint: <sha256 of SHA256SUMS>`. Exit code 1 on any difference.
+`evidence.json`, `report.html` and `log.jsonl` must be listed. `sha256sum -c SHA256SUMS`
+checks the listed files but does not notice extra files; `rigel protocol verify` does.
+
+## What the hashes do and do not prove
+
+The hashes detect accidental or naive changes. They do **not** stop someone with write access
+to the folder from changing the files and `SHA256SUMS` together. Record the fingerprint (the
+SHA-256 of `SHA256SUMS`, printed by `run`, `sign-step` and `verify`) outside the folder: in the
+change ticket, in a commit, or in write-once storage. A reviewer compares it with what
+`rigel protocol verify` prints.
 
 ## Library API (`rigel_assure::protocol`)
 
-* `run_protocol(ProtocolOptions) -> Result<ProtocolRun, String>` (async); `ProtocolOptions::new(root, tester)`.
+* `run_protocol(ProtocolOptions) -> Result<ProtocolRun, String>` (async); `ProtocolOptions::new(root, tester)` starts restricted: set `trust = Trust::Full` once the project is trusted, `run_protocol` refuses anything else. `policy: Option<Arc<dyn PolicyHook>>` carries governance.
 * `sign_step(dir, SignOptions) -> Result<Evidence, String>` (blocking).
-* `verify(dir) -> Result<VerifyReport, String>` (blocking).
-* `git_state(root) -> GitState` (blocking).
+* `verify(dir) -> Result<VerifyReport, String>` and `fingerprint(dir)` (blocking).
+* `git_state(root) -> GitState` (blocking; git can run configured programs, so it only runs after the trust check).

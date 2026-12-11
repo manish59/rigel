@@ -58,6 +58,8 @@ fn project(root: &Path, base: &str) {
         root,
         "01-ok.req.toml",
         "name = \"Ok\"\nmethod = \"GET\"\nurl = \"{{base_url}}/ok?key={{api_key}}\"\n\n\
+         [[headers]]\nkey = \"Authorization\"\nvalue = \"Bearer {{api_key}}\"\n\n\
+         [[headers]]\nkey = \"x-trace\"\nvalue = \"t-1\"\n\n\
          [scripts.tests]\ncode = \"pm.test('status is 200', () => pm.response.to.have.status(200));\"\n\n\
          [validation]\nverifies = [\"REQ-1\"]\nphase = \"OQ\"\nexpected = \"200 <ok>\"\n",
     );
@@ -114,8 +116,14 @@ fn all_text(dir: &Path) -> String {
     out
 }
 
+fn opts(root: &Path, tester: &str) -> ProtocolOptions {
+    let mut o = ProtocolOptions::new(root, tester);
+    o.trust = rigel_engine::Trust::Full;
+    o
+}
+
 async fn run(root: &Path, out: &Path) -> rigel_assure::protocol::ProtocolRun {
-    let mut o = ProtocolOptions::new(root, "Ada Tester");
+    let mut o = opts(root, "Ada Tester");
     o.environment = Some("qa".into());
     o.out = Some(out.to_path_buf());
     run_protocol(o).await.unwrap()
@@ -171,6 +179,19 @@ async fn run_writes_evidence_masks_secrets_and_flags_dry_run() {
     assert!(!text.contains(SECRET), "secret leaked into the evidence");
     let cap = std::fs::read_to_string(out.join(&ok_cap[0])).unwrap();
     assert!(cap.contains("x-echo-key") && cap.contains("***"));
+    // The request is captured too, credential headers masked.
+    assert!(cap.contains("x-trace") && cap.contains("t-1"));
+    let capv: serde_json::Value = serde_json::from_str(&cap).unwrap();
+    let auth = capv["request"]["headers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| {
+            h[0].as_str()
+                .is_some_and(|k| k.eq_ignore_ascii_case("authorization"))
+        })
+        .unwrap();
+    assert_eq!(auth[1], "***");
 
     // The report is escaped, flags the dry run and carries the manifest hash.
     let html = std::fs::read_to_string(out.join(REPORT_FILE)).unwrap();
@@ -183,7 +204,7 @@ async fn run_writes_evidence_masks_secrets_and_flags_dry_run() {
     assert!(!sums.contains("SHA256SUMS"));
 
     // A second run into the same folder is refused.
-    let mut o = ProtocolOptions::new(&root, "x");
+    let mut o = opts(&root, "x");
     o.environment = Some("qa".into());
     o.out = Some(out.clone());
     let e = run_protocol(o).await.unwrap_err();
@@ -294,7 +315,7 @@ async fn folder_filter_and_default_location() {
         "sub/04-sub.req.toml",
         "name = \"Sub\"\nmethod = \"GET\"\nurl = \"{{base_url}}/ok\"\n\n[validation]\nverifies = [\"REQ-1\"]\n",
     );
-    let mut o = ProtocolOptions::new(&root, "Ada");
+    let mut o = opts(&root, "Ada");
     o.environment = Some("qa".into());
     o.folder = Some("sub".into());
     let r = run_protocol(o).await.unwrap();
@@ -306,10 +327,10 @@ async fn folder_filter_and_default_location() {
             .file_name()
             .unwrap()
             .to_string_lossy()
-            .ends_with("-nogit")
+            .contains("-nogit-")
     );
 
-    let mut o = ProtocolOptions::new(&root, "Ada");
+    let mut o = opts(&root, "Ada");
     o.environment = Some("qa".into());
     o.folder = Some("nothing".into());
     assert!(run_protocol(o).await.is_err());

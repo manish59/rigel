@@ -21,6 +21,26 @@ pub(crate) fn esc(s: &str) -> String {
     out
 }
 
+/// A link to a file of the evidence folder, only when the path is a plain
+/// `captures/` or `screenshots/` file name; anything else is shown as text.
+fn file_link(path: &str) -> String {
+    let plain = path
+        .split_once('/')
+        .filter(|(dir, name)| {
+            matches!(*dir, "captures" | "screenshots")
+                && !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        })
+        .is_some();
+    if plain {
+        format!("<a class=\"mono\" href=\"{0}\">{0}</a>", esc(path))
+    } else {
+        format!("<span class=\"mono\">{}</span>", esc(path))
+    }
+}
+
 fn result_word(r: StepResult) -> &'static str {
     match r {
         StepResult::Pass => "PASS",
@@ -55,13 +75,19 @@ pub(crate) fn render(ev: &Evidence, evidence_sha: &str) -> String {
         h,
         "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+         <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src 'self'\">\
          <title>Validation evidence: {}</title><style>{CSS}</style></head><body>\n",
         esc(&ev.protocol)
     );
     let _ = writeln!(h, "<h1>Validation evidence: {}</h1>", esc(&ev.protocol));
     if ev.dry_run {
-        h.push_str(
-            "<div class=\"banner\">DRY RUN &mdash; NOT EVIDENCE (uncommitted changes)</div>\n",
+        let _ = writeln!(
+            h,
+            "<div class=\"banner\">DRY RUN &mdash; NOT EVIDENCE ({})</div>",
+            esc(ev
+                .dry_run_reason
+                .as_deref()
+                .unwrap_or("uncommitted changes"))
         );
     }
     let passed = ev
@@ -69,17 +95,17 @@ pub(crate) fn render(ev: &Evidence, evidence_sha: &str) -> String {
         .iter()
         .filter(|s| s.result == StepResult::Pass)
         .count();
-    let pending = ev
-        .steps
-        .iter()
-        .filter(|s| s.result == StepResult::Pending)
-        .count();
-    let verdict = if !ev.deviations.is_empty() {
-        "<span class=\"fail\">DEVIATIONS FOUND</span>"
-    } else if pending > 0 {
-        "<span class=\"wait\">INCOMPLETE: manual steps pending</span>"
-    } else {
-        "<span class=\"pass\">NO DEVIATIONS</span>"
+    let pending = ev.pending();
+    let verdict = match (ev.deviations.is_empty(), pending) {
+        (false, 0) => "<span class=\"fail\">DEVIATIONS FOUND</span>".to_owned(),
+        (false, n) => format!(
+            "<span class=\"fail\">DEVIATIONS FOUND</span> / \
+             <span class=\"wait\">INCOMPLETE: {n} manual step(s) pending</span>"
+        ),
+        (true, 0) => "<span class=\"pass\">NO DEVIATIONS</span>".to_owned(),
+        (true, n) => {
+            format!("<span class=\"wait\">INCOMPLETE: {n} manual step(s) pending</span>")
+        }
     };
     h.push_str("<table>\n");
     let row = |h: &mut String, k: &str, v: &str| {
@@ -108,6 +134,26 @@ pub(crate) fn render(ev: &Evidence, evidence_sha: &str) -> String {
         &mut h,
         "Environment",
         &esc(ev.environment.as_deref().unwrap_or("(none)")),
+    );
+    row(
+        &mut h,
+        "Personal overlay",
+        if ev.personal_overlay {
+            "APPLIED (environments/.local)"
+        } else {
+            "none"
+        },
+    );
+    row(
+        &mut h,
+        "Policy file",
+        &ev.policy_file.as_ref().map_or("none".to_owned(), |p| {
+            format!(
+                "{} <span class=\"mono\">{}</span>",
+                esc(&p.path),
+                esc(&p.sha256)
+            )
+        }),
     );
     row(&mut h, "Tester", &esc(&ev.tester));
     row(&mut h, "Started (UTC)", &esc(&ev.started));
@@ -159,11 +205,7 @@ pub(crate) fn render(ev: &Evidence, evidence_sha: &str) -> String {
     for (i, s) in ev.steps.iter().enumerate() {
         let mut actual = format!("<pre>{}</pre>", esc(&s.actual));
         for c in &s.captures {
-            let _ = write!(
-                actual,
-                "<div><a class=\"mono\" href=\"{0}\">{0}</a></div>",
-                esc(c)
-            );
+            let _ = write!(actual, "<div>{}</div>", file_link(c));
         }
         if let Some(m) = &s.manual {
             let _ = write!(
@@ -176,11 +218,7 @@ pub(crate) fn render(ev: &Evidence, evidence_sha: &str) -> String {
                 let _ = write!(actual, "<div>Comment: {}</div>", esc(c));
             }
             if let Some(p) = &m.screenshot {
-                let _ = write!(
-                    actual,
-                    "<div>Screenshot: <a class=\"mono\" href=\"{0}\">{0}</a></div>",
-                    esc(p)
-                );
+                let _ = write!(actual, "<div>Screenshot: {}</div>", file_link(p));
             }
         }
         let mut expected = esc(s.expected.as_deref().unwrap_or(""));
@@ -201,7 +239,30 @@ pub(crate) fn render(ev: &Evidence, evidence_sha: &str) -> String {
             result_word(s.result),
         );
     }
-    h.push_str("</table>\n<h2>Deviations</h2>\n");
+    h.push_str("</table>\n");
+    if !ev.setup.is_empty() {
+        h.push_str(
+            "<h2>Setup steps</h2>\n<p>Items without a validation table that ran to prepare \
+             the steps (logins, fixtures).</p>\n<table><tr><th>Item</th><th>Status</th>\
+             <th>Detail</th></tr>\n",
+        );
+        for s in &ev.setup {
+            let class = match s.status.as_str() {
+                "pass" => "pass",
+                "fail" => "fail",
+                _ => "wait",
+            };
+            let _ = writeln!(
+                h,
+                "<tr><td class=\"mono\">{}</td><td class=\"{class}\">{}</td><td><pre>{}</pre></td></tr>",
+                esc(&s.path),
+                esc(&s.status.to_ascii_uppercase()),
+                esc(&s.detail)
+            );
+        }
+        h.push_str("</table>\n");
+    }
+    h.push_str("<h2>Deviations</h2>\n");
     if ev.deviations.is_empty() {
         h.push_str("<p>None.</p>\n");
     } else {
@@ -220,8 +281,10 @@ pub(crate) fn render(ev: &Evidence, evidence_sha: &str) -> String {
     let _ = write!(
         h,
         "<h2>Manifest</h2>\n<p>SHA-256 of <code>evidence.json</code>: <span class=\"mono\">{}</span></p>\n\
-         <p>Every file of this folder is listed in <code>SHA256SUMS</code> (check with \
-         <code>rigel protocol verify</code> or <code>sha256sum -c SHA256SUMS</code>).</p>\n</body></html>\n",
+         <p>Every file of this folder is listed in <code>SHA256SUMS</code>; \
+         <code>rigel protocol verify</code> checks the files and also finds extra ones. The \
+         hashes detect accidental or naive changes, not deliberate tampering by someone with \
+         write access: record the SHA-256 of <code>SHA256SUMS</code> outside this folder.</p>\n</body></html>\n",
         esc(evidence_sha)
     );
     h
@@ -229,7 +292,23 @@ pub(crate) fn render(ev: &Evidence, evidence_sha: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::esc;
+    use super::{esc, file_link};
+
+    #[test]
+    fn only_plain_evidence_paths_are_linked() {
+        assert!(file_link("captures/01-a.json").contains("href=\"captures/01-a.json\""));
+        assert!(file_link("screenshots/01-x.png").contains("<a "));
+        for bad in [
+            "javascript:alert(1)",
+            "captures/../x",
+            "captures/a b.json",
+            "http://evil/captures/a.json",
+            "captures/\"onmouseover=x",
+            "other/a.json",
+        ] {
+            assert!(!file_link(bad).contains("href"), "{bad}");
+        }
+    }
 
     #[test]
     fn escapes_markup() {

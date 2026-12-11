@@ -115,6 +115,8 @@ pub struct HttpResponse {
     pub timing: Timing,
     /// The whole body in a file, when it was spooled (see [`crate::spool`]).
     pub spool: Option<Arc<crate::spool::SpooledBody>>,
+    /// The request as sent (set by the runner for response sinks; `None` from the transport).
+    pub request: Option<Arc<PreparedRequest>>,
 }
 
 impl HttpResponse {
@@ -1504,6 +1506,7 @@ impl HttpClient {
                 headers: resp_headers,
                 body,
                 spool,
+                request: None,
                 timing: Timing {
                     headers_ms,
                     total_ms: total.as_millis() as u64,

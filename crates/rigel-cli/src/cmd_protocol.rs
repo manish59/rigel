@@ -4,16 +4,20 @@
 //! Exit codes of `run`: 0 every step passed, 1 any deviation, 2 setup error (also for the
 //! other subcommands). `verify` exits 1 when a file differs.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use clap::{Args, Subcommand};
 use rigel_assure::protocol::{
-    Evidence, ManualResult, ProtocolOptions, SignOptions, StepResult, run_protocol, sign_step,
-    verify,
+    Evidence, ManualResult, PolicyHook, ProtocolOptions, SignOptions, StepResult, fingerprint,
+    run_protocol, sign_step, verify,
 };
+use rigel_model::{Collection, Environment};
+use rigel_policy::{Location, Policy, PolicyGuard, RunContext};
 
-use crate::{cmd_trust, e2e_protocols, json_out};
+use crate::{cmd_policy, cmd_trust, e2e_protocols, json_out};
 
 /// `rigel protocol ...`.
 #[derive(Args)]
@@ -45,6 +49,8 @@ enum ProtocolCommand {
         /// Run scripts and db/message steps even if the folder is not trusted.
         #[arg(long)]
         trust: bool,
+        #[command(flatten)]
+        policy: cmd_policy::PolicyOpts,
     },
     /// Record the result of a manual step in an evidence folder.
     SignStep {
@@ -82,7 +88,20 @@ pub async fn run(args: ProtocolArgs, json: bool) -> Result<bool> {
             out,
             folder,
             trust,
-        } => run_cmd(project, environment, tester, out, folder, trust, json).await,
+            policy,
+        } => {
+            run_cmd(
+                project,
+                environment,
+                tester,
+                out,
+                folder,
+                trust,
+                policy,
+                json,
+            )
+            .await
+        }
         ProtocolCommand::SignStep {
             evidence_dir,
             step,
@@ -118,6 +137,7 @@ pub async fn run(args: ProtocolArgs, json: bool) -> Result<bool> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_cmd(
     project: PathBuf,
     environment: String,
@@ -125,6 +145,7 @@ async fn run_cmd(
     out: Option<PathBuf>,
     folder: Option<String>,
     trust: bool,
+    policy_opts: cmd_policy::PolicyOpts,
     json: bool,
 ) -> Result<bool, String> {
     if tester.trim().is_empty() {
@@ -139,21 +160,45 @@ async fn run_cmd(
             project.display()
         ));
     }
+    let policy = cmd_policy::load(&policy_opts, &project)
+        .map_err(|e| format!("{e:#}"))?
+        .map(|p| {
+            Arc::new(CliPolicy {
+                policy: Arc::new(p),
+                approve: policy_opts.policy_approve,
+                guards: Mutex::new(Vec::new()),
+            })
+        });
     let mut o = ProtocolOptions::new(project, tester);
     o.environment = Some(environment);
     o.out = out;
     o.folder = folder;
     o.trust = decided;
-    o.protocols = Some(std::sync::Arc::new(e2e_protocols::Protocols));
+    o.protocols = Some(Arc::new(e2e_protocols::Protocols));
+    o.policy = policy.clone().map(|p| p as Arc<dyn PolicyHook>);
     let run = run_protocol(o).await?;
+    let mut ok = run.evidence.ok();
+    let mut refused = Vec::new();
+    if let Some(p) = &policy {
+        for g in p.guards.lock().map(|g| g.clone()).unwrap_or_default() {
+            refused.extend(g.denials());
+        }
+    }
+    if !refused.is_empty() {
+        ok = false;
+    }
     let ev = &run.evidence;
     if json {
         json_out::emit(
             "protocol",
-            ev.ok(),
+            ok,
             &serde_json::json!({
                 "evidence": run.dir.display().to_string(),
                 "dry_run": ev.dry_run,
+                "dry_run_reason": ev.dry_run_reason,
+                "pending": ev.pending(),
+                "fingerprint": run.fingerprint,
+                "policy_refused": refused.len(),
                 "steps": ev.steps.len(),
                 "deviations": ev.deviations,
                 "traceability": ev.traceability,
@@ -162,14 +207,31 @@ async fn run_cmd(
         );
     } else {
         print_summary(ev);
+        for d in &refused {
+            eprintln!(
+                "policy: refused {} {}: {}",
+                d.method,
+                d.url,
+                d.reason.as_deref().unwrap_or(&d.decision)
+            );
+        }
         println!("evidence: {}", run.dir.display());
+        println!(
+            "fingerprint: {} (sha256 of SHA256SUMS; record it outside the folder)",
+            run.fingerprint
+        );
     }
-    Ok(ev.ok())
+    Ok(ok)
 }
 
 fn print_summary(ev: &Evidence) {
     if ev.dry_run {
-        println!("DRY RUN: NOT EVIDENCE (uncommitted changes or no git)");
+        println!(
+            "DRY RUN: NOT EVIDENCE ({})",
+            ev.dry_run_reason
+                .as_deref()
+                .unwrap_or("uncommitted changes")
+        );
     }
     for s in &ev.steps {
         let mark = match s.result {
@@ -180,11 +242,53 @@ fn print_summary(ev: &Evidence) {
         };
         println!("{mark} {}: {}", s.path, s.actual);
     }
+    for d in ev.deviations.iter().filter(|d| d.kind == "setup-failed") {
+        println!("SETUP FAILED {}: {}", d.step, d.detail);
+    }
     println!(
         "{} step(s), {} deviation(s)",
         ev.steps.len(),
         ev.deviations.len()
     );
+    if ev.pending() > 0 {
+        println!("INCOMPLETE: {} manual step(s) pending", ev.pending());
+    }
+}
+
+/// The governance policy of a protocol run, with the guards it handed out.
+struct CliPolicy {
+    policy: Arc<Policy>,
+    approve: bool,
+    guards: Mutex<Vec<Arc<PolicyGuard>>>,
+}
+
+impl PolicyHook for CliPolicy {
+    fn preflight(&self, c: &Collection, env: Option<&Environment>) -> Result<(), String> {
+        let ctx = RunContext {
+            environment: env.map(|e| e.name.as_str()),
+            collection: Some(&c.meta.name),
+            location: Location::Local,
+            requests: cmd_policy::run_facts(c, env, &BTreeMap::new()),
+        };
+        cmd_policy::preflight(&self.policy, &ctx, self.approve).map_err(|e| format!("{e:#}"))
+    }
+
+    fn guard(
+        &self,
+        c: &Collection,
+        env: Option<&Environment>,
+    ) -> Arc<dyn rigel_engine::single::SendGuard> {
+        let g = cmd_policy::guard(
+            &self.policy,
+            env.map(|e| e.name.as_str()),
+            &c.meta.name,
+            self.approve,
+        );
+        if let Ok(mut all) = self.guards.lock() {
+            all.push(g.clone());
+        }
+        g
+    }
 }
 
 async fn sign_cmd(
@@ -219,6 +323,9 @@ async fn sign_cmd(
         );
     } else {
         println!("recorded {step} in {}", dir.display());
+        if let Ok(f) = fingerprint(&dir) {
+            println!("fingerprint: {f} (sha256 of SHA256SUMS; record it outside the folder)");
+        }
     }
     Ok(true)
 }

@@ -1010,6 +1010,7 @@ async fn execute_request_inner(
                 }],
                 body: Bytes::from(body),
                 spool: None,
+                request: None,
                 timing,
             };
             let prep = PreparedRequest {
@@ -1230,6 +1231,8 @@ async fn execute_request_inner(
         }
     }
 
+    let mut response = response;
+    response.request = Some(Arc::new(prepared));
     Exec {
         result,
         flow: flow_of(next),
