@@ -71,11 +71,16 @@ impl FreezeStatus {
         self.frozen_tag.is_some() && self.changed.is_empty()
     }
 
-    /// One plain line: `Frozen: <tag>`, `Changed since <tag>: N file(s)` or `Never frozen`.
+    /// One plain line: `Frozen: <tag>`, `Changed since <tag>: N files` or `Never frozen`.
     pub fn headline(&self) -> String {
         match (&self.latest, &self.frozen_tag) {
             (_, Some(t)) if self.changed.is_empty() => format!("Frozen: {t}"),
-            (Some(l), _) => format!("Changed since {}: {} file(s)", l.name, self.changed.len()),
+            (Some(l), _) => format!(
+                "Changed since {}: {} file{}",
+                l.name,
+                self.changed.len(),
+                if self.changed.len() == 1 { "" } else { "s" }
+            ),
             _ => self.git_error.clone().map_or_else(
                 || "Never frozen".to_owned(),
                 |e| format!("Not frozen ({e})"),

@@ -46,6 +46,7 @@
 - [Validate a data platform with your AI assistant](validation/overview.md)
   - [Set up your AI assistant](validation/ai-assistant.md)
   - [Requirements and test cases](validation/requirements.md)
+  - [Freeze the approved protocol](validation/freeze.md)
   - [Run a protocol and keep the evidence](validation/run-and-evidence.md)
   - [Databricks example](validation/databricks.md)
   - [AWS example](validation/aws.md)

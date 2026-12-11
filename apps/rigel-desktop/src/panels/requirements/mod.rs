@@ -5,6 +5,7 @@
 //! (ADR 0041; `protocol_ui.rs`).
 
 pub mod evidence;
+mod freeze_ui;
 pub mod model;
 mod protocol_ui;
 
@@ -61,6 +62,8 @@ pub struct RequirementsView {
     screen: protocol_ui::Screen,
     /// The tester's name, shared by the run card and the manual steps.
     tester: Option<Entity<InputState>>,
+    /// Freeze status and the "Freeze…" card.
+    freeze: freeze_ui::FreezeUi,
 }
 
 impl RequirementsView {
@@ -77,6 +80,7 @@ impl RequirementsView {
             ctx: ProtocolCtx::default(),
             screen: protocol_ui::Screen::Main,
             tester: None,
+            freeze: freeze_ui::FreezeUi::default(),
         }
     }
 
@@ -87,6 +91,7 @@ impl RequirementsView {
             self.form = None;
             self.confirm_delete = None;
             self.screen = protocol_ui::Screen::Main;
+            self.freeze = freeze_ui::FreezeUi::default();
         }
         self.project = root;
         self.error = None;
@@ -103,6 +108,7 @@ impl RequirementsView {
         self.generation += 1;
         let gen_ = self.generation;
         self.loading = true;
+        self.refresh_freeze(cx);
         let job = runtime().spawn_blocking(move || model::load(&root));
         cx.spawn(async move |this, cx| {
             let loaded = job.await.ok();
@@ -593,6 +599,7 @@ impl Render for RequirementsView {
             .size_full()
             .min_h_0()
             .child(toolbar)
+            .child(self.render_freeze(p, cx))
             .child(
                 div()
                     .flex()

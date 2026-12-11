@@ -217,3 +217,83 @@ fn an_untrusted_project_does_not_run(cx: &mut TestAppContext) {
         view.read_with(c, |r, _| r.shown_evidence().is_some())
     });
 }
+
+fn run_git(root: &Path, args: &[&str]) -> bool {
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+        .args(args)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+#[gpui::test]
+fn a_protocol_is_frozen_from_the_screen(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    project(&root, "http://127.0.0.1:9");
+    write(
+        &root,
+        "02-totals.manual.toml",
+        "name = \"Totals\"\nkind = \"manual\"\ninstructions = \"Open the dashboard.\"\n\n\
+         [validation]\nverifies = [\"REQ-2\"]\nexpected = \"Totals match.\"\n",
+    );
+    let (view, cx) = open(cx, &root, true);
+    wait_until(cx, "the freeze status", |c| {
+        view.read_with(c, |r, _| r.freeze_status().is_some())
+    });
+
+    // Not a git repository yet: the freeze is refused in words.
+    cx.update(|w, a| {
+        view.update(a, |r, cx| {
+            r.open_freeze_form(w, cx);
+            r.type_freeze("protocol-v1", "approved", w, cx);
+            r.submit_freeze(cx);
+        })
+    });
+    wait_until(cx, "the refusal", |c| {
+        view.read_with(c, |r, _| !r.freeze_reasons().is_empty())
+    });
+    assert!(view.read_with(cx, |r, _| r.freeze_reasons()[0].contains("git")));
+    cx.update(|_, a| view.update(a, |r, cx| r.close_freeze_form(cx)));
+
+    // Commit it (skip quietly when git is missing), then freeze.
+    if !run_git(&root, &["init", "-q"]) {
+        return;
+    }
+    assert!(run_git(&root, &["add", "-A"]));
+    assert!(run_git(&root, &["commit", "-q", "-m", "protocol"]));
+    cx.update(|w, a| {
+        view.update(a, |r, cx| {
+            r.refresh_freeze(cx);
+            r.open_freeze_form(w, cx);
+            r.type_freeze("protocol-v1", "approved", w, cx);
+            r.submit_freeze(cx);
+        })
+    });
+    wait_until(cx, "the freeze", |c| {
+        view.read_with(c, |r, _| r.freeze_done().is_some())
+    });
+    wait_until(cx, "the frozen status", |c| {
+        view.read_with(c, |r, _| r.freeze_status().is_some_and(|s| s.is_frozen()))
+    });
+    assert_eq!(
+        view.read_with(cx, |r, _| r.freeze_status().unwrap().headline()),
+        "Frozen: protocol-v1"
+    );
+
+    // A run on the frozen commit shows the tag in its evidence.
+    cx.update(|w, a| {
+        view.update(a, |r, cx| {
+            r.open_run_dialog(w, cx);
+            r.set_tester("Ada Tester", w, cx);
+            r.start_run(cx);
+        })
+    });
+    wait_until(cx, "the evidence", |c| {
+        view.read_with(c, |r, _| r.shown_evidence().is_some())
+    });
+    let tag = view.read_with(cx, |r, _| r.shown_evidence().unwrap().frozen_tag.clone());
+    assert_eq!(tag.as_deref(), Some("protocol-v1"));
+}

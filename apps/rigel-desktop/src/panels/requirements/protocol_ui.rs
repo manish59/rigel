@@ -130,7 +130,7 @@ fn tester_file() -> PathBuf {
     crate::paths::config_dir().join("protocol-tester.txt")
 }
 
-fn tone_color(p: Palette, t: Tone) -> gpui::Hsla {
+pub(super) fn tone_color(p: Palette, t: Tone) -> gpui::Hsla {
     p.c(match t {
         Tone::Ok => p.ok,
         Tone::Err => p.err,
@@ -150,7 +150,7 @@ fn clip(text: &str, n: usize) -> String {
     }
 }
 
-fn label(text: &str, p: Palette) -> gpui::Div {
+pub(super) fn label(text: &str, p: Palette) -> gpui::Div {
     div()
         .text_size(s(font::XS))
         .font_weight(FontWeight::SEMIBOLD)
@@ -158,7 +158,7 @@ fn label(text: &str, p: Palette) -> gpui::Div {
         .child(text.to_uppercase())
 }
 
-fn field(
+pub(super) fn field(
     key: &'static str,
     title: &str,
     input: &Entity<InputState>,
@@ -184,7 +184,7 @@ fn field(
 }
 
 /// A line with a coloured icon (warnings and notes on the run card).
-fn note(icon_name: &str, tone: gpui::Hsla, text: String, p: Palette) -> gpui::Div {
+pub(super) fn note(icon_name: &str, tone: gpui::Hsla, text: String, p: Palette) -> gpui::Div {
     div()
         .flex()
         .items_start()
@@ -208,6 +208,9 @@ impl RequirementsView {
         // Trusted since the card was opened: ask git now.
         if self.ctx.trusted && !was && matches!(self.screen, Screen::Dialog(_)) {
             self.check_git(cx);
+        }
+        if self.ctx.trusted != was {
+            self.refresh_freeze(cx);
         }
         cx.notify();
     }
@@ -882,6 +885,18 @@ impl RequirementsView {
                         .child(div().text_color(p.c(p.faint)).child(k))
                         .child(div().text_color(p.c(p.text)).child(val))
                 })),
+        );
+        col = col.child(
+            crate::qa::idiv("ev-frozen")
+                .text_size(s(font::S))
+                .text_color(match &ev.frozen_tag {
+                    Some(_) => p.c(p.ok),
+                    None => p.c(p.warn),
+                })
+                .child(match &ev.frozen_tag {
+                    Some(t) => format!("Frozen protocol: {t}"),
+                    None => "Not frozen: this commit has no freeze tag".to_owned(),
+                }),
         );
         let dir = v.dir.clone();
         let fp = v.fingerprint.clone();
