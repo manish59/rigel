@@ -40,6 +40,8 @@ All notable changes to this project are documented here. The format follows
 - User guide site (mdBook) published with GitHub Pages.
 
 ### Fixed
+- Windows: the desktop app is a GUI program, so starting it from the Start menu no longer opens
+  a terminal window next to it (closing that terminal also closed Rigel).
 - Desktop: no longer crashes when it draws an empty field whose placeholder has more than one
   line (vendored gpui-component, patch 6).
 - Desktop: an empty project name says "Give the project a name."; a pinned tab's method badge

@@ -11,6 +11,16 @@ $ErrorActionPreference = "Stop"
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 $OutDir = (Resolve-Path $OutDir).Path
 $result = Join-Path $OutDir "smoke-result.json"
+
+# The desktop app must be a Windows GUI program (PE subsystem 2). A console program (3)
+# opens a terminal window next to Rigel on every start (Start menu, after the MSI install).
+$bytes = [IO.File]::ReadAllBytes((Resolve-Path $Exe).Path)
+$pe = [BitConverter]::ToInt32($bytes, 0x3C)
+$subsystem = [BitConverter]::ToUInt16($bytes, $pe + 0x5C)
+if ($subsystem -ne 2) {
+    Write-Error "rigel-desktop.exe has PE subsystem $subsystem, expected 2 (Windows GUI): it would open a console window"
+}
+Write-Host "PE subsystem: $subsystem (Windows GUI)"
 Remove-Item -Force $result -ErrorAction SilentlyContinue
 
 $p = Start-Process -FilePath $Exe -PassThru `

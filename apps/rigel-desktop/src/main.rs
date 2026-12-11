@@ -9,6 +9,12 @@
 //! rigel-desktop --qa=<case-id>     run one QA case with screenshots (docs/qa/README.md)
 //! ```
 
+// A GUI app on Windows: without this the binary is a console program, so starting Rigel
+// from the Start menu or the MSI also opened an empty terminal window that closed the app
+// when it was closed. Output still reaches files and pipes (`--smoke-test`, `--bench`
+// redirected by scripts); it is not shown when typed in an interactive terminal.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod about;
 mod actions;
 mod app;
