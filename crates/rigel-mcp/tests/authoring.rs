@@ -282,7 +282,7 @@ async fn validate_tool_reports_without_values() {
 async fn cross_test_round_trip_against_wiremock_and_sqlite() {
     let f = Fixture::new().await;
     project(&f).await;
-    let mut s = f.connect(no()).await;
+    let mut s = f.connect_writes(no()).await;
     let spec = json!({
         "folder": "flows/create-item",
         "name": "Create item -> DB row",
@@ -344,7 +344,7 @@ async fn cross_test_round_trip_against_wiremock_and_sqlite() {
     );
 
     // Untrusted (no `--trust`): no scripts and no database or broker access.
-    let mut u = f.connect_untrusted(no()).await;
+    let mut u = f.connect_untrusted_writes(no()).await;
     let v = u
         .call_json("run", json!({"path": "flows/create-item", "env": "dev"}))
         .await;
@@ -439,7 +439,7 @@ async fn the_guide_is_a_resource_and_a_prompt() {
 async fn summarize_prove_and_coverage_check_the_tests_themselves() {
     let f = Fixture::new().await;
     project(&f).await;
-    let mut s = f.connect(no()).await;
+    let mut s = f.connect_writes(no()).await;
     let spec = json!({
         "folder": "flows/proven",
         "name": "Create item -> DB row",

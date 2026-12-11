@@ -9113,6 +9113,7 @@ dependencies = [
  "regex",
  "reqwest 0.13.5",
  "rigel-assure",
+ "rigel-db",
  "rigel-engine",
  "rigel-hubs",
  "rigel-model",

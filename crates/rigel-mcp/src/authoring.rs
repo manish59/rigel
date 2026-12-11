@@ -468,6 +468,143 @@ pub fn set_env_var(
     Ok(out)
 }
 
+// ------------------------------------------------------------------ delete
+
+/// What [`delete_item`] removed.
+#[derive(Debug)]
+pub struct Deleted {
+    /// `file` or `folder`.
+    pub kind: &'static str,
+    /// Files removed, relative to the project, `/`-separated.
+    pub files: Vec<String>,
+    /// Folders removed (a folder delete only), relative to the project.
+    pub folders: Vec<String>,
+    /// Requirement ids the removed items said they verify.
+    pub verified: Vec<String>,
+}
+
+/// Collect the files under `dir` that may be deleted; refuse symlinks and anything that is
+/// not a Rigel item file or `folder.toml`. Folders are listed children first.
+fn plan_folder_delete(
+    dir: &Path,
+    files: &mut Vec<PathBuf>,
+    dirs: &mut Vec<PathBuf>,
+) -> Result<(), String> {
+    let entries =
+        std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let ft = entry.file_type().map_err(|e| e.to_string())?;
+        if ft.is_symlink() {
+            return Err(format!(
+                "`{name}` inside the folder is a symbolic link; refusing to delete"
+            ));
+        }
+        if ft.is_dir() {
+            plan_folder_delete(&path, files, dirs)?;
+        } else if name == rigel_model::fs::FOLDER_FILE || rigel_model::fs::is_item_file(&name) {
+            files.push(path);
+        } else {
+            return Err(format!(
+                "the folder holds `{name}`, which is not a Rigel item (only *.req.toml, \
+                 *.manual.toml and folder.toml are deleted); nothing was removed. Delete the \
+                 requests one by one or ask the user to remove the folder"
+            ));
+        }
+    }
+    dirs.push(dir.to_path_buf());
+    Ok(())
+}
+
+/// Requirement ids an item file lists in `[validation].verifies` (empty when unreadable).
+fn verified_by(path: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(v) = text.parse::<toml::Table>() else {
+        return Vec::new();
+    };
+    v.get("validation")
+        .and_then(|v| v.get("verifies"))
+        .and_then(toml::Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Delete one request/manual/test file, or a folder holding only Rigel item files and
+/// `folder.toml`, inside `collection`. Refuses paths outside the collection, symlinks, the
+/// collection root, `rigel.toml` and anything that is not a Rigel item. Files are in git, so
+/// there is no other restriction.
+pub fn delete_item(collection: &Path, project: &Path, rel_path: &str) -> Result<Deleted, String> {
+    let cleaned = rel_path.trim().trim_matches(['/', '\\']).replace('\\', "/");
+    if cleaned.is_empty() || cleaned == "." {
+        return Err("refusing to delete the collection root".into());
+    }
+    let segs = rigel_assure::author::segments(&cleaned)?;
+    if segs.is_empty() {
+        return Err("refusing to delete the collection root".into());
+    }
+    let last = segs.last().map(String::as_str).unwrap_or_default();
+    if last == rigel_model::fs::COLLECTION_FILE || last == rigel_model::project::PROJECT_FILE {
+        return Err(format!("refusing to delete `{last}`"));
+    }
+    rigel_assure::author::no_symlinks(collection, &segs)?;
+    let path = segs.iter().fold(collection.to_path_buf(), |p, s| p.join(s));
+    let meta = std::fs::symlink_metadata(&path)
+        .map_err(|_| format!("no item or folder at `{cleaned}` (see project_overview)"))?;
+    if meta.file_type().is_symlink() {
+        return Err("refusing to delete a symbolic link".into());
+    }
+    if !rigel_model::portable::is_within(&path, collection) {
+        return Err("the path is outside the collection".into());
+    }
+    if meta.is_file() {
+        if !rigel_model::fs::is_item_file(last) {
+            return Err(format!(
+                "`{cleaned}` is not a request or manual step (*.req.toml, *.manual.toml)"
+            ));
+        }
+        let verified = verified_by(&path);
+        std::fs::remove_file(&path).map_err(|e| format!("cannot delete `{cleaned}`: {e}"))?;
+        return Ok(Deleted {
+            kind: "file",
+            files: vec![rel(project, &path)],
+            folders: Vec::new(),
+            verified,
+        });
+    }
+    if !meta.is_dir() {
+        return Err(format!("`{cleaned}` is not a file or folder"));
+    }
+    let (mut files, mut dirs) = (Vec::new(), Vec::new());
+    plan_folder_delete(&path, &mut files, &mut dirs)?;
+    files.sort();
+    let mut verified: BTreeSet<String> = BTreeSet::new();
+    for f in &files {
+        verified.extend(verified_by(f));
+    }
+    for f in &files {
+        std::fs::remove_file(f).map_err(|e| format!("cannot delete `{}`: {e}", rel(project, f)))?;
+    }
+    // Children come first; `remove_dir` only removes empty folders, so anything unexpected
+    // that appeared meanwhile survives.
+    for d in &dirs {
+        std::fs::remove_dir(d).map_err(|e| format!("cannot remove `{}`: {e}", rel(project, d)))?;
+    }
+    Ok(Deleted {
+        kind: "folder",
+        files: files.iter().map(|f| rel(project, f)).collect(),
+        folders: dirs.iter().map(|d| rel(project, d)).collect(),
+        verified: verified.into_iter().collect(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

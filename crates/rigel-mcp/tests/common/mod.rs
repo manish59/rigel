@@ -293,6 +293,13 @@ impl Fixture {
         self.connect_with(client, self.config()).await
     }
 
+    /// Connect with `--allow-agent-writes` set (the person allowed data-changing actions).
+    pub async fn connect_writes(&self, client: TestClient) -> Session {
+        let mut cfg = self.config();
+        cfg.allow_agent_writes = true;
+        self.connect_with(client, cfg).await
+    }
+
     /// Connect with the default (untrusted) collection roots.
     pub async fn connect_untrusted(&self, client: TestClient) -> Session {
         let mut cfg = self.config();
@@ -300,7 +307,15 @@ impl Fixture {
         self.connect_with(client, cfg).await
     }
 
-    async fn connect_with(&self, client: TestClient, cfg: McpConfig) -> Session {
+    /// Untrusted roots, with `--allow-agent-writes` set.
+    pub async fn connect_untrusted_writes(&self, client: TestClient) -> Session {
+        let mut cfg = self.config();
+        cfg.trusted_roots.clear();
+        cfg.allow_agent_writes = true;
+        self.connect_with(client, cfg).await
+    }
+
+    pub async fn connect_with(&self, client: TestClient, cfg: McpConfig) -> Session {
         let (st, ct) = tokio::io::duplex(1 << 20);
         let server = RigelMcp::new(cfg);
         tokio::spawn(async move {

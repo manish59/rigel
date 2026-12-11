@@ -129,6 +129,8 @@ impl PolicyHook for AgentProtocolPolicy {
             policy: self.agent.clone(),
             env: env_name.clone(),
             approved: BTreeSet::new(),
+            // The person approved this protocol run in the chat (run_protocol).
+            writes_ok: true,
             denials: Mutex::default(),
         });
         if let Ok(mut g) = self.mcp_guards.lock() {

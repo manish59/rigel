@@ -459,6 +459,17 @@ pub fn validation_guide(platform: &str, system: Option<&str>) -> Result<String, 
          a finding in review.\n\
          * Keep result sets small: aggregate (COUNT, SUM, MIN/MAX of a date) and assert on the \
          number. Evidence stores what each step returned.\n\
+         * Anything that changes data and that you start outside run_protocol (POST, PUT, PATCH, \
+         DELETE, a database write, a message publish) is put to the user as a question first; \
+         explore with GET and read-only queries. If the client cannot ask, the call is refused \
+         and the user may start the server with `--allow-agent-writes`. A folder run asks once \
+         and says how many writes it contains. `send_request` sends one request that is not \
+         saved; `delete_item` removes a test file or folder you made by mistake.\n\
+         * A request body is a `[body]` table with `type` (`json`, `raw`, `form_urlencoded`, \
+         ...) and the payload in `text`: `text = '''...'''`. There is no `content` field.\n\
+         * Order inside a folder: sub-folders (`folder.toml` `seq`) and items (`seq`) share ONE \
+         ordering, sorted by `seq` and then by name, so a folder with seq 2 runs after an item \
+         with seq 1 and before an item with seq 3.\n\
          * Say plainly in `expected` what a reviewer should see. A test that asserts nothing is \
          flagged by summarize.\n\n",
     );

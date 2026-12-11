@@ -46,11 +46,39 @@ the traceability problems touching the new item; the full list is the `traceabil
 ## Ordering, trust, environment variables and freezing (for agents)
 
 **Order of steps.** Folders run by `folder.toml` `seq` (`set_folder_order` or `folder_order`: IQ 1,
-OQ 2, PQ 3), and inside a folder items run by item `seq`, ties by name. `create_test_case`
+OQ 2, PQ 3), and inside a folder items run by item `seq`, ties by name. A sub-folder's `seq` and
+the `seq` of the items next to it share ONE ordering inside their parent folder (Rigel sorts all
+children by `seq`, then by name), so a folder with `seq = 2` runs after an item with `seq = 1`
+and before one with `seq = 3`. `create_test_case`
 appends: a new item gets the next `seq` after everything in its folder, so creation order is run
 order. Create the automated steps first and a manual step that checks their result after them,
 or pass `seq` (for example 10, 20, 30) to place one. `create_cross_test` runs its steps in the
 order given.
+
+**Writes.** Anything an agent starts outside `run_protocol` that changes data (a `POST`, `PUT`,
+`PATCH` or `DELETE` request, a database write, a message publish) is put to you as a question in
+the chat first; a folder run asks once and says how many writes it contains, and declining sends
+nothing. A client that cannot ask is refused, and the message names `--allow-agent-writes`, which
+you can set yourself in the MCP config (`rigel mcp install --client <x> --allow-agent-writes
+--write`) to let the agent write without asking. It is never the default. Production stays
+read-only. `send_request` sends one request that is not saved and `delete_item` removes a test
+file or a folder of tests (the files are under version control); `delete_item` replies with the
+short traceability summary.
+
+**Request bodies.** A body is a `[body]` table with `type` and the payload in `text` (there is no
+`content` field):
+
+```toml
+name = "Create order"
+method = "POST"
+url = "{{base_url}}/orders"
+
+[body]
+type = "json"
+text = '''
+{"sku": "B-2", "quantity": 1}
+'''
+```
 
 **Trust.** A project created in-session (`create_project`) is untrusted: its scripts do not run
 and `run_protocol` and `protocol_status` are refused. The user restarts the MCP server with
@@ -66,7 +94,12 @@ written by an agent: the person stores them in the vault/keychain with the Rigel
 
 **Assertions.** `create_cross_test` steps accept `expect` entries `equals`, `not_equals`,
 `equals_var`, `not_equals_var` (compare with a value saved by an earlier step, for example two
-order ids that must differ), `contains` and `exists`. `validate` also reports the project-level
+order ids that must differ), `distinct_from_vars` (the value differs from each listed saved
+variable), `all_distinct_vars` (the listed saved variables are all different from each other),
+`contains` and `exists`. Both distinct checks fail closed: a variable that was never saved, or a
+missing response field, fails the step instead of passing. To check that several saved ids are
+all different, end the test with a step whose `expect` is
+`[{"all_distinct_vars": ["id_a", "id_b", "id_c", "id_d"]}]`; it needs no response field. `validate` also reports the project-level
 traceability warnings that `rigel validate` shows.
 
 **Freezing.** A person freezes the reviewed protocol (`rigel protocol freeze`, or the Requirements

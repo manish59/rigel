@@ -33,6 +33,7 @@ use crate::protocol::{AgentProtocolPolicy, load_governance};
 use crate::redact::{Redactor, is_sensitive_header};
 use crate::shape;
 use crate::validation;
+use crate::writes::{self, WriteAction};
 
 #[path = "freeze.rs"]
 mod freeze;
@@ -85,6 +86,9 @@ pub struct McpConfig {
     /// need a collection say how to add one). `None` when collections are served or when
     /// there is no project at all.
     pub project_root: Option<PathBuf>,
+    /// A person set `--allow-agent-writes`: data-changing agent actions run without asking.
+    /// Production stays read-only. Never on by default.
+    pub allow_agent_writes: bool,
 }
 
 impl McpConfig {
@@ -111,6 +115,7 @@ impl McpConfig {
             trusted_roots: Vec::new(),
             create_root: None,
             project_root: None,
+            allow_agent_writes: false,
         }
     }
 
@@ -204,6 +209,37 @@ pub struct RunRequestArgs {
     pub vars: Option<BTreeMap<String, String>>,
     /// Timeout in milliseconds.
     pub timeout: Option<u64>,
+}
+
+/// Arguments for `send_request`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct SendRequestArgs {
+    /// Collection name or path (its environments, variables and auth are used).
+    pub collection: Option<String>,
+    /// HTTP method (`GET`, `POST`, ...).
+    pub method: String,
+    /// URL; may use `{{variables}}` of the environment.
+    pub url: String,
+    /// Request headers; values may use `{{variables}}`.
+    pub headers: Option<BTreeMap<String, String>>,
+    /// Request body text (sent as JSON when it parses as JSON and no content type is set).
+    pub body: Option<String>,
+    /// Environment name.
+    pub env: Option<String>,
+    /// Variable overrides, e.g. {"user_id": "42"}.
+    pub vars: Option<BTreeMap<String, String>>,
+    /// Timeout in milliseconds.
+    pub timeout: Option<u64>,
+}
+
+/// Arguments for `delete_item`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct DeleteItemArgs {
+    /// Collection name or path (as for create_item).
+    pub collection: Option<String>,
+    /// A request, manual step or test file (`*.req.toml`, `*.manual.toml`) or a folder,
+    /// relative to the collection (see project_overview).
+    pub path: String,
 }
 
 /// Arguments for `get_response`. Give exactly one of the selectors.
@@ -500,6 +536,56 @@ rmcp::elicit_safe!(Approval);
 // ---------------------------------------------------------------------------
 // Call bookkeeping
 // ---------------------------------------------------------------------------
+
+/// Record one more step of a call's decision in the audit log.
+fn note_decision(call: &mut Call, step: &str) {
+    if call.decision == "allow" {
+        call.decision = step.to_owned();
+    } else {
+        call.decision = format!("{}; {step}", call.decision);
+    }
+}
+
+/// Everything `send_one` needs to send one request.
+struct SendOne<'a> {
+    root: &'a Path,
+    anc: &'a [&'a Folder],
+    req: &'a Request,
+    env: Option<&'a str>,
+    agent_vars: BTreeMap<String, String>,
+    timeout: Option<u64>,
+    /// Not a saved file: the request came from the agent in this call.
+    one_off: bool,
+}
+
+/// Refuse a one-off request that still has a `{{name}}` no scope defines: the error names
+/// the variable (the engine would send the literal text).
+fn unresolved_variables(p: &PreparedRequest, env: Option<&str>) -> Result<(), String> {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r"\{\{\s*([A-Za-z_][A-Za-z0-9_.\-]*)\s*\}\}").expect("static regex")
+    });
+    let mut text = format!("{} {}", p.method, p.url);
+    for h in &p.headers {
+        text.push('\n');
+        text.push_str(&h.key);
+        text.push(' ');
+        text.push_str(&h.value);
+    }
+    if let PreparedBody::Bytes(b) = &p.body {
+        text.push('\n');
+        text.push_str(&String::from_utf8_lossy(b));
+    }
+    if let Some(m) = re.captures(&text) {
+        return Err(format!(
+            "variable `{}` is not defined in environment `{}`: set it in the environment or \
+             pass it in `vars`",
+            &m[1],
+            env.unwrap_or("none")
+        ));
+    }
+    Ok(())
+}
 
 struct Call {
     tool: &'static str,
@@ -1214,6 +1300,52 @@ impl RigelMcp {
         }
     }
 
+    /// Ask the person before the agent changes data (MCP elicitation), unless they set
+    /// `--allow-agent-writes`. Refuses when the client cannot ask; audit-logs the decision.
+    async fn approve_writes(
+        &self,
+        peer: &Peer<RoleServer>,
+        call: &mut Call,
+        actions: &[WriteAction],
+        env: Option<&str>,
+        scope: &str,
+    ) -> Result<(), String> {
+        if actions.is_empty() {
+            return Ok(());
+        }
+        if self.inner.cfg.allow_agent_writes {
+            note_decision(call, "allow: agent writes (--allow-agent-writes)");
+            return Ok(());
+        }
+        let (client, _, _) = client_identity(peer);
+        let prompt = call
+            .redactor
+            .mask(&writes::prompt(actions, env, &client, scope))
+            .into_owned();
+        match peer.elicit::<Approval>(prompt).await {
+            Ok(Some(a)) if a.approve => {
+                note_decision(call, "confirm: agent write approved");
+                Ok(())
+            }
+            Ok(_) | Err(ElicitationError::UserDeclined | ElicitationError::UserCancelled) => {
+                note_decision(call, "confirm: agent write declined");
+                Err("the user declined this data-changing action; nothing was sent".into())
+            }
+            Err(_) => {
+                note_decision(call, "deny: agent write needs approval (client cannot ask)");
+                Err(
+                    "this action changes data and needs the user's approval, but this client \
+                     does not support elicitation, so it cannot ask; nothing was sent. The \
+                     user can allow agent writes for this server by adding \
+                     `--allow-agent-writes` to the MCP server arguments themselves (for \
+                     example `rigel mcp install --client <client> --allow-agent-writes \
+                     --write`). Production stays read-only either way."
+                        .into(),
+                )
+            }
+        }
+    }
+
     /// Mask, size, audit and wrap a tool result.
     async fn finish(
         &self,
@@ -1504,6 +1636,43 @@ impl RigelMcp {
         call.request = a.path.clone().or(a.name.clone());
         call.env = a.env.clone();
         let r = self.do_run_request(&peer, &mut call, &a).await;
+        self.finish(&peer, started, call, r).await
+    }
+
+    /// Send one request that is not saved.
+    #[tool(
+        description = "Send ONE request that is not saved (nothing is written to the project): `method`, `url` (may use {{vars}}), `headers`, `body`, `env`. Variables and the collection's auth are applied the way saved requests get them; the answer is the same compact, redacted result as run_request (use get_response for details). An undefined {{variable}} is refused and named. The target must be a host the project already uses (a saved request or an environment URL) or one an allowed_hosts policy lists, because credentials could travel with it. Anything but GET, HEAD and OPTIONS changes data: the user is asked first (or the server was started with --allow-agent-writes)."
+    )]
+    async fn send_request(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<SendRequestArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let mut call = Call::new("send_request");
+        call.request = Some(format!(
+            "{} {}",
+            a.method.trim().to_ascii_uppercase(),
+            redact_url(&a.url)
+        ));
+        call.env = a.env.clone();
+        let r = self.do_send_request(&peer, &mut call, a).await;
+        self.finish(&peer, started, call, r).await
+    }
+
+    /// Delete an item or a folder of items.
+    #[tool(
+        description = "Delete a request, manual step or test file (*.req.toml, *.manual.toml) or a folder that holds only such files and folder.toml, inside a collection. Refused: paths outside the collection, symbolic links, the collection root, rigel.toml, and folders with any other file. Reports what was removed and the requirements traceability afterwards (requirements the removed tests verified may now be untested). The files are in git, so a person can restore them."
+    )]
+    async fn delete_item(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<DeleteItemArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let mut call = Call::new("delete_item");
+        call.request = Some(a.path.clone());
+        let r = self.do_delete_item(&mut call, a).await;
         self.finish(&peer, started, call, r).await
     }
 
@@ -2341,6 +2510,57 @@ impl RigelMcp {
         Ok(())
     }
 
+    /// A one-off request may only go where the project already goes (a saved request, or a
+    /// URL in the environment) or where an `allowed_hosts` policy says: variables and the
+    /// collection's auth travel with it, so an agent must not aim them at a new host.
+    fn check_one_off_origin(
+        c: &Collection,
+        scopes: &Scopes,
+        policy: &EffectivePolicy,
+        url: &str,
+    ) -> Result<(), String> {
+        let Some(target) = Origin::of_url(url) else {
+            return Err(format!(
+                "`url` is not a valid absolute URL: {}",
+                redact_url(url)
+            ));
+        };
+        if policy.restricts_hosts() && policy.origin_allowed(&target) {
+            return Ok(());
+        }
+        let known = c
+            .flatten()
+            .into_iter()
+            .filter(|(_, i)| i.request.kind.is_http_like())
+            .filter_map(|(_, i)| {
+                Origin::of_url(&resolve_url(
+                    &script_view(&i.request).url,
+                    &scopes.saved_vars,
+                ))
+            })
+            .chain(
+                scopes
+                    .env
+                    .iter()
+                    .flat_map(|e| &e.variables)
+                    .filter(|v| v.enabled && !v.secret)
+                    .filter_map(|v| Origin::of_url(&v.value)),
+            )
+            .any(|o| o.same_origin(&target));
+        if known {
+            Ok(())
+        } else {
+            Err(format!(
+                "{}:{} is not a host this project uses (no saved request or environment URL \
+                 points there). Save a request for it, or have the user list it in an \
+                 `allowed_hosts` agent policy; this stops credentials from being sent to a new \
+                 host",
+                target.host,
+                target.port.unwrap_or(0)
+            ))
+        }
+    }
+
     /// Send, following redirects by hand so every hop passes the policy and
     /// credentials never cross an origin boundary.
     #[allow(clippy::too_many_arguments)]
@@ -2424,20 +2644,48 @@ impl RigelMcp {
     ) -> Result<Value, String> {
         let root = self.resolve_root(a.collection.as_deref())?;
         let c = self.load(&root).await?;
-        let agent_vars = a.vars.clone().unwrap_or_default();
-        check_agent_vars(&agent_vars)?;
-        let mut scopes = build_scopes(
-            &root,
-            &c,
-            env_for(&root, a.env.as_deref()).as_deref(),
-            &agent_vars,
-        )?;
-        let _resolver = resolve_refs(&mut scopes, self.inner.cfg.trust_for(&root)).await?;
-        call.redactor = scopes.redactor.clone();
         let (anc, item) = Self::find_request(&c, a.path.as_deref(), a.name.as_deref())?;
         call.request = Some(item.path.clone());
-        let req = &item.request;
-        let eff_auth = Collection::effective_auth(&anc, req);
+        self.send_one(
+            peer,
+            call,
+            SendOne {
+                root: &root,
+                anc: &anc,
+                req: &item.request,
+                env: a.env.as_deref(),
+                agent_vars: a.vars.clone().unwrap_or_default(),
+                timeout: a.timeout,
+                one_off: false,
+            },
+            &c,
+        )
+        .await
+    }
+
+    /// Send one request (saved or one-off) with variables, auth, policy, the agent-write
+    /// approval and masking; returns the compact result.
+    async fn send_one(
+        &self,
+        peer: &Peer<RoleServer>,
+        call: &mut Call,
+        s: SendOne<'_>,
+        c: &Collection,
+    ) -> Result<Value, String> {
+        let SendOne {
+            root,
+            anc,
+            req,
+            env: env_arg,
+            agent_vars,
+            timeout,
+            one_off,
+        } = s;
+        check_agent_vars(&agent_vars)?;
+        let mut scopes = build_scopes(root, c, env_for(root, env_arg).as_deref(), &agent_vars)?;
+        let _resolver = resolve_refs(&mut scopes, self.inner.cfg.trust_for(root)).await?;
+        call.redactor = scopes.redactor.clone();
+        let eff_auth = Collection::effective_auth(anc, req);
         check_auth_overrides(&[eff_auth], &scopes.saved_vars, &agent_vars)?;
 
         // The engine's request-building futures are not `Send`, so they run on
@@ -2447,7 +2695,7 @@ impl RigelMcp {
                 req.clone(),
                 eff_auth.clone(),
                 scopes.vars.clone(),
-                root.clone(),
+                root.to_owned(),
             );
             off_thread(move || async move {
                 let view = script_view(&req);
@@ -2459,18 +2707,38 @@ impl RigelMcp {
         };
 
         // Guardrails run on the fully resolved request, before any network use.
-        let policy = self.policy(&root).await?;
+        let policy = self.policy(root).await?;
         let saved_url = resolve_url(&script_view(req).url, &scopes.saved_vars);
-        Self::check_origin_change(&policy, &saved_url, &prepared.url, !agent_vars.is_empty())
-            .map_err(|e| {
+        Self::check_origin_change(
+            &policy,
+            &saved_url,
+            &prepared.url,
+            !one_off && !agent_vars.is_empty(),
+        )
+        .map_err(|e| {
+            call.decision = format!("deny: {e}");
+            format!("blocked by agent policy: {e}")
+        })?;
+        if one_off {
+            unresolved_variables(&prepared, env_arg)?;
+            Self::check_one_off_origin(c, &scopes, &policy, &prepared.url).inspect_err(|e| {
                 call.decision = format!("deny: {e}");
-                format!("blocked by agent policy: {e}")
             })?;
-        let decision = policy.decide_url(a.env.as_deref(), &prepared.method, &prepared.url);
+        }
+        let decision = policy.decide_url(env_arg, &prepared.method, &prepared.url);
         self.enforce(peer, call, decision).await?;
+        if let Some(w) = writes::write_of(req, &prepared.method, &prepared.url) {
+            let scope = if one_off {
+                "This one-off request"
+            } else {
+                "This request"
+            };
+            self.approve_writes(peer, call, &[w], env_arg, scope)
+                .await?;
+        }
         let resolved = auth::resolve(eff_auth, &scopes.vars);
         for u in auth_urls(&resolved) {
-            let d = policy.decide_url(a.env.as_deref(), "POST", &u);
+            let d = policy.decide_url(env_arg, "POST", &u);
             self.enforce(peer, call, d).await?;
         }
         self.take_rate(&policy, 1)
@@ -2479,7 +2747,7 @@ impl RigelMcp {
         call.redactor
             .extend(auth_secrets(&resolved).iter().map(String::as_str));
         let mut settings = req.settings.clone();
-        if self.inner.cfg.trust_for(&root) == Trust::Restricted {
+        if self.inner.cfg.trust_for(root) == Trust::Restricted {
             // Untrusted collection: its own proxy/TLS overrides do not apply.
             settings.network = None;
             settings.verify_tls = true;
@@ -2487,10 +2755,10 @@ impl RigelMcp {
                 return Err(format!("{what} refused: collection root is not trusted"));
             }
         }
-        if let Some(t) = a.timeout {
+        if let Some(t) = timeout {
             settings.timeout_ms = Some(t.clamp(1, MAX_AGENT_TIMEOUT_MS));
         }
-        let token_scope = auth::token_scope(&root);
+        let token_scope = auth::token_scope(root);
         let first_origin = Origin::of_url(&prepared.url);
         let prepared = {
             let (resolved, inner, scope) =
@@ -2511,7 +2779,7 @@ impl RigelMcp {
             .await??
         };
         let mut wire = vec![prepared.clone()];
-        let env = a.env.as_deref();
+        let env = env_arg;
         let (mut resp, last) = self
             .send_following(peer, call, &policy, env, prepared, &settings, &mut wire)
             .await?;
@@ -2560,12 +2828,96 @@ impl RigelMcp {
         if let Some(adv) = policy
             .sources
             .is_empty()
-            .then(|| default_advisory(a.env.as_deref(), &method))
+            .then(|| default_advisory(env_arg, &method))
             .flatten()
         {
             out["advisory"] = json!(adv);
         }
         Ok(out)
+    }
+
+    async fn do_send_request(
+        &self,
+        peer: &Peer<RoleServer>,
+        call: &mut Call,
+        a: SendRequestArgs,
+    ) -> Result<Value, String> {
+        let method = a.method.trim().to_ascii_uppercase();
+        if method.is_empty() || method.len() > 16 || !method.chars().all(|c| c.is_ascii_uppercase())
+        {
+            return Err("`method` must be an HTTP method such as GET or POST".into());
+        }
+        let url = a.url.trim().to_owned();
+        if url.is_empty() {
+            return Err("`url` is required".into());
+        }
+        let root = self.resolve_root(a.collection.as_deref())?;
+        let c = self.load(&root).await?;
+        let mut req = Request::new("one-off request", &method, &url);
+        let mut has_content_type = false;
+        for (k, v) in a.headers.iter().flatten() {
+            if k.trim().is_empty() || k.chars().any(|c| c.is_control() || c == ':') {
+                return Err(format!("invalid header name {k:?}"));
+            }
+            has_content_type |= k.eq_ignore_ascii_case("content-type");
+            req.headers.push(rigel_model::KeyValue::new(k.trim(), v));
+        }
+        if let Some(b) = a.body.filter(|b| !b.is_empty()) {
+            let json = !has_content_type && serde_json::from_str::<Value>(&b).is_ok();
+            req.body = if json {
+                Body::Json { text: b }
+            } else {
+                Body::Raw {
+                    text: b,
+                    content_type: None,
+                }
+            };
+        }
+        self.send_one(
+            peer,
+            call,
+            SendOne {
+                root: &root,
+                anc: &[&c.root],
+                req: &req,
+                env: a.env.as_deref(),
+                agent_vars: a.vars.unwrap_or_default(),
+                timeout: a.timeout,
+                one_off: true,
+            },
+            &c,
+        )
+        .await
+    }
+
+    async fn do_delete_item(&self, call: &mut Call, a: DeleteItemArgs) -> Result<Value, String> {
+        let root = self.resolve_write_root(a.collection.as_deref())?;
+        let project = authoring::project_root(&root);
+        let (r, red) = tokio::task::spawn_blocking(move || {
+            let red = project_redactor(&project);
+            let out = (|| {
+                let d = authoring::delete_item(&root, &project, &a.path)?;
+                let mut out = json!({
+                    "deleted": true,
+                    "kind": d.kind,
+                    "files": d.files.iter().take(100).collect::<Vec<_>>(),
+                    "files_total": d.files.len(),
+                    "folders": d.folders,
+                });
+                if d.files.len() > 100 {
+                    out["note"] = json!("file list capped at 100");
+                }
+                if let Ok(t) = validation::trace_view(&project) {
+                    out["traceability"] = validation::trace_brief(&t, &d.verified, &d.files);
+                }
+                Ok(out)
+            })();
+            (out, red)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        call.redactor = red;
+        r
     }
 
     async fn compact(
@@ -3126,6 +3478,8 @@ impl RigelMcp {
         // Confirmation prompts the human approves with this run; a script's
         // own sends that need any other confirmation are refused.
         let mut approved: BTreeSet<String> = BTreeSet::new();
+        // Data-changing items of this run (HTTP writes, database writes, publishes, ...).
+        let mut write_actions: Vec<WriteAction> = Vec::new();
         for (anc, item) in &selected {
             let url = resolve_url(&script_view(&item.request).url, &scopes.vars);
             let saved_url = resolve_url(&script_view(&item.request).url, &scopes.saved_vars);
@@ -3136,6 +3490,9 @@ impl RigelMcp {
                 },
             )?;
             let method = interpolate(&item.request.method, &scopes.vars).to_uppercase();
+            if let Some(w) = writes::write_of(&item.request, &method, &url) {
+                write_actions.extend(std::iter::repeat_n(w, iterations as usize));
+            }
             match policy.decide_url(a.env.as_deref(), &method, &url) {
                 Decision::Allow => {}
                 d @ Decision::Deny(_) => {
@@ -3168,6 +3525,19 @@ impl RigelMcp {
             )
             .await?;
         }
+        // One question for the whole run, with how many writes it contains.
+        let writes_ok = if confirmed || write_actions.is_empty() {
+            confirmed || self.inner.cfg.allow_agent_writes
+        } else {
+            let scope = if selected.len() == 1 {
+                "This run".to_owned()
+            } else {
+                format!("This run of {} request(s)", selected.len())
+            };
+            self.approve_writes(peer, call, &write_actions, a.env.as_deref(), &scope)
+                .await?;
+            true
+        };
         self.take_rate(&policy, selected.len() * iterations as usize)
             .inspect_err(|e| call.decision = format!("deny: {e}"))?;
 
@@ -3178,6 +3548,7 @@ impl RigelMcp {
             policy: policy.clone(),
             env: a.env.clone(),
             approved,
+            writes_ok,
             denials: Mutex::new(Vec::new()),
         });
         let opts = RunOptions {
@@ -3461,11 +3832,21 @@ pub(crate) struct McpGuard {
     pub(crate) policy: EffectivePolicy,
     pub(crate) env: Option<String>,
     pub(crate) approved: BTreeSet<String>,
+    /// A person allowed this run's data-changing actions (approval or `--allow-agent-writes`).
+    pub(crate) writes_ok: bool,
     pub(crate) denials: Mutex<Vec<String>>,
 }
 
 impl SendGuard for McpGuard {
     fn check(&self, method: &str, url: &str) -> Result<(), String> {
+        if !self.writes_ok && writes::guard_send_is_write(method) {
+            let why = "a data-changing send needs the user's approval (agent writes), and this \
+                       run was not approved for writes"
+                .to_owned();
+            let mut d = self.denials.lock().unwrap_or_else(|e| e.into_inner());
+            d.push(format!("{method} {}: {why}", redact_url(url)));
+            return Err(why);
+        }
         let why = match self.policy.decide_url(self.env.as_deref(), method, url) {
             Decision::Allow => return Ok(()),
             Decision::Deny(r) => r,

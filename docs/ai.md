@@ -54,6 +54,8 @@ HTTP and the bearer token is the only protection (put TLS in front of it). Prefe
 | `describe_request` | One request with `{{var}}` references (never values), plus the policy decision it would get. |
 | `list_environments` | Environments and variable names; secrets are flagged, values never shown. |
 | `run_request` | Runs a saved request by `path` or `name` (`env`, `vars`, `timeout`). Returns a **compact result** and a `response_id`. |
+| `send_request` | Sends ONE request that is **not saved** (`method`, `url` with `{{vars}}`, `headers`, `body`, `env`, `vars`): variables and the collection's auth resolve as for saved requests, the answer is the same compact, redacted result, nothing is written to the project. An undefined `{{variable}}` is refused and named. The target must be a host the project already uses (a saved request or an environment URL) or one an `allowed_hosts` policy lists, so credentials never go to a new host. Data-changing methods ask the user first (see "Agent writes need a person's OK"). |
+| `delete_item` | Deletes a request, manual step or test file (`*.req.toml`, `*.manual.toml`) or a folder that holds only such files and `folder.toml`. Refuses paths outside the collection, symlinks, the collection root, `rigel.toml` and any other file. Reports what was removed and the short traceability summary (requirements the removed tests verified may be untested now). The files are under version control, so a person can restore them. |
 | `get_response` | Pulls only what is needed from a stored response: `jsonpath`, byte `range`, `headers`, or `grep`. |
 | `run_collection` | Runs a folder or the collection (test scripts included); returns counts and **failures only**. |
 | `history` | This session's last N calls (`all_agents=true`: every session). |
@@ -118,11 +120,39 @@ the protocol and writes evidence (see `docs/validation.md`).
 5. A person completes manual steps (`rigel protocol sign-step`, or the app) and records the
    fingerprint outside the folder; `verify_evidence` re-checks it.
 
+### Agent writes need a person's OK
+
+Everything an agent starts outside `run_protocol` that **changes data** asks the user first,
+through MCP elicitation, exactly like `run_protocol` does: HTTP methods other than `GET`,
+`HEAD` and `OPTIONS`, database writes (SQL the write classifier does not call read-only),
+message and Kafka publishes, e-mail, gRPC calls and WebSocket sends. This covers `run_request`,
+`send_request`, `run`, `run_collection` and `prove`. Read-only actions are unchanged.
+
+- The prompt names the method, the target host and path and the environment, never a body, a
+  query string or a secret. A run of a folder or collection asks **once** and says how many
+  write actions it contains (`2 write action(s): POST host/path; DELETE host/path`).
+- If the user declines, nothing is sent. If the client does not support elicitation, the call
+  is refused with a message saying the user can allow agent writes for this server with
+  `--allow-agent-writes`.
+- `rigel mcp --allow-agent-writes` (or `rigel mcp install --client <x> --allow-agent-writes
+  --write`, which writes it into the config) lets the agent write without asking. A person
+  sets it in the MCP config; it is never the default and no tool can set it.
+- A run that was not approved for writes also refuses data-changing sends its scripts make
+  (`pm.sendRequest`, publishes), so a script cannot do what the prompt did not say.
+- Production is read-only as before (database writes and publishes are refused there, and
+  `denied_methods` rules apply); the approval does not lift that.
+- Each decision is audit-logged (`confirm: agent write approved|declined`,
+  `deny: agent write needs approval (client cannot ask)`, `allow: agent writes
+  (--allow-agent-writes)`).
+- Limit: a database write made inside a script (`pm.db`) is limited by the connection's
+  `allow_writes` setting (read-only by default), not by this prompt.
+
 ### `rigel mcp install`
 
 ```sh
 rigel mcp install --client claude|vscode|gemini|cursor|codex|copilot|antigravity|generic
                   [--project <dir>] [--scope project|user] [--write] [--trust]
+                  [--allow-agent-writes]
 ```
 
 Prints the config snippet (the default), or with `--write` merges it into the client's file
@@ -262,7 +292,8 @@ hosts = ["*.example.com"]
   overrides), before any network use, so `vars: {base_url: "https://evil"}`
   cannot bypass `allowed_hosts`.
 - `confirm` uses elicitation when the client supports it, and **refuses** when
-  it does not (or when the human declines).
+  it does not (or when the human declines). Separately from policy, every data-changing
+  agent action asks the user (see "Agent writes need a person's OK").
 - `run_collection` checks every request it would send up front (URL,
   scheme-less URLs and templated methods included), then runs it **with its
   scripts**. The engine calls a policy hook before every network send: the

@@ -27,6 +27,7 @@ async fn lists_every_tool() {
             "create_item",
             "create_project",
             "create_test_case",
+            "delete_item",
             "describe_request",
             "get_response",
             "history",
@@ -41,6 +42,7 @@ async fn lists_every_tool() {
             "run_collection",
             "run_protocol",
             "run_request",
+            "send_request",
             "set_env_var",
             "set_folder_order",
             "summarize",
@@ -386,7 +388,7 @@ max_response_bytes = 200
 prod = ["DELETE", "POST", "PUT", "PATCH"]
 "#,
     );
-    let mut s = f.connect(no()).await;
+    let mut s = f.connect_writes(no()).await;
 
     // Denied method in prod: refused, nothing sent.
     let before = received(&f).await;
@@ -471,7 +473,7 @@ async fn invalid_policy_fails_closed() {
 #[tokio::test]
 async fn default_policy_is_permissive_but_advises() {
     let f = Fixture::new().await;
-    let mut s = f.connect(no()).await;
+    let mut s = f.connect_writes(no()).await;
     let v = s
         .call_json(
             "run_request",

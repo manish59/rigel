@@ -154,7 +154,7 @@ token = "{{token}}"
 
 ```toml
 name = "Checkout flow"
-seq = 1                   # order among sibling folders
+seq = 1                   # order among siblings: folders and items in one folder share ONE ordering (seq, then name)
 
 [scripts.setup]           # once before the folder's items; teardown runs even after failures
 lang = "python"
@@ -165,7 +165,7 @@ pm.environment.set("order_ref", "it-" + pm.faker.uuid())
 
 ## Items: `*.req.toml`
 
-Common keys: `name` (required), `seq` (run order inside the folder), `kind` (`http` when
+Common keys: `name` (required), `seq` (run order inside the folder; a sub-folder's `seq` and the items' `seq` are sorted together, ties by name), `kind` (`http` when
 absent; `db`, `message`, `kafka`, `graphql`, `websocket`, `grpc`, ...), `docs`, `[scripts.*]`,
 `[[extract]]`.
 

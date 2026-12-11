@@ -103,7 +103,20 @@ Good to know:
   refuses anything that looks like a secret and production environments. Secrets go in the
   vault with the app or `rigel secrets`, or `RIGEL_SECRET_*` in CI.
 * Assertions can compare with a saved value (`equals_var`) or require a difference
-  (`not_equals`, `not_equals_var`).
+  (`not_equals`, `not_equals_var`). `distinct_from_vars` requires a value to differ from several
+  saved values, and `all_distinct_vars` (for example `["id_a", "id_b", "id_c", "id_d"]`) checks
+  that saved ids are all different from each other; both fail when a value was never saved.
+* **The assistant asks before it changes data.** A `POST`, `PUT`, `PATCH` or `DELETE`, a
+  database write or a message publish it starts outside the protocol run appears as a question
+  in your chat, naming the method, host, path and environment (never the body or a secret).
+  A folder run asks once and says how many writes it contains. Decline and nothing is sent. If
+  your client cannot ask, the assistant is told you can allow writes for this server with
+  `--allow-agent-writes` (`rigel mcp install --client <x> --allow-agent-writes --write`); it is
+  never on by default, and production stays read-only.
+* `send_request` sends one request that is not saved, and `delete_item` removes a test file or
+  a folder of tests (you review the pull request anyway).
+* Folders and items in one folder share a single order: sub-folder `seq` and item `seq` sort
+  together, then by name.
 * `validate` shows the same traceability warnings as `rigel validate`.
 * A person freezes the protocol; the assistant can only read `protocol_status`.
 

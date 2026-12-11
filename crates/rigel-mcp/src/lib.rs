@@ -14,6 +14,7 @@ pub mod redact;
 pub mod server;
 pub mod shape;
 pub mod validation;
+pub mod writes;
 
 use std::net::SocketAddr;
 

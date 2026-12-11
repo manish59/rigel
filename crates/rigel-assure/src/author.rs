@@ -230,6 +230,13 @@ pub struct Expect {
     /// The value must differ from this run value (saved by an earlier step), compared as
     /// text: e.g. two order ids that must not be the same.
     pub not_equals_var: Option<String>,
+    /// The value must differ from each of these run values (saved by earlier steps), compared
+    /// as text. Fails when the value is missing or any listed run value is not set.
+    pub distinct_from_vars: Option<Vec<String>>,
+    /// At least two run values (saved by earlier steps) must all be different from each other,
+    /// compared as text; needs no `path` and no response field, so a final step can check a
+    /// set of saved ids (`all_distinct_vars: ["a", "b", "c", "d"]`). Fails when any is not set.
+    pub all_distinct_vars: Option<Vec<String>>,
     /// The value (as text) must contain this text.
     pub contains: Option<String>,
     /// The value must exist and not be null.
@@ -320,6 +327,18 @@ fn py_str(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
 }
 
+/// A Python list of string literals.
+fn py_list(items: &[String]) -> String {
+    format!(
+        "[{}]",
+        items
+            .iter()
+            .map(|s| py_str(s))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+}
+
 fn py_lit(v: &Value) -> String {
     match v {
         Value::Null => "None".into(),
@@ -351,6 +370,25 @@ fn lookup(base: &str, path: Option<&str>, message: bool) -> String {
 /// without a path).
 fn checks_py(step: &Step, base: &str, whole: &str, message: bool, out: &mut String) {
     for (i, e) in step.expect.iter().flatten().enumerate() {
+        if let Some(vars) = &e.all_distinct_vars {
+            let names = py_list(vars);
+            let shown = vars
+                .iter()
+                .map(|v| format!("{{{{{v}}}}}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push_str(&format!(
+                "\n\ndef _check_{i}():\n    names = {names}\n    vals = [pm.variables.get(n) for n in names]\n    \
+                 missing = [n for n, v in zip(names, vals) if v is None or str(v) == \"\"]\n    \
+                 assert not missing, \"not set: \" + \", \".join(missing)\n    \
+                 texts = [str(v) for v in vals]\n    \
+                 same = [names[k] for k in range(len(texts)) if texts.index(texts[k]) != k]\n    \
+                 assert not same, \"same value as an earlier one: \" + \", \".join(same)\n\n\n\
+                 pm.test({}, _check_{i})\n",
+                py_str(&format!("{}: {shown} are all different", step.name)),
+            ));
+            continue;
+        }
         let got = lookup(base, e.path.as_deref(), message);
         let label = e.path.clone().unwrap_or_else(|| "result".into());
         let (cond, desc) = if let Some(v) = &e.equals {
@@ -374,6 +412,19 @@ fn checks_py(step: &Step, base: &str, whole: &str, message: bool, out: &mut Stri
                     v = py_str(var)
                 ),
                 format!("{label} differs from {{{{{var}}}}}"),
+            )
+        } else if let Some(vars) = &e.distinct_from_vars {
+            let shown = vars
+                .iter()
+                .map(|v| format!("{{{{{v}}}}}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            (
+                format!(
+                    "got is not None and all(pm.variables.get(v) is not None and str(got) != str(pm.variables.get(v)) for v in {})",
+                    py_list(vars)
+                ),
+                format!("{label} differs from {shown}"),
             )
         } else if let Some(c) = &e.contains {
             let hay = if e.path.is_some() {
@@ -419,6 +470,18 @@ fn step_item(n: usize, step: &Step, listen: &[String]) -> Result<Request, String
     let at = |what: &str| format!("step {n} ({}): {what}", step.name);
     if step.name.trim().is_empty() {
         return Err(format!("step {n}: `name` is required"));
+    }
+    for e in step.expect.iter().flatten() {
+        if let Some(v) = &e.all_distinct_vars
+            && (v.len() < 2 || v.iter().any(|x| x.trim().is_empty()))
+        {
+            return Err(at("`all_distinct_vars` needs at least two variable names"));
+        }
+        if let Some(v) = &e.distinct_from_vars
+            && (v.is_empty() || v.iter().any(|x| x.trim().is_empty()))
+        {
+            return Err(at("`distinct_from_vars` needs at least one variable name"));
+        }
     }
     let mut r = Request::new(step.name.clone(), "GET", "");
     r.seq = n as u32;
@@ -728,6 +791,13 @@ pub fn unset_before_use(collection: &Path, steps: &[Step]) -> Vec<(usize, String
             for v in [&e.equals_var, &e.not_equals_var].into_iter().flatten() {
                 used.insert(v.clone());
             }
+            for v in [&e.distinct_from_vars, &e.all_distinct_vars]
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                used.insert(v.clone());
+            }
         }
         for v in used {
             if !known.contains(&v) {
@@ -850,6 +920,59 @@ mod tests {
         ] {
             assert!(segments(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn distinct_checks_fail_closed_in_the_generated_python() {
+        let mut out = String::new();
+        let step = Step {
+            name: "Last".into(),
+            expect: Some(vec![
+                Expect {
+                    path: Some("id".into()),
+                    distinct_from_vars: Some(vec!["a".into(), "b\"x".into()]),
+                    ..Default::default()
+                },
+                Expect {
+                    all_distinct_vars: Some(vec!["a".into(), "b".into(), "c".into()]),
+                    ..Default::default()
+                },
+            ]),
+            ..Default::default()
+        };
+        checks_py(&step, "body", "pm.response.text()", false, &mut out);
+        // Names are escaped by py_str; an unset variable or missing field fails.
+        assert!(out.contains(r#"["a", "b\"x"]"#), "{out}");
+        assert!(out.contains("got is not None and all(pm.variables.get(v) is not None"));
+        assert!(out.contains(r#"names = ["a", "b", "c"]"#), "{out}");
+        assert!(out.contains("not set: "), "{out}");
+        assert!(out.contains("same value as an earlier one"), "{out}");
+    }
+
+    #[test]
+    fn distinct_lists_are_validated() {
+        let mk = |e: Expect| Step {
+            kind: "http".into(),
+            name: "s".into(),
+            url: Some("http://x".into()),
+            expect: Some(vec![e]),
+            ..Default::default()
+        };
+        let one = Expect {
+            all_distinct_vars: Some(vec!["a".into()]),
+            ..Default::default()
+        };
+        assert!(step_item(1, &mk(one), &[]).is_err());
+        let none = Expect {
+            distinct_from_vars: Some(vec![]),
+            ..Default::default()
+        };
+        assert!(step_item(1, &mk(none), &[]).is_err());
+        let ok = Expect {
+            all_distinct_vars: Some(vec!["a".into(), "b".into()]),
+            ..Default::default()
+        };
+        assert!(step_item(1, &mk(ok), &[]).is_ok());
     }
 
     #[test]

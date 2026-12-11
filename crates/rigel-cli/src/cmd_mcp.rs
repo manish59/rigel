@@ -38,6 +38,13 @@ pub struct McpArgs {
     /// after the server restarts with this flag.
     #[arg(long)]
     trust_project: bool,
+    /// Let the agent send data-changing requests (non-GET/HEAD/OPTIONS, database writes,
+    /// message publishes) without asking you each time. Without this flag every such action
+    /// asks you in the chat (MCP elicitation) and is refused when the client cannot ask.
+    /// Production stays read-only either way. Set it yourself in the MCP config; never on by
+    /// default.
+    #[arg(long)]
+    allow_agent_writes: bool,
 }
 
 #[derive(clap::Subcommand)]
@@ -78,6 +85,10 @@ pub struct InstallArgs {
     /// including cloned ones you have not read. Off by default.
     #[arg(long)]
     trust: bool,
+    /// Also pass `--allow-agent-writes`: the agent may send data-changing requests without
+    /// asking you each time (production stays read-only). Off by default.
+    #[arg(long)]
+    allow_agent_writes: bool,
 }
 
 /// Write `bytes` to `target` through a temp file in the same folder (atomic rename). An
@@ -189,6 +200,9 @@ fn install(a: InstallArgs) -> Result<bool> {
     let mut args = vec!["mcp".to_owned()];
     if a.trust {
         args.push("--trust-project".into());
+    }
+    if a.allow_agent_writes {
+        args.push("--allow-agent-writes".into());
     }
     let command = "rigel";
     if a.trust && scope == Scope::User && client != Client::Generic {
@@ -379,6 +393,7 @@ pub async fn run(args: McpArgs) -> Result<bool> {
     if args.trust_project {
         cfg.trusted_roots.extend(trust_roots);
     }
+    cfg.allow_agent_writes = args.allow_agent_writes;
     cfg.create_root = create_root;
     if cfg.collections.is_empty() {
         cfg.project_root = empty_project;
@@ -424,6 +439,7 @@ mod tests {
             print: false,
             write: true,
             trust: false,
+            allow_agent_writes: false,
         }
     }
 
@@ -548,7 +564,27 @@ mod tests {
             print: false,
             write: true,
             trust: false,
+            allow_agent_writes: false,
         }
+    }
+
+    #[test]
+    fn allow_agent_writes_flag_adds_the_argument() {
+        let d = tempfile::tempdir().unwrap();
+        let mut a = args(d.path(), "claude");
+        a.allow_agent_writes = true;
+        assert!(install(a).unwrap());
+        let v = read_json(&d.path().join(".mcp.json"));
+        let list = v["mcpServers"]["rigel"]["args"].as_array().unwrap();
+        assert!(list.iter().any(|x| x == "--allow-agent-writes"));
+        let d2 = tempfile::tempdir().unwrap();
+        assert!(install(args(d2.path(), "claude")).unwrap());
+        let v = read_json(&d2.path().join(".mcp.json"));
+        assert!(
+            !v["mcpServers"]["rigel"]["args"]
+                .to_string()
+                .contains("allow-agent-writes")
+        );
     }
 
     #[test]
