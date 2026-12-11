@@ -34,7 +34,6 @@ mod cmd_update;
 mod cmd_validate;
 mod cmd_ws;
 mod e2e_db;
-mod e2e_protocols;
 #[cfg(test)]
 mod e2e_publish_tests;
 #[cfg(test)]
@@ -986,7 +985,7 @@ async fn run_collection_once(
         messages: msg_hub
             .clone()
             .map(|h| h as std::sync::Arc<dyn rigel_script::MessageService>),
-        protocols: Some(std::sync::Arc::new(e2e_protocols::Protocols)),
+        protocols: Some(std::sync::Arc::new(rigel_assure::protocols::Protocols)),
         secret_resolver: secret_resolver
             .clone()
             .map(|r| r as std::sync::Arc<dyn rigel_engine::SecretResolver>),

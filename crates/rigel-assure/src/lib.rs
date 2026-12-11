@@ -8,6 +8,8 @@
 //!   never touched.
 //! * [`trace`]: requirement-to-test traceability for validation protocols.
 //! * [`protocol`]: protocol runs and the evidence package (report, captures, hashes).
+//! * [`protocol_policy`] and [`protocols`]: the governance policy and the WebSocket, SSE and
+//!   gRPC backend every protocol run uses, whichever app starts it.
 //! * [`author`]: the cross-service test builder behind MCP `create_cross_test` and the
 //!   desktop's "New cross test" wizard.
 
@@ -15,7 +17,9 @@ pub mod author;
 pub mod coverage;
 pub mod local;
 pub mod protocol;
+pub mod protocol_policy;
 mod protocol_report;
+pub mod protocols;
 pub mod prove;
 pub mod script;
 pub mod summary;

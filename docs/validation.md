@@ -96,7 +96,7 @@ change ticket, in a commit, or in write-once storage. A reviewer compares it wit
 
 ## Library API (`rigel_assure::protocol`)
 
-* `run_protocol(ProtocolOptions) -> Result<ProtocolRun, String>` (async); `ProtocolOptions::new(root, tester)` starts restricted: set `trust = Trust::Full` once the project is trusted, `run_protocol` refuses anything else. `policy: Option<Arc<dyn PolicyHook>>` carries governance.
+* `run_protocol(ProtocolOptions) -> Result<ProtocolRun, String>` (async); `ProtocolOptions::new(root, tester)` starts restricted: set `trust = Trust::Full` once the project is trusted, `run_protocol` refuses anything else. `policy: Option<Arc<dyn PolicyHook>>` carries governance: `protocol_policy::GovernanceHook` is the shared implementation (CLI and desktop), and `protocols::Protocols` is the WebSocket/SSE/gRPC backend to pass as `protocols`. The desktop loads the project's policy the way its other sends do and refuses a "needs confirmation" decision (a run cannot ask); refused sends show on the evidence screen.
 * `sign_step(dir, SignOptions) -> Result<Evidence, String>` (blocking).
 * `verify(dir) -> Result<VerifyReport, String>` and `fingerprint(dir)` (blocking).
 * `git_state(root) -> GitState` (blocking; git can run configured programs, so it only runs after the trust check).

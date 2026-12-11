@@ -2440,6 +2440,7 @@ impl RigelMcp {
         o.trust = Trust::Full;
         o.http = self.inner.http.clone();
         o.policy = Some(hook.clone());
+        o.protocols = Some(Arc::new(rigel_assure::protocols::Protocols));
         o.executed_via = Some(format!(
             "mcp:{name} {version} session {}",
             self.inner.session

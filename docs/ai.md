@@ -101,8 +101,9 @@ the protocol and writes evidence (see `docs/validation.md`).
      send, and the governance policy loaded the way `rigel protocol run` does (`RIGEL_POLICY`,
      and the project's `.rigel/policy.toml` with `RIGEL_TRUST_POLICY_FILES=1`) runs its
      preflight and guard; a policy that needs confirmation refuses (an agent cannot confirm it);
-   * production stays read-only; WebSocket, gRPC and similar items are not available through
-     MCP (they error), as no protocol backend is wired in;
+   * production stays read-only; WebSocket, SSE, Socket.IO, graphql-ws and gRPC items run
+     through the same backend as the CLI and the desktop (`rigel_assure::protocols`), under
+     the same policy guards;
    * the evidence records the tester you name **and** `executed_via`, the MCP client name and
      version from the handshake plus the session id (`mcp:<client> <version> session <id>`);
    * the result is a verdict (`pass`, `fail`, `incomplete` while manual steps are pending),

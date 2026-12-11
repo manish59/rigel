@@ -4,7 +4,8 @@
 //! evidence of one run.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
@@ -12,9 +13,11 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputState};
 use rigel_assure::protocol::{
-    Evidence, GitState, ManualResult, ProtocolOptions, SignOptions, Step, StepResult, VerifyReport,
-    fingerprint, git_state, run_protocol, sign_step, verify,
+    Evidence, GitState, ManualResult, PolicyHook, ProtocolOptions, SignOptions, Step, StepResult,
+    VerifyReport, fingerprint, git_state, run_protocol, sign_step, verify,
 };
+use rigel_assure::protocol_policy::GovernanceHook;
+use rigel_assure::protocols::Protocols;
 
 use super::evidence::{self, Tone};
 use super::{RequirementsEvent, RequirementsView};
@@ -98,6 +101,8 @@ pub(crate) struct EvView {
     pub(crate) fingerprint: String,
     pub(crate) forms: HashMap<String, StepForm>,
     pub(crate) verify: VerifyState,
+    /// Sends the project's governance policy refused during the run, one line each.
+    pub(crate) denied: Vec<String>,
     setup_open: bool,
     copied: bool,
     /// Why the last "open" failed.
@@ -112,6 +117,7 @@ impl EvView {
             fingerprint,
             forms: HashMap::new(),
             verify: VerifyState::Idle,
+            denied: Vec::new(),
             setup_open: false,
             copied: false,
             error: None,
@@ -319,7 +325,13 @@ impl RequirementsView {
         });
         // The run's future is not `Send`: drive it on a blocking thread.
         let handle = runtime().handle().clone();
-        let job = runtime().spawn_blocking(move || handle.block_on(run_protocol(o)));
+        let trusted = self.ctx.trusted;
+        let job = runtime().spawn_blocking(move || {
+            handle.block_on(async move {
+                let policy = governance(&o.root, trusted)?;
+                run_governed(o, policy).await
+            })
+        });
         cx.spawn(async move |this, cx| {
             let res = job
                 .await
@@ -335,12 +347,10 @@ impl RequirementsView {
                     }
                 };
                 match res {
-                    Ok(run) => {
-                        t.screen = Screen::Evidence(Box::new(EvView::new(
-                            run.dir,
-                            run.evidence,
-                            run.fingerprint,
-                        )));
+                    Ok((run, denied)) => {
+                        let mut v = EvView::new(run.dir, run.evidence, run.fingerprint);
+                        v.denied = denied;
+                        t.screen = Screen::Evidence(Box::new(v));
                     }
                     Err(e) => {
                         if let Some(mut d) = dialog {
@@ -828,6 +838,18 @@ impl RequirementsView {
                     .text_size(s(font::S))
                     .text_color(p.c(p.err))
                     .child(e.clone()),
+            );
+        }
+        if !v.denied.is_empty() {
+            col = col.child(
+                crate::qa::idiv("ev-denied")
+                    .flex()
+                    .flex_col()
+                    .gap(s(2.))
+                    .text_size(s(font::S))
+                    .text_color(p.c(p.warn))
+                    .child("The safety policy refused these sends, so they were not made:")
+                    .children(v.denied.iter().map(|d| div().child(d.clone()))),
             );
         }
 
@@ -1360,6 +1382,50 @@ impl RequirementsView {
 }
 
 /// Plain words for an error from the evidence library.
+/// The project's governance policy as a protocol hook, `None` when none applies. A send the
+/// policy marks "needs confirmation" is refused: a protocol run has nobody to ask.
+pub(crate) fn governance(
+    root: &Path,
+    trusted: bool,
+) -> Result<Option<Arc<GovernanceHook>>, String> {
+    let loaded = crate::panels::safety::policy::effective(root, trusted)?;
+    Ok((!loaded.policy.is_empty()).then(|| {
+        Arc::new(GovernanceHook::new(
+            Arc::new(loaded.policy),
+            false,
+            "(a protocol run cannot ask for confirmation: change the policy in Safety, or run \
+             `rigel protocol run --policy-approve` in a terminal)",
+        ))
+    }))
+}
+
+/// Run `o` with the governance `policy` and the WebSocket, SSE and gRPC backend. Returns the
+/// run and the sends the policy refused.
+pub(crate) async fn run_governed(
+    mut o: ProtocolOptions,
+    policy: Option<Arc<GovernanceHook>>,
+) -> Result<(rigel_assure::protocol::ProtocolRun, Vec<String>), String> {
+    o.protocols = Some(Arc::new(Protocols));
+    o.policy = policy.clone().map(|p| p as Arc<dyn PolicyHook>);
+    let run = run_protocol(o).await?;
+    let denied = policy
+        .map(|p| {
+            p.denials()
+                .into_iter()
+                .map(|d| {
+                    format!(
+                        "{} {}: {}",
+                        d.method,
+                        d.url,
+                        d.reason.as_deref().unwrap_or(&d.decision)
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok((run, denied))
+}
+
 fn plain_error(e: &str) -> String {
     let e = e.trim();
     if e.is_empty() {
@@ -1411,5 +1477,94 @@ impl RequirementsView {
             },
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+    use wiremock::matchers::any;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn write(root: &Path, rel: &str, text: &str) {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    fn project(root: &Path, base: &str, policy: Option<&str>) {
+        write(root, "rigel-project.toml", "name = \"P\"\n");
+        write(root, "rigel.toml", "name = \"c\"\n");
+        write(
+            root,
+            "environments/qa.toml",
+            &format!("name = \"qa\"\n\n[[variables]]\nkey = \"base_url\"\nvalue = \"{base}\"\n"),
+        );
+        write(
+            root,
+            "requirements.toml",
+            "[[requirement]]\nid = \"REQ-1\"\ntext = \"Answers.\"\nrisk = \"low\"\n",
+        );
+        write(
+            root,
+            "01-ok.req.toml",
+            "name = \"Ok\"\nmethod = \"GET\"\nurl = \"{{base_url}}/ok\"\n\n\
+             [scripts.tests]\ncode = \"pm.test('200', () => pm.response.to.have.status(200));\"\n\n\
+             [validation]\nverifies = [\"REQ-1\"]\nphase = \"OQ\"\n",
+        );
+        if let Some(p) = policy {
+            write(root, ".rigel/policy.toml", p);
+        }
+    }
+
+    fn opts(root: &Path, out: &Path) -> ProtocolOptions {
+        let mut o = ProtocolOptions::new(root, "Ada");
+        o.trust = rigel_engine::Trust::Full;
+        o.environment = Some("qa".into());
+        o.out = Some(out.to_path_buf());
+        o
+    }
+
+    #[tokio::test]
+    async fn a_policy_denying_the_host_stops_the_send_and_is_recorded() {
+        let s = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&s)
+            .await;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        project(
+            &root,
+            &s.uri(),
+            Some("version = 1\n\n[[rule]]\nid = \"no-get\"\ndeny_methods = [\"GET\"]\n"),
+        );
+        let hook = governance(&root, true).unwrap();
+        assert!(hook.is_some(), "the project's policy file is loaded");
+        let out = tmp.path().join("ev");
+        let res = run_governed(opts(&root, &out), hook).await;
+        match res {
+            Ok((_, denied)) => assert!(!denied.is_empty(), "the refusal is reported"),
+            Err(e) => assert!(e.contains("policy"), "{e}"),
+        }
+        assert!(s.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn without_a_policy_the_run_sends() {
+        let s = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&s)
+            .await;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        project(&root, &s.uri(), None);
+        assert!(governance(&root, true).unwrap().is_none());
+        let out = tmp.path().join("ev");
+        let (run, denied) = run_governed(opts(&root, &out), None).await.unwrap();
+        assert!(denied.is_empty());
+        assert!(run.evidence.ok());
+        assert_eq!(s.received_requests().await.unwrap().len(), 1);
     }
 }

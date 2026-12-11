@@ -288,7 +288,7 @@ pub async fn run(args: LoadArgs, json: bool) -> Result<bool> {
         guard,
         trust,
         secret_resolver: secret_resolver.map(|r| r as Arc<dyn rigel_engine::SecretResolver>),
-        protocols: Some(Arc::new(crate::e2e_protocols::Protocols)),
+        protocols: Some(Arc::new(rigel_assure::protocols::Protocols)),
         ..RunOptions::default()
     };
 

@@ -4,9 +4,8 @@
 //! Exit codes of `run`: 0 every step passed, 1 any deviation, 2 setup error (also for the
 //! other subcommands). `verify` exits 1 when a file differs.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use anyhow::Result;
 use clap::{Args, Subcommand};
@@ -14,10 +13,10 @@ use rigel_assure::protocol::{
     Evidence, ManualResult, PolicyHook, ProtocolOptions, SignOptions, StepResult, fingerprint,
     run_protocol, sign_step, verify,
 };
-use rigel_model::{Collection, Environment};
-use rigel_policy::{Location, Policy, PolicyGuard, RunContext};
+use rigel_assure::protocol_policy::GovernanceHook;
+use rigel_assure::protocols::Protocols;
 
-use crate::{cmd_policy, cmd_trust, e2e_protocols, json_out};
+use crate::{cmd_policy, cmd_trust, json_out};
 
 /// `rigel protocol ...`.
 #[derive(Args)]
@@ -163,26 +162,24 @@ async fn run_cmd(
     let policy = cmd_policy::load(&policy_opts, &project)
         .map_err(|e| format!("{e:#}"))?
         .map(|p| {
-            Arc::new(CliPolicy {
-                policy: Arc::new(p),
-                approve: policy_opts.policy_approve,
-                guards: Mutex::new(Vec::new()),
-            })
+            Arc::new(GovernanceHook::new(
+                Arc::new(p),
+                policy_opts.policy_approve,
+                "(re-run with --policy-approve to confirm)",
+            ))
         });
     let mut o = ProtocolOptions::new(project, tester);
     o.environment = Some(environment);
     o.out = out;
     o.folder = folder;
     o.trust = decided;
-    o.protocols = Some(Arc::new(e2e_protocols::Protocols));
+    o.protocols = Some(Arc::new(Protocols));
     o.policy = policy.clone().map(|p| p as Arc<dyn PolicyHook>);
     let run = run_protocol(o).await?;
     let mut ok = run.evidence.ok();
     let mut refused = Vec::new();
     if let Some(p) = &policy {
-        for g in p.guards.lock().map(|g| g.clone()).unwrap_or_default() {
-            refused.extend(g.denials());
-        }
+        refused.extend(p.denials());
     }
     if !refused.is_empty() {
         ok = false;
@@ -252,42 +249,6 @@ fn print_summary(ev: &Evidence) {
     );
     if ev.pending() > 0 {
         println!("INCOMPLETE: {} manual step(s) pending", ev.pending());
-    }
-}
-
-/// The governance policy of a protocol run, with the guards it handed out.
-struct CliPolicy {
-    policy: Arc<Policy>,
-    approve: bool,
-    guards: Mutex<Vec<Arc<PolicyGuard>>>,
-}
-
-impl PolicyHook for CliPolicy {
-    fn preflight(&self, c: &Collection, env: Option<&Environment>) -> Result<(), String> {
-        let ctx = RunContext {
-            environment: env.map(|e| e.name.as_str()),
-            collection: Some(&c.meta.name),
-            location: Location::Local,
-            requests: cmd_policy::run_facts(c, env, &BTreeMap::new()),
-        };
-        cmd_policy::preflight(&self.policy, &ctx, self.approve).map_err(|e| format!("{e:#}"))
-    }
-
-    fn guard(
-        &self,
-        c: &Collection,
-        env: Option<&Environment>,
-    ) -> Arc<dyn rigel_engine::single::SendGuard> {
-        let g = cmd_policy::guard(
-            &self.policy,
-            env.map(|e| e.name.as_str()),
-            &c.meta.name,
-            self.approve,
-        );
-        if let Ok(mut all) = self.guards.lock() {
-            all.push(g.clone());
-        }
-        g
     }
 }
 
