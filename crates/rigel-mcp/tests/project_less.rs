@@ -43,10 +43,10 @@ async fn starts_without_a_project_then_creates_one_and_switches() {
     let aux = tempfile::tempdir().unwrap();
     let mut s = start(&work, aux.path()).await;
 
-    assert_eq!(
-        tool_names(&s).await,
-        ["create_project", "validation_guide"],
-        "only the tools that work without a project"
+    // Every tool is listed, so a client that ignores list_changed still sees them.
+    let all = tool_names(&s).await;
+    assert!(
+        all.contains(&"add_requirement".to_owned()) && all.contains(&"create_project".to_owned())
     );
     // Every other tool says what to do.
     for tool in ["project_overview", "add_requirement", "traceability", "run"] {
@@ -104,9 +104,12 @@ async fn starts_without_a_project_then_creates_one_and_switches() {
     assert!(local.contains("http://localhost:4000"), "{local}");
 
     // The same session now serves the project; create_project is gone.
-    let names = tool_names(&s).await;
-    assert!(names.contains(&"add_requirement".to_owned()));
-    assert!(!names.contains(&"create_project".to_owned()));
+    assert_eq!(tool_names(&s).await, all);
+    assert_eq!(v["trusted"], false);
+    assert!(
+        v["note"].as_str().unwrap().contains("--trust-project"),
+        "{v}"
+    );
     let a = s
         .call_json(
             "add_requirement",
@@ -266,4 +269,67 @@ async fn folder_order_cross_test_validation_and_phases() {
             .is_empty()
     );
     assert!(w["traceability"].get("problems").is_none());
+}
+
+async fn session_with(cfg: McpConfig) -> Session {
+    let (st, ct) = tokio::io::duplex(1 << 20);
+    let server = RigelMcp::new(cfg);
+    tokio::spawn(async move {
+        if let Ok(s) = server.serve(st).await {
+            let _ = s.waiting().await;
+        }
+    });
+    Session {
+        client: TestClient { elicit: None }.serve(ct).await.unwrap(),
+        outputs: vec![],
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn create_project_refuses_collections_home_and_half_states() {
+    let d = tempfile::tempdir().unwrap();
+    let work = d.path().join("repo");
+    std::fs::create_dir_all(work.join("col/sub")).unwrap();
+    std::fs::write(work.join("col/rigel.toml"), "name = \"c\"\nformat = 1\n").unwrap();
+    let aux = tempfile::tempdir().unwrap();
+    let mut s = start(&work, aux.path()).await;
+    let (t, err) = s.call("create_project", json!({"dir": "col/sub"})).await;
+    assert!(err && t.contains("collection"), "{t}");
+    assert!(!work.join("col/sub/rigel-project.toml").exists());
+    // The first collection's folder is checked before anything is written.
+    std::fs::create_dir_all(work.join("p/collections/tests")).unwrap();
+    std::fs::write(work.join("p/collections/tests/x.txt"), "x").unwrap();
+    let (t, err) = s.call("create_project", json!({"dir": "p"})).await;
+    assert!(err && t.contains("Nothing was created"), "{t}");
+    assert!(!work.join("p/rigel-project.toml").exists());
+
+    // A server without a creation folder (home or a filesystem root) says where to start.
+    let mut cfg = McpConfig::with_defaults(vec![]);
+    cfg.cache_dir = aux.path().join("c2");
+    cfg.data_dir = aux.path().join("d2");
+    cfg.user_policy = None;
+    let mut s2 = session_with(cfg).await;
+    let (t, err) = s2.call("create_project", json!({})).await;
+    assert!(err && t.contains("inside the repository folder"), "{t}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_without_a_collection_starts_and_explains() {
+    let d = tempfile::tempdir().unwrap();
+    let work = d.path().join("repo");
+    std::fs::create_dir_all(&work).unwrap();
+    let mut cfg = McpConfig::with_defaults(vec![]);
+    cfg.cache_dir = d.path().join("c");
+    cfg.data_dir = d.path().join("d");
+    cfg.user_policy = None;
+    cfg.project_root = Some(work.clone());
+    let mut s = session_with(cfg).await;
+    let (t, err) = s.call("project_overview", json!({})).await;
+    assert!(
+        err && t.contains("no collection yet") && t.contains("rigel new"),
+        "{t}"
+    );
+    let (t, err) = s.call("create_project", json!({})).await;
+    assert!(err && t.contains("already exists"), "{t}");
+    assert!(!s.call("validation_guide", json!({})).await.1);
 }

@@ -24,13 +24,20 @@ Without `--write` the command only prints the snippet. With `--write` it prints 
 it wrote and merges without losing other servers (Codex's TOML file: a new
 `[mcp_servers.rigel]` table is appended as text, comments untouched; an existing one is
 refused, never rewritten). A user-level file applies to every project, so one setup serves
-all of them. `--trust` adds `--trust-project` (trust the project the server found: scripts and
-protocol runs, each run still approved in the chat). The `rigel trust` store is not used by
+all of them. `--trust` adds `--trust-project` (trust the project the server found: its scripts
+run, and `run_protocol` becomes possible; each protocol run is still approved in the chat). It
+is refused for a user-level file, because that would trust every project you open, including
+cloned ones you have not read: use `--scope project --trust` (a per-repository file the client
+asks you to approve). `rigel mcp --trust-project` also refuses a project at your home folder
+or a filesystem root, and discovery never looks in or above your home folder. The `rigel trust` store is not used by
 the MCP server.
 
 Then, in an empty repository, tell your agent: **"set up Rigel validation for this repo"**.
 It calls `validation_guide`, `create_project` (this folder only, never outside it; the session
-switches to the new project without a restart), `add_requirement`, `create_test_case` and
+serves the new project at once and sends `tools/list_changed`; every tool is listed from the
+start, and the others answer "call create_project first" until then. If your client does not
+show the tools after it, restart the MCP server. A project created in-session is trusted only
+after the server restarts with `--trust-project`), `add_requirement`, `create_test_case` and
 `create_cross_test` (both take `validation`: `verifies`, `phase`, `expected`),
 `set_folder_order` (IQ, then OQ, then PQ) and `traceability` (rows list each test with its
 phase), and stops for your review. Replies after a create call carry only a short summary of

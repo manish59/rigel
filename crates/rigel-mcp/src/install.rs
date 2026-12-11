@@ -183,18 +183,37 @@ pub fn merge(
     command: &str,
     args: &[String],
 ) -> Result<String, String> {
+    let label = client
+        .config_path(client.default_scope())
+        .unwrap_or("the config file");
+    merge_at(existing, client, command, args, label)
+}
+
+/// [`merge`] with `label` (the real path of the file) used in error messages.
+pub fn merge_at(
+    existing: Option<&str>,
+    client: Client,
+    command: &str,
+    args: &[String],
+    label: &str,
+) -> Result<String, String> {
     match client.format() {
-        Format::Toml => merge_toml(existing, command, args),
-        Format::Json => merge_json(existing, client, command, args),
+        Format::Toml => merge_toml(existing, command, args, label),
+        Format::Json => merge_json(existing, client, command, args, label),
     }
 }
 
-fn merge_toml(existing: Option<&str>, command: &str, args: &[String]) -> Result<String, String> {
+fn merge_toml(
+    existing: Option<&str>,
+    command: &str,
+    args: &[String],
+    label: &str,
+) -> Result<String, String> {
     let old = existing.unwrap_or("");
     if !old.trim().is_empty() {
         let t: toml::Table = old.parse().map_err(|e: toml::de::Error| {
             format!(
-                "the Codex config is not valid TOML ({}); fix it, then run this again. \
+                "{label} is not valid TOML ({}); fix it, then run this again. \
                  Nothing was changed.",
                 e.message()
             )
@@ -203,12 +222,15 @@ fn merge_toml(existing: Option<&str>, command: &str, args: &[String]) -> Result<
             .and_then(|m| m.as_table())
             .is_some_and(|m| m.contains_key("rigel"))
         {
-            return Err(
-                "the Codex config already has [mcp_servers.rigel]; Rigel does not rewrite your \
-                 file. Edit that table by hand (command = \"rigel\", args = [\"mcp\"]) or remove \
-                 it and run this again. Nothing was changed."
-                    .into(),
-            );
+            let q = |s: &str| Value::String(s.to_owned()).to_string();
+            let list: Vec<String> = args.iter().map(|a| q(a)).collect();
+            return Err(format!(
+                "{label} already has [mcp_servers.rigel]; Rigel does not rewrite your file. Edit \
+                 that table by hand (command = {}, args = [{}]) or remove it and run this again. \
+                 Nothing was changed.",
+                q(command),
+                list.join(", ")
+            ));
         }
     }
     let mut text = old.to_owned();
@@ -222,7 +244,7 @@ fn merge_toml(existing: Option<&str>, command: &str, args: &[String]) -> Result<
     // The result must still parse (an inline `mcp_servers = {..}` would clash).
     text.parse::<toml::Table>().map_err(|e| {
         format!(
-            "cannot add [mcp_servers.rigel] to the Codex config ({}); add it by hand. \
+            "cannot add [mcp_servers.rigel] to {label} ({}); add it by hand. \
              Nothing was changed.",
             e.message()
         )
@@ -235,10 +257,8 @@ fn merge_json(
     client: Client,
     command: &str,
     args: &[String],
+    file: &str,
 ) -> Result<String, String> {
-    let file = client
-        .config_path(client.default_scope())
-        .unwrap_or("the config file");
     let mut root: Value = match existing.map(str::trim).filter(|t| !t.is_empty()) {
         None => json!({}),
         Some(t) => serde_json::from_str(t).map_err(|e| {

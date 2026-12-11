@@ -30,10 +30,15 @@ its MCP settings.
 
 By default the assistant can read and author files and run single requests and tests. It
 cannot run a protocol. To allow that (always with your approval in the chat, each time), add
-`--trust`, which makes the server trust the project it found:
+`--trust`, which makes the server trust the project it found (its scripts run, and
+`run_protocol` becomes possible; each protocol run still needs your approval in the chat). Use
+it only in a per-repository file, because a user-level file would trust every project you
+open, including cloned ones you have not read. `--trust` is therefore refused for a home-folder
+config; use `--scope project`:
 
 ```sh
 rigel mcp install --client claude --write --trust
+rigel mcp install --client codex --scope project --write --trust
 ```
 
 ## From an empty folder
@@ -44,7 +49,9 @@ Create an empty repository, open your assistant in it, and say:
 Set up Rigel validation for this repo.
 ```
 
-With no project there, the assistant calls `create_project` (it only works in that folder),
+With no project there, the assistant calls `create_project` (it only works in that folder, never
+in your home folder; the new project is trusted only after you restart the server with `--trust`
+in a project-scope config),
 reads the guide with `validation_guide`, then adds the requirements and tests below, all
 through MCP tools. You never run `rigel new` yourself.
 

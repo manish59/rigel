@@ -68,11 +68,10 @@ fn clean(what: &str, text: &str) -> Result<(), String> {
     }
 }
 
-/// Exclusive hold on `requirements.toml` for a read-modify-write, across threads (a mutex) and
-/// processes (a `create_new` lock file next to it). Released on drop.
+/// Exclusive hold on `requirements.toml` for a read-modify-write, across threads and
+/// processes: a `create_new` lock file under `.rigel/` (git-ignored). Released on drop.
 struct ReqLock {
     path: std::path::PathBuf,
-    _guard: std::sync::MutexGuard<'static, ()>,
 }
 
 impl Drop for ReqLock {
@@ -81,25 +80,20 @@ impl Drop for ReqLock {
     }
 }
 
-static REQ_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// Take the requirements lock (waits up to about 10 seconds; a lock file older than 60
-/// seconds is a crashed writer's and is removed).
+/// Take the requirements lock (waits up to about 10 seconds). A lock file older than 60
+/// seconds is a crashed writer's: it is renamed to a name only this caller uses and then
+/// deleted, so two waiters cannot both take it over.
 fn lock_requirements(project: &Path) -> Result<ReqLock, String> {
-    let guard = REQ_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-    let path = project.join(".requirements.lock");
+    let dir = project.join(".rigel");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot lock requirements.toml: {e}"))?;
+    let path = dir.join("requirements.lock");
     for _ in 0..200 {
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)
         {
-            Ok(_) => {
-                return Ok(ReqLock {
-                    path,
-                    _guard: guard,
-                });
-            }
+            Ok(_) => return Ok(ReqLock { path }),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 let stale = std::fs::metadata(&path)
                     .and_then(|m| m.modified())
@@ -107,7 +101,13 @@ fn lock_requirements(project: &Path) -> Result<ReqLock, String> {
                     .and_then(|t| t.elapsed().ok())
                     .is_some_and(|age| age > std::time::Duration::from_secs(60));
                 if stale {
-                    let _ = std::fs::remove_file(&path);
+                    let mine = dir.join(format!(
+                        "requirements.lock.stale-{}",
+                        uuid::Uuid::new_v4().simple()
+                    ));
+                    if std::fs::rename(&path, &mine).is_ok() {
+                        let _ = std::fs::remove_file(&mine);
+                    }
                 } else {
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
@@ -631,7 +631,7 @@ mod tests {
         ids.dedup();
         assert_eq!(ids.len(), 12, "{ids:?}");
         assert_eq!(list_requirements(&path).unwrap()["total"], 12);
-        assert!(!path.join(".requirements.lock").exists());
+        assert!(!path.join(".rigel/requirements.lock").exists());
     }
 
     #[test]

@@ -52,6 +52,8 @@ const MAX_REDIRECTS: usize = 10;
 const MAX_FAILURES: usize = 50;
 /// Error of every tool that needs a project, while the session has none.
 const NO_PROJECT: &str = "no Rigel project here yet: call create_project first";
+/// Error of every tool that needs a collection, in a project that has none.
+const NO_COLLECTION: &str = "this Rigel project has no collection yet: ask the user to run `rigel new collections/my-api` in the project folder (or add a folder with a rigel.toml), then restart the MCP server. validation_guide still works";
 /// Tools that work without a project.
 const NO_PROJECT_TOOLS: [&str; 2] = ["create_project", "validation_guide"];
 
@@ -76,6 +78,10 @@ pub struct McpConfig {
     /// The folder `create_project` may create a project in, or inside (the directory the
     /// server was started in). `None` disables `create_project`.
     pub create_root: Option<PathBuf>,
+    /// A project that exists but has no collection yet (the server starts anyway; tools that
+    /// need a collection say how to add one). `None` when collections are served or when
+    /// there is no project at all.
+    pub project_root: Option<PathBuf>,
 }
 
 impl McpConfig {
@@ -101,6 +107,7 @@ impl McpConfig {
             max_cache_bytes: 512 * 1024 * 1024,
             trusted_roots: Vec::new(),
             create_root: None,
+            project_root: None,
         }
     }
 
@@ -1078,16 +1085,19 @@ impl RigelMcp {
 
     /// True until `create_project` (or the start-up folder) gives the session a project.
     fn no_project(&self) -> bool {
-        self.inner
-            .collections
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_empty()
+        self.inner.cfg.project_root.is_none()
+            && self
+                .inner
+                .collections
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty()
     }
 
     fn resolve_root(&self, name: Option<&str>) -> Result<PathBuf, String> {
         let cols = &self.collections();
         match (name, cols.len()) {
+            (_, 0) if self.inner.cfg.project_root.is_some() => Err(NO_COLLECTION.into()),
             (_, 0) => Err(NO_PROJECT.into()),
             (None, 1) => Ok(cols[0].clone()),
             (None, _) => Err(format!(
@@ -1190,11 +1200,6 @@ impl RigelMcp {
         call: Call,
         result: Result<Value, String>,
     ) -> CallToolResult {
-        let result = if self.no_project() && !NO_PROJECT_TOOLS.contains(&call.tool) {
-            Err(NO_PROJECT.to_owned())
-        } else {
-            result
-        };
         let (text, is_err) = text_of(result);
         let text = call.redactor.mask(&text).into_owned();
         let hard = match self.policy_cap().await {
@@ -1612,7 +1617,7 @@ impl RigelMcp {
 
     /// Generate a cross-service test folder.
     #[tool(
-        description = "Create a cross-service test as a folder of numbered items with Python test scripts: steps of type http (method, url, headers, json, expect_status), db (connection, sql with $1/?/@P1 placeholders, params, expect_rows), message (source like kafka:order-events, connection, match {key, body_contains, json_path, equals}, timeout_ms) and redis (connection, key). Each step may `expect` [{path, equals | equals_var | contains | exists}] and `save` [{var, path}] values that later steps use as {{var}}. Returns the paths and any problems; the user sees the files in the Rigel app and runs them."
+        description = "Create a cross-service test as a folder of numbered items with Python test scripts: steps of type http (method, url, headers, json, expect_status), db (connection, sql with $1/?/@P1 placeholders, params, expect_rows), message (source like kafka:order-events, connection, match {key, body_contains, json_path, equals}, timeout_ms) and redis (connection, key). With `validation` it is written into every step (any failing step fails the requirement). Each step may `expect` [{path, equals | equals_var | contains | exists}] and `save` [{var, path}] values that later steps use as {{var}}. Returns the paths and any problems; the user sees the files in the Rigel app and runs them."
     )]
     async fn create_cross_test(
         &self,
@@ -2046,11 +2051,17 @@ impl RigelMcp {
         peer: &Peer<RoleServer>,
         a: CreateProjectArgs,
     ) -> Result<Value, String> {
+        if let Some(p) = &self.inner.cfg.project_root {
+            return Err(format!(
+                "a Rigel project already exists at {} (it has no collection yet); {NO_COLLECTION}",
+                p.display()
+            ));
+        }
         if !self.no_project() {
             return Err("a Rigel project is already open in this session; create_project only works before one exists".into());
         }
         let base = self.inner.cfg.create_root.clone().ok_or(
-            "this server was not started in a folder where it may create a project (start it with `rigel mcp` in the project folder)",
+            "there is no folder here where a project may be created (the server was started in your home folder, a filesystem root or without a folder): start your agent inside the repository folder",
         )?;
         let url = a
             .base_url
@@ -2089,12 +2100,21 @@ impl RigelMcp {
             .write()
             .unwrap_or_else(|e| e.into_inner()) = vec![collection.clone()];
         let _ = peer.notify_tool_list_changed().await;
+        let trusted = self.inner.cfg.trust_for(&project) == Trust::Full;
         Ok(json!({
             "created": project.display().to_string(),
             "collection": collection.display().to_string(),
             "environment": "local",
             "switched": true,
-            "note": "The session now serves this project (no restart). Next: validation_guide, then add_requirement and create_test_case. The project is not trusted to run scripts or protocols until the user starts the server with --trust-project.",
+            "trusted": trusted,
+            "note": format!(
+                "The session now serves this project and the other tools work now (if your client does not show them, restart the MCP server). Next: validation_guide, then add_requirement and create_test_case. {}",
+                if trusted {
+                    "The project is trusted because the server was started with --trust for a folder that contains it."
+                } else {
+                    "Scripts and run_protocol stay disabled for it until the user restarts the server with --trust-project."
+                }
+            ),
         }))
     }
 }
@@ -2129,6 +2149,14 @@ fn create_project_in(
         existing = existing.parent().ok_or("`dir` is not a usable folder")?;
     }
     let real = std::fs::canonicalize(existing).map_err(|e| e.to_string())?;
+    let home = directories::BaseDirs::new().and_then(|b| std::fs::canonicalize(b.home_dir()).ok());
+    let unfit = |p: &Path| p.parent().is_none() || home.as_deref() == Some(p);
+    if unfit(&base) || (existing == target && unfit(&real)) {
+        return Err(
+            "refusing to create a project in your home folder or a filesystem root: start your agent inside the repository folder"
+                .into(),
+        );
+    }
     if !real.starts_with(&base) {
         return Err(format!(
             "`dir` must be {} or a folder inside it",
@@ -2141,6 +2169,20 @@ fn create_project_in(
             found.display()
         ));
     }
+    // Inside a collection (rigel.toml here or in a folder up to the start folder)?
+    let mut up = Some(target.as_path());
+    while let Some(d) = up {
+        if d.join(rigel_model::fs::COLLECTION_FILE).is_file() {
+            return Err(format!(
+                "{} is a Rigel collection; create the project in a folder outside it. Nothing was created",
+                d.display()
+            ));
+        }
+        if d == base {
+            break;
+        }
+        up = d.parent();
+    }
     let name = name
         .map(str::trim)
         .filter(|n| !n.is_empty())
@@ -2149,6 +2191,16 @@ fn create_project_in(
         .unwrap_or_else(|| "My project".into());
     clean_name(&name)?;
     clean_name(collection)?;
+    // Check the first collection's folder before writing anything, so there is no half state.
+    let coll_dir = target
+        .join(rigel_model::project::COLLECTIONS_DIR)
+        .join(rigel_workspace::scaffold::collection_dir_name(collection));
+    if std::fs::read_dir(&coll_dir).is_ok_and(|mut d| d.next().is_some()) {
+        return Err(format!(
+            "{} already has files; pick another `collection` name. Nothing was created",
+            coll_dir.display()
+        ));
+    }
     rigel_model::project::create_project_with(&target, &name, base_url)
         .map_err(|e| e.to_string())?;
     let coll = rigel_workspace::scaffold::create_collection(
@@ -2156,7 +2208,13 @@ fn create_project_in(
         collection,
         rigel_workspace::scaffold::Template::Empty,
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| {
+        format!(
+            "the project files were written at {} but the first collection could not be created ({e}); the session was not switched. Ask the user to run `rigel new collections/{}` there",
+            target.display(),
+            rigel_workspace::scaffold::collection_dir_name(collection)
+        )
+    })?;
     Ok((target, coll))
 }
 
@@ -2598,15 +2656,26 @@ impl RigelMcp {
                     ));
                 }
                 let item_rel = rigel_assure::author::rel(&project, &path);
+                // The folder position first, so a failure here leaves no item behind.
+                let mut folder_note = None;
+                if let Some(order) = a.folder_order {
+                    if folder.trim_matches(['/', '\\']).is_empty() {
+                        folder_note = Some("folder_order ignored: no folder given".to_owned());
+                    } else {
+                        rigel_assure::author::set_folder_seq(&root, &folder, order)?;
+                    }
+                }
                 let mut w = authoring::write_items(&root, &[(path, built.text)], None)
                     .map_err(|v| v.to_string())?;
                 w["manual"] = json!(built.manual);
                 w["verifies"] = json!(a.validation.verifies);
                 if let Some(order) = a.folder_order
-                    && !folder.trim_matches(['/', '\\']).is_empty()
+                    && folder_note.is_none()
                 {
-                    rigel_assure::author::set_folder_seq(&root, &folder, order)?;
                     w["folder_order"] = json!(order);
+                }
+                if let Some(n) = folder_note {
+                    w["warning"] = json!(n);
                 }
                 if let Ok(t) = validation::trace_view(&project) {
                     w["traceability"] =
@@ -3558,6 +3627,19 @@ impl ServerHandler for RigelMcp {
         )
     }
 
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        // The gate runs before any tool body.
+        if self.no_project() && !NO_PROJECT_TOOLS.contains(&request.name.as_ref()) {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(NO_PROJECT)]).into());
+        }
+        let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        self.tool_router.call(tcc).await
+    }
+
     async fn list_tools(
         &self,
         _request: Option<rmcp::model::PaginatedRequestParams>,
@@ -3566,22 +3648,9 @@ impl ServerHandler for RigelMcp {
         let supports_cache_hints = context
             .protocol_version()
             .is_some_and(|version| version >= rmcp::model::ProtocolVersion::V_2026_07_28);
-        // Without a project only the tools that work without one are offered; with one,
-        // `create_project` is not (it would only refuse).
-        let none = self.no_project();
-        let tools = self
-            .tool_router
-            .list_all()
-            .into_iter()
-            .filter(|t| {
-                let n: &str = &t.name;
-                if none {
-                    NO_PROJECT_TOOLS.contains(&n)
-                } else {
-                    n != "create_project"
-                }
-            })
-            .collect();
+        // Always every tool: a client that ignores tools/list_changed must still see them.
+        // Without a project the others answer with a clear error (see `call_tool`).
+        let tools = self.tool_router.list_all();
         Ok(rmcp::model::ListToolsResult {
             result_type: Some(rmcp::model::ResultType::COMPLETE),
             tools,

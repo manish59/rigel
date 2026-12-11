@@ -427,7 +427,9 @@ pub fn validation_guide(platform: &str, system: Option<&str>) -> Result<String, 
          with `instructions` (a manual step for what only a person can check). Every test needs \
          `validation`: `verifies` (requirement ids), `phase`, `expected` (what a pass looks like, \
          in plain English), and optionally `risk`. Every high-risk requirement needs an \
-         automated test, not only a manual one. Put IQ tests, then OQ, then PQ in folders named \
+         automated test, not only a manual one. A cross-service test (create_cross_test with \
+         `validation`) carries the links on every step, so any failing step fails the \
+         requirement; traceability counts each step as a test. Put IQ tests, then OQ, then PQ in folders named \
          `01-iq`, `02-oq`, `03-pq` and call set_folder_order (or pass `folder_order` to the create \
          tools) so the protocol runs them in that order.\n\
          4. Call traceability: every requirement covered, no problems. Call validate, and run \

@@ -28,7 +28,8 @@ mysql). Then, entirely through MCP tools:
    `source`). Never delete requirements.
 3. `create_test_case` for each test, automated or a manual step (`instructions`), always with
    `validation`: `verifies` (requirement ids), `phase` (IQ, OQ or PQ), `expected`.
-   `create_cross_test` takes the same `validation`. Keep IQ, OQ and PQ in separate folders
+   `create_cross_test` takes the same `validation` (written into every step: a failing step
+   fails the requirement). Keep IQ, OQ and PQ in separate folders
    and set their run order with `set_folder_order` (1, 2, 3).
 4. `traceability` until every requirement is covered; `validate` until clean.
 5. Stop and tell the user to review the files in a pull request. `run_protocol` (needs the

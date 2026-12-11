@@ -31,9 +31,11 @@ pub struct McpArgs {
     #[arg(long = "trust", value_name = "DIR")]
     trusted: Vec<PathBuf>,
     /// Trust the project this server found (or was given): its scripts, request-level
-    /// proxy/TLS settings and protocol runs are allowed. Same as `--trust <project folder>`
-    /// without an absolute path, so one user-level config works for every project. A project
-    /// created in the session by `create_project` stays untrusted.
+    /// proxy/TLS settings and protocol runs are allowed (each run_protocol still needs your
+    /// approval in the chat). Same as `--trust <project folder>` without an absolute path.
+    /// Use it in a per-repository config only; refused for a project at your home folder or a
+    /// filesystem root. A project created in the session by `create_project` is trusted only
+    /// after the server restarts with this flag.
     #[arg(long)]
     trust_project: bool,
 }
@@ -70,10 +72,86 @@ pub struct InstallArgs {
     /// Write the config file into the project, merging with what is there.
     #[arg(long)]
     write: bool,
-    /// Also pass `--trust-project`, so the agent can run protocols (with your approval in
-    /// the chat each time). Off by default.
+    /// Also pass `--trust-project`: the project's scripts and protocol runs are allowed
+    /// (each run_protocol still needs your approval in the chat). Only for project-scope
+    /// configs (`--scope project`): a user-level file would trust every project you open,
+    /// including cloned ones you have not read. Off by default.
     #[arg(long)]
     trust: bool,
+}
+
+/// Write `bytes` to `target` through a temp file in the same folder (atomic rename). An
+/// existing file's permissions are kept: the temp file gets them at creation, so the new
+/// content is never readable by more users than the old file was.
+fn write_keeping_mode(target: &std::path::Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let tmp = target.with_file_name(format!(
+        ".{}.rigel-{}.tmp",
+        target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        std::process::id()
+    ));
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mode = std::fs::metadata(target)
+            .map(|m| m.permissions().mode() & 0o7777)
+            .unwrap_or(0o644);
+        o.mode(mode);
+    }
+    let result = (|| -> std::io::Result<()> {
+        let mut f = o.open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        #[cfg(unix)]
+        {
+            // The creation mode is cut by the umask; restore the file's own.
+            if let Ok(m) = std::fs::metadata(target) {
+                std::fs::set_permissions(&tmp, m.permissions())?;
+            }
+        }
+        std::fs::rename(&tmp, target)
+    })();
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&tmp);
+        bail!("cannot write {}: {e}", target.display());
+    }
+    Ok(())
+}
+
+/// The home folder, canonical, when it can be found.
+fn canonical_home() -> Option<PathBuf> {
+    home_dir().and_then(|h| std::fs::canonicalize(h).ok())
+}
+
+/// A folder that must never be a project root for trust or discovery: the home folder or a
+/// filesystem root.
+fn is_home_or_root(p: &std::path::Path, home: Option<&std::path::Path>) -> bool {
+    p.parent().is_none() || home == Some(p)
+}
+
+/// Walk up from `start` for a project (like git): at most the same number of levels as
+/// `find_project`, never above a git root, and never into the home folder or above.
+fn discover_project(start: &std::path::Path, home: Option<&std::path::Path>) -> Option<PathBuf> {
+    let mut dir = start;
+    for _ in 0..rigel_model::project::MAX_LEVELS {
+        if is_home_or_root(dir, home) {
+            return None;
+        }
+        if dir.join(rigel_model::project::PROJECT_FILE).is_file() {
+            return Some(dir.to_path_buf());
+        }
+        if dir.join(".git").exists() {
+            return None;
+        }
+        dir = dir.parent()?;
+    }
+    None
 }
 
 /// True when `rigel` resolves on `PATH`.
@@ -113,6 +191,13 @@ fn install(a: InstallArgs) -> Result<bool> {
         args.push("--trust-project".into());
     }
     let command = "rigel";
+    if a.trust && scope == Scope::User && client != Client::Generic {
+        bail!(
+            "--trust is refused for a user-level config: it would trust every project you open, \
+             including repositories you cloned and have not read. Use `--scope project --trust` \
+             (a per-repository file the client asks you to approve), or leave --trust out"
+        );
+    }
     if client == Client::Generic {
         if a.write {
             bail!(
@@ -153,7 +238,11 @@ fn install(a: InstallArgs) -> Result<bool> {
             .or_else(home_dir)
             .ok_or_else(|| anyhow::anyhow!("cannot find your home folder (HOME is not set)"))?,
     };
-    let target = rel_path.split('/').fold(base, |p, s| p.join(s));
+    let mut target = rel_path.split('/').fold(base, |p, s| p.join(s));
+    // A symlinked config file (dotfiles managers) is written through to its real file.
+    if let Ok(real) = std::fs::canonicalize(&target) {
+        target = real;
+    }
     let everywhere = scope == Scope::User;
     if !a.write {
         println!(
@@ -179,12 +268,18 @@ fn install(a: InstallArgs) -> Result<bool> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => bail!("cannot read {}: {e}", target.display()),
     };
-    let text = rigel_mcp::install::merge(existing.as_deref(), client, command, &args)
-        .map_err(|e| anyhow::anyhow!(e))?;
+    let text = rigel_mcp::install::merge_at(
+        existing.as_deref(),
+        client,
+        command,
+        &args,
+        &target.display().to_string(),
+    )
+    .map_err(|e| anyhow::anyhow!(e))?;
     if let Some(dir) = target.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    rigel_model::fs::atomic_write(&target, text.as_bytes())?;
+    write_keeping_mode(&target, text.as_bytes())?;
     println!("wrote {}", target.display());
     if everywhere {
         println!("This is your user-level config: it applies to every project, not only this one.");
@@ -206,14 +301,20 @@ pub async fn run(args: McpArgs) -> Result<bool> {
     let mut create_root = None;
     let mut trust_roots = Vec::new();
     let cwd = std::env::current_dir()?;
+    let cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
+    let home = canonical_home();
+    let mut empty_project = None;
     let given: Vec<PathBuf> = if args.collections.is_empty() {
         // No path: the collection here, else the project found by walking up (like git).
         if cwd.join(rigel_model::fs::COLLECTION_FILE).is_file() {
             vec![cwd.clone()]
-        } else if let Some(p) = rigel_model::project::find_project(&cwd) {
+        } else if let Some(p) = discover_project(&cwd, home.as_deref()) {
             vec![p]
         } else {
-            create_root = Some(cwd.clone());
+            // Never offer to create a project in the home folder or a filesystem root.
+            if !is_home_or_root(&cwd, home.as_deref()) {
+                create_root = Some(cwd.clone());
+            }
             Vec::new()
         }
     } else {
@@ -229,16 +330,19 @@ pub async fn run(args: McpArgs) -> Result<bool> {
         // A project root serves every collection of the project.
         if p.join(rigel_model::project::PROJECT_FILE).is_file() {
             let found = rigel_model::project::find_collections(&p);
+            trust_roots.push(p.clone());
             if found.is_empty() {
-                bail!(
-                    "the project {} has no collection yet; create one with `rigel new {}`",
+                eprintln!(
+                    "rigel mcp: the project {} has no collection yet; tools that need one will \
+                     say so. Create one with `rigel new {}` and restart.",
                     p.display(),
                     p.join(rigel_model::project::COLLECTIONS_DIR)
                         .join("my-api")
                         .display()
                 );
+                empty_project = Some(p);
+                continue;
             }
-            trust_roots.push(p.clone());
             cols.extend(found);
             continue;
         }
@@ -247,7 +351,18 @@ pub async fn run(args: McpArgs) -> Result<bool> {
             p.display()
         );
     }
-    if cols.is_empty() {
+    if args.trust_project
+        && let Some(bad) = trust_roots
+            .iter()
+            .find(|r| is_home_or_root(r, home.as_deref()))
+    {
+        bail!(
+            "refusing --trust-project: {} is your home folder or a filesystem root, so trusting \
+             it would trust every project below it. Start the server inside the project folder",
+            bad.display()
+        );
+    }
+    if cols.is_empty() && empty_project.is_none() {
         eprintln!(
             "rigel mcp: no Rigel project found from {}; starting without one. The agent can call \
              create_project.",
@@ -265,6 +380,9 @@ pub async fn run(args: McpArgs) -> Result<bool> {
         cfg.trusted_roots.extend(trust_roots);
     }
     cfg.create_root = create_root;
+    if cfg.collections.is_empty() {
+        cfg.project_root = empty_project;
+    }
     match bind {
         None => rigel_mcp::serve_stdio(cfg).await?,
         Some(addr) => {
@@ -385,17 +503,35 @@ mod tests {
         let cx = home.join(".codex/config.toml");
         std::fs::create_dir_all(cx.parent().unwrap()).unwrap();
         std::fs::write(&cx, "# mine\nmodel = \"m\"\n").unwrap();
+        // --trust is refused for a user-level file (it would trust every project).
         let mut c = args(d.path(), "codex");
         c.trust = true;
-        install(c).unwrap();
+        let e = install(c).unwrap_err().to_string();
+        assert!(e.contains("--scope project --trust"), "{e}");
+        assert_eq!(
+            std::fs::read_to_string(&cx).unwrap(),
+            "# mine\nmodel = \"m\"\n"
+        );
+        install(args(d.path(), "codex")).unwrap();
         let t = std::fs::read_to_string(&cx).unwrap();
         assert!(t.starts_with("# mine\nmodel = \"m\"\n"), "{t}");
+        assert!(t.contains("[mcp_servers.rigel]"), "{t}");
+        let e = install(args(d.path(), "codex")).unwrap_err().to_string();
         assert!(
-            t.contains("[mcp_servers.rigel]") && t.contains("--trust-project"),
-            "{t}"
+            e.contains(&cx.display().to_string()) && e.contains("args = [\"mcp\"]"),
+            "{e}"
         );
-        assert!(install(args(d.path(), "codex")).is_err());
         assert_eq!(std::fs::read_to_string(&cx).unwrap(), t);
+        // Project scope may trust.
+        let mut pc = args(d.path(), "codex");
+        pc.scope = Some("project".into());
+        pc.trust = true;
+        install(pc).unwrap();
+        assert!(
+            std::fs::read_to_string(d.path().join(".codex/config.toml"))
+                .unwrap()
+                .contains("--trust-project")
+        );
         // Generic prints only; --write is refused.
         let mut g = args(d.path(), "generic");
         assert!(install(g_clone(&mut g)).is_err());
@@ -424,5 +560,52 @@ mod tests {
         install(a).unwrap();
         let v = read_json(&d.path().join(".mcp.json"));
         assert_eq!(v["mcpServers"]["rigel"]["args"][1], "--trust-project");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn user_file_symlink_is_resolved_and_mode_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let dots = d.path().join("dotfiles");
+        std::fs::create_dir_all(home.join(".copilot")).unwrap();
+        std::fs::create_dir_all(&dots).unwrap();
+        let real = dots.join("mcp-config.json");
+        std::fs::write(&real, r#"{"mcpServers":{"other":{"command":"x"}}}"#).unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let link = home.join(".copilot/mcp-config.json");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        install(args(d.path(), "copilot")).unwrap();
+        // The symlink survives; the real file changed and is still private.
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let v = read_json(&real);
+        assert_eq!(v["mcpServers"]["other"]["command"], "x");
+        assert_eq!(v["mcpServers"]["rigel"]["command"], "rigel");
+        let mode = std::fs::metadata(&real).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn discovery_stops_at_home_and_git_roots() {
+        let d = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(d.path()).unwrap();
+        std::fs::write(home.join("rigel-project.toml"), "name = \"h\"\n").unwrap();
+        let sub = home.join("a/b");
+        std::fs::create_dir_all(&sub).unwrap();
+        // A project in the home folder itself is never discovered from below it.
+        assert_eq!(discover_project(&sub, Some(&home)), None);
+        assert_eq!(discover_project(&sub, None), Some(home.clone()));
+        let repo = home.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join("rigel-project.toml"), "name = \"r\"\n").unwrap();
+        std::fs::create_dir_all(repo.join("x")).unwrap();
+        assert_eq!(discover_project(&repo.join("x"), Some(&home)), Some(repo));
+        assert!(is_home_or_root(std::path::Path::new("/"), None));
     }
 }

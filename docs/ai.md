@@ -132,7 +132,14 @@ a git root); with none it starts in a no-project mode that offers `create_projec
 `validation_guide` only, and switches to the new project in the same session.
 `--trust-project` trusts the project that was found (the `rigel trust` store is not consulted
 by the MCP server, so this flag replaces `--trust <absolute dir>` in shared configs; a project
-created in-session stays untrusted).
+created in-session is trusted only after the server restarts with the flag). `install --trust`
+is refused for user-level files, since trusting from the home folder would trust every project
+you open, including cloned ones you have not read; use `--scope project --trust`.
+`--trust-project` also refuses a project at the home folder or a filesystem root, and the
+walk-up discovery never looks in or above the home folder. Every tool is always listed; in
+no-project mode the others answer "call create_project first", and after `create_project` the
+server sends `tools/list_changed` (restart the server if your client does not show the tools).
+A project that exists but has no collection starts too: tools that need a collection say so.
 
 Locations, from each client's docs (checked 2026-12-11):
 

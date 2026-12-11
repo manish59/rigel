@@ -25,6 +25,7 @@ async fn lists_every_tool() {
             "coverage",
             "create_cross_test",
             "create_item",
+            "create_project",
             "create_test_case",
             "describe_request",
             "get_response",
