@@ -5,6 +5,7 @@
 //! [`rigel_model::fs::save_collection`]'s job.
 
 pub mod bruno;
+pub mod compose;
 pub mod curl;
 pub mod export;
 pub mod graphql_sdl;

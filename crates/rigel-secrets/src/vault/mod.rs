@@ -433,6 +433,27 @@ impl SecretStore for VaultStore {
         })
     }
 
+    fn contains(&self, key: &SecretKey) -> Result<bool> {
+        let account = key.account();
+        self.with_map(&key.scope, |m| {
+            m.keys().any(|k| k.eq_ignore_ascii_case(&account))
+        })
+    }
+
+    fn set_new(&self, key: &SecretKey, value: &str) -> Result<bool> {
+        let account = key.account();
+        let mut stored = false;
+        self.modify(&key.scope, |m| {
+            if m.keys().any(|k| k.eq_ignore_ascii_case(&account)) {
+                return false;
+            }
+            m.insert(account, value.to_owned());
+            stored = true;
+            true
+        })?;
+        Ok(stored)
+    }
+
     fn delete(&self, key: &SecretKey) -> Result<()> {
         if !self.path_for(&key.scope).exists() {
             return Ok(());
