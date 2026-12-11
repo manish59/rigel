@@ -81,6 +81,36 @@ pub fn new_request(root: &Path, folder: &str, name: &str, seq: u32, url: &str) -
     Ok(child(folder, &file))
 }
 
+/// The next position in `folder` of the collection at `root`: one more than the largest `seq`
+/// of its items and subfolders on disk, so a new item runs last.
+pub fn next_seq_on_disk(root: &Path, folder: &str) -> u32 {
+    let dir = root.join(folder);
+    let mut max = 0u32;
+    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        let file = if p.is_dir() {
+            p.join(fs::FOLDER_FILE)
+        } else if p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(fs::is_item_file)
+        {
+            p
+        } else {
+            continue;
+        };
+        if let Some(n) = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|t| t.parse::<toml::Table>().ok())
+            .and_then(|t| t.get("seq").and_then(toml::Value::as_integer))
+            .and_then(|n| u32::try_from(n).ok())
+        {
+            max = max.max(n);
+        }
+    }
+    max.saturating_add(1)
+}
+
 /// Create a manual step (`<slug>.manual.toml`) in `folder`. Returns its relative path.
 pub fn new_manual(root: &Path, folder: &str, name: &str, seq: u32) -> Res<String> {
     guard(folder)?;

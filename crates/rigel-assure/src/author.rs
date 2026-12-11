@@ -363,10 +363,16 @@ fn checks_py(step: &Step, base: &str, whole: &str, message: bool, out: &mut Stri
             )
         } else if let Some(v) = &e.not_equals {
             let lit = py_lit(v);
-            (format!("got != {lit}"), format!("{label} differs from {v}"))
+            (
+                format!("got is not None and got != {lit}"),
+                format!("{label} differs from {v}"),
+            )
         } else if let Some(var) = &e.not_equals_var {
             (
-                format!("str(got) != str(pm.variables.get({}))", py_str(var)),
+                format!(
+                    "got is not None and pm.variables.get({v}) is not None and str(got) != str(pm.variables.get({v}))",
+                    v = py_str(var)
+                ),
                 format!("{label} differs from {{{{{var}}}}}"),
             )
         } else if let Some(c) = &e.contains {
@@ -574,30 +580,38 @@ pub struct CrossExtras {
     pub folder_seq: Option<u32>,
 }
 
-/// True when a slug starts with its own number or id (`01-...`, `pq-01-...`, `req-001`).
+/// True when a slug starts with its own number or id (`01-...`, `pq-01-...`, `req-001`): a
+/// digit run, or `iq`/`oq`/`pq`/`req`/`tc` followed by digits.
 fn has_id_prefix(slug: &str) -> bool {
     let mut parts = slug.split('-');
     let first = parts.next().unwrap_or("");
     let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
     digits(first)
-        || ((1..=6).contains(&first.len())
-            && first.bytes().all(|b| b.is_ascii_lowercase())
-            && parts.next().is_some_and(digits))
+        || (["iq", "oq", "pq", "req", "tc"].contains(&first) && parts.next().is_some_and(digits))
 }
 
 /// File stem of step `n`: `NN-name`, but just `name` when the name already starts with a
-/// number or id (so no `01-pq-01-...`), unless that stem is taken. `seq` keeps the order.
+/// number or id (so no `01-pq-01-...`). Never equal to a stem already used (`-2`, `-3`...);
+/// `seq` keeps the order.
 fn step_stem(n: usize, name: &str, files: &[FileText], dir: &Path) -> String {
     let slug = slugify(name);
-    if has_id_prefix(&slug) {
-        let taken = files
+    let base = if has_id_prefix(&slug) {
+        slug
+    } else {
+        format!("{n:02}-{slug}")
+    };
+    let taken = |stem: &str| {
+        files
             .iter()
-            .any(|(p, _)| p == &dir.join(format!("{slug}{REQUEST_EXT}")));
-        if !taken && !slug.is_empty() {
-            return slug;
-        }
+            .any(|(p, _)| p == &dir.join(format!("{stem}{REQUEST_EXT}")))
+    };
+    let mut stem = base.clone();
+    let mut k = 2;
+    while taken(&stem) {
+        stem = format!("{base}-{k}");
+        k += 1;
     }
-    format!("{n:02}-{slug}")
+    stem
 }
 
 /// Files of a cross-service test: `<folder>/folder.toml` and one numbered item per step.

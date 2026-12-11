@@ -2714,10 +2714,16 @@ impl RigelMcp {
                 }
                 let item_rel = rigel_assure::author::rel(&project, &path);
                 // Creation order is run order unless `seq` says otherwise.
-                let seq = a
+                let wanted = a
                     .seq
                     .unwrap_or_else(|| validation::next_item_seq(path.parent().unwrap_or(&root)));
-                let text = validation::with_seq(&built.text, seq);
+                let (text, seq) = validation::with_seq(&built.text, wanted);
+                let seq_note = (a.seq.is_some() && a.seq != Some(seq)).then(|| {
+                    format!(
+                        "`seq` {} was ignored: the item text sets seq = {seq}, which was used",
+                        a.seq.unwrap_or(0)
+                    )
+                });
                 // The folder position first, so a failure here leaves no item behind.
                 let mut folder_note = None;
                 if let Some(order) = a.folder_order {
@@ -2737,8 +2743,9 @@ impl RigelMcp {
                 {
                     w["folder_order"] = json!(order);
                 }
-                if let Some(n) = folder_note {
-                    w["warning"] = json!(n);
+                let notes: Vec<String> = folder_note.into_iter().chain(seq_note).collect();
+                if !notes.is_empty() {
+                    w["warning"] = json!(notes.join("; "));
                 }
                 if let Ok(t) = validation::trace_view(&project) {
                     w["traceability"] =

@@ -234,10 +234,28 @@ const SECRET_KEY_WORDS: &[&str] = &[
     "cookie",
     "signature",
     "bearer",
+    "jwt",
+    "dsn",
+    "passphrase",
+    "connectionstring",
+];
+
+/// Names ending in `key` that are identifiers, not credentials.
+const KEY_NOT_SECRET: &[&str] = &[
+    "partitionkey",
+    "primarykey",
+    "foreignkey",
+    "sortkey",
+    "messagekey",
+    "cachekey",
+    "idempotencykey",
+    "hashkey",
+    "rowkey",
+    "uniquekey",
 ];
 
 /// True when a variable named `key` looks like it holds a credential. Locators such as
-/// `token_url` are not credentials.
+/// `token_url` are not credentials (their values are still checked).
 pub fn secret_looking_key(key: &str) -> bool {
     let n: String = key
         .chars()
@@ -247,7 +265,42 @@ pub fn secret_looking_key(key: &str) -> bool {
     let locator = ["url", "uri", "endpoint", "path", "host"]
         .iter()
         .any(|s| n.ends_with(s));
-    !locator && SECRET_KEY_WORDS.iter().any(|w| n.contains(w))
+    if locator {
+        return false;
+    }
+    let auth = (n.starts_with("auth") && !n.starts_with("author")) || n.ends_with("auth");
+    let otp = n.starts_with("otp") || n.ends_with("otp");
+    let key_suffix = n.ends_with("key") && !KEY_NOT_SECRET.contains(&n.as_str());
+    auth || otp || key_suffix || SECRET_KEY_WORDS.iter().any(|w| n.contains(w))
+}
+
+/// True when a value looks like (or embeds) a credential: a password in a URL, a
+/// `password=`/`token=` pair, a Basic/Bearer value or a long high-entropy token.
+pub fn secret_looking_value(value: &str) -> bool {
+    use regex::Regex;
+    use std::sync::OnceLock;
+    static RES: OnceLock<Vec<Regex>> = OnceLock::new();
+    let res = RES.get_or_init(|| {
+        [
+            r"(?i)[a-z][a-z0-9+.\-]*://[^/\s:@]*:[^/\s@{]+@",
+            r"(?i)(^|[\s;&?,])(password|passwd|pwd|pass|secret|token|apikey|api_key|accesskey|sig|signature)\s*=\s*[^\s&;{]",
+            r"(?i)^\s*(basic|bearer)\s+\S+",
+        ]
+        .iter()
+        .filter_map(|r| Regex::new(r).ok())
+        .collect()
+    });
+    if res.iter().any(|r| r.is_match(value)) {
+        return true;
+    }
+    value
+        .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+')))
+        .any(|chunk| {
+            chunk.len() >= 24
+                && chunk.bytes().any(|b| b.is_ascii_digit())
+                && chunk.bytes().any(|b| b.is_ascii_alphabetic())
+                && rigel_secretscan::entropy(chunk) >= 3.5
+        })
 }
 
 const SECRETS_ELSEWHERE: &str = "Secrets never go in project files: the person sets them in the \
@@ -256,8 +309,8 @@ const SECRETS_ELSEWHERE: &str = "Secrets never go in project files: the person s
 
 /// `set_env_var`: write a plain (non-secret) variable into `environments/<env>.toml`, creating
 /// the environment when missing. Refuses secret-looking keys and values, secret variables,
-/// production environments and `description`s that look like credentials. The result names
-/// things only; it never echoes the value.
+/// production environments, symbolic links and `description`s that look like credentials.
+/// The result names things only; it never echoes the value.
 pub fn set_env_var(
     project: &Path,
     env: &str,
@@ -288,6 +341,12 @@ pub fn set_env_var(
             "`{key}` looks like a secret, so set_env_var will not write it. {SECRETS_ELSEWHERE}"
         ));
     }
+    if secret_looking_value(value) || rigel_model::is_reference(value.trim()) {
+        return Err(format!(
+            "`value` looks like a credential (or a secret reference), so nothing was written. \
+             {SECRETS_ELSEWHERE}"
+        ));
+    }
     let mut texts = vec![("value", format!("{key} = \"{}\"", value.replace('"', "'")))];
     if let Some(d) = description {
         texts.push(("description", d.to_owned()));
@@ -299,17 +358,31 @@ pub fn set_env_var(
             ));
         }
     }
-    if rigel_model::is_reference(value.trim()) {
-        return Err(format!(
-            "`value` is a secret reference, so nothing was written. {SECRETS_ELSEWHERE}"
-        ));
-    }
 
     let dir = project.join(rigel_model::fs::ENV_DIR);
+    let link = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
+    if link(&dir) || (dir.exists() && !rigel_model::portable::is_within(&dir, project)) {
+        return Err("`environments` is a symbolic link or outside the project; refusing".into());
+    }
+    let slug = rigel_model::fs::slugify(env);
+    let target = dir.join(format!("{slug}.toml"));
+    if link(&target) {
+        return Err(format!(
+            "environments/{slug}.toml is a symbolic link; refusing to write through it"
+        ));
+    }
+    // Match by name or by file name, and never overwrite a different environment's file.
+    let stem_of = |p: &Path| {
+        p.file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
     let existing = rigel_model::fs::environment_files(&dir)
         .map_err(|e| load_error(&e))?
         .into_iter()
-        .find(|(e, _)| e.name.eq_ignore_ascii_case(env));
+        .find(|(e, p)| {
+            e.name.eq_ignore_ascii_case(env) || stem_of(p).eq_ignore_ascii_case(env) || p == &target
+        });
     let (mut environment, path, created) = match existing {
         Some((e, p)) => (e, Some(p), false),
         None => (
@@ -321,7 +394,16 @@ pub fn set_env_var(
             true,
         ),
     };
-    if rigel_model::env::is_production_env(&environment) {
+    if let Some(p) = &path
+        && (link(p) || !rigel_model::portable::is_within(p, project))
+    {
+        return Err(
+            "the environment file is a symbolic link or outside the project; refusing".into(),
+        );
+    }
+    if rigel_model::env::is_production_env(&environment)
+        || rigel_model::env::is_production(&stem_of(path.as_deref().unwrap_or(&target)), false)
+    {
         return Err(format!(
             "environment `{}` is marked production: it is read-only for agents, nothing was \
              written. A person edits it in the Rigel app",
@@ -330,6 +412,7 @@ pub fn set_env_var(
     }
     let description = description.map(str::trim).filter(|d| !d.is_empty());
     let mut replaced = false;
+    let mut was_disabled = false;
     match environment.variables.iter_mut().find(|v| v.key == key) {
         Some(v) if v.secret => {
             return Err(format!(
@@ -344,6 +427,7 @@ pub fn set_env_var(
                 v.description = Some(d.to_owned());
             }
             replaced = true;
+            was_disabled = !v.enabled;
         }
         None => environment.variables.push(rigel_model::Variable {
             key: key.to_owned(),
@@ -359,10 +443,13 @@ pub fn set_env_var(
             p
         }
         None => {
-            rigel_model::fs::save_environment_in(&dir, &environment).map_err(|e| e.to_string())?
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            rigel_model::fs::save_environment_file(&target, &environment)
+                .map_err(|e| e.to_string())?;
+            target
         }
     };
-    Ok(json!({
+    let mut out = json!({
         "environment": environment.name,
         "file": rel(project, &file),
         "key": key,
@@ -370,8 +457,15 @@ pub fn set_env_var(
         "replaced": replaced,
         "variables": environment.variables.iter().filter(|v| !v.secret).map(|v| v.key.as_str()).collect::<Vec<_>>(),
         "secret_variables": environment.variables.iter().filter(|v| v.secret).map(|v| v.key.as_str()).collect::<Vec<_>>(),
-        "note": "Plain value written (not a secret). Secrets are set by a person, never here.",
-    }))
+        "note": "Plain value written (not a secret). The file was rewritten by Rigel, so comments and formatting in it are not kept. Secrets are set by a person, never here.",
+    });
+    if was_disabled {
+        out["enabled"] = json!(false);
+        out["hint"] = json!(
+            "this variable is disabled in the environment, so runs still do not use the new value; a person enables it in the Rigel app"
+        );
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -388,5 +482,41 @@ mod tests {
         assert!(t.contains("name = \"x\""), "{t}");
         assert!(item_text(Some("name = \"x\""), Some(&json!({}))).is_err());
         assert!(item_text(None, Some(&json!([1]))).is_err());
+    }
+
+    #[test]
+    fn secret_heuristics() {
+        for k in [
+            "api_key",
+            "auth",
+            "jwt",
+            "db_dsn",
+            "passphrase",
+            "otp",
+            "connection_string",
+            "signing_key",
+        ] {
+            assert!(secret_looking_key(k), "{k}");
+        }
+        for k in ["keyspace", "base_url", "region", "partition_key", "author"] {
+            assert!(!secret_looking_key(k), "{k}");
+        }
+        for v in [
+            "postgres://app:s3cr3tpw@db.internal/orders",
+            "host=db;user=a;password=hunter2",
+            "Bearer abc.def",
+            "Basic dXNlcjpwYXNz",
+            "Zk3Jq9Xw2Lp8Vn4Rt7Ys1Hd6Bc5Mf0A",
+        ] {
+            assert!(secret_looking_value(v), "{v}");
+        }
+        for v in [
+            "https://api.example.com/v1/orders?page=2",
+            "postgres://db.internal:5432/orders",
+            "eu-west-1",
+            "https://my-long-service-name.internal.example.com/health",
+        ] {
+            assert!(!secret_looking_value(v), "{v}");
+        }
     }
 }

@@ -464,3 +464,136 @@ async fn lane_c_order_validate_env_names_and_assertions() {
         assert!(g.contains(n), "{n}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn set_env_var_never_overwrites_other_environments_or_leaks() {
+    let d = tempfile::tempdir().unwrap();
+    let aux = tempfile::tempdir().unwrap();
+    let mut s = start(d.path(), aux.path()).await;
+    s.call_json("create_project", json!({"name": "Shop"})).await;
+    // eu.toml is an environment named "EU (live)", marked production by its colour.
+    let eu = d.path().join("environments/eu.toml");
+    let eu_text = "name = \"EU (live)\"\ncolor = \"red\"\n";
+    std::fs::write(&eu, eu_text).unwrap();
+    for env in ["eu", "EU (live)"] {
+        let (t, err) = s
+            .call(
+                "set_env_var",
+                json!({"env": env, "key": "region", "value": "eu"}),
+            )
+            .await;
+        assert!(err && t.contains("production"), "{env}: {t}");
+    }
+    assert_eq!(std::fs::read_to_string(&eu).unwrap(), eu_text);
+    // Credentials in values and secret-looking keys are refused.
+    for args in [
+        json!({"env": "qa", "key": "database_url", "value": "postgres://app:s3cr3tpw@db/orders"}),
+        json!({"env": "qa", "key": "conn", "value": "host=db;password=hunter2"}),
+        json!({"env": "qa", "key": "h", "value": "Bearer abcdef"}),
+        json!({"env": "qa", "key": "signing_key", "value": "x"}),
+    ] {
+        let (t, err) = s.call("set_env_var", args).await;
+        assert!(err, "{t}");
+        assert!(!t.contains("s3cr3tpw") && !t.contains("hunter2"), "{t}");
+    }
+    let ok = s
+        .call_json(
+            "set_env_var",
+            json!({"env": "qa", "key": "api_url", "value": "https://api.example.com/v1"}),
+        )
+        .await;
+    assert_eq!(ok["created_environment"], true, "{ok}");
+    assert!(ok["note"].as_str().unwrap().contains("rewritten"));
+    // A disabled variable is reported.
+    std::fs::write(
+        d.path().join("environments/dev.toml"),
+        "name = \"dev\"\n[[variables]]\nkey = \"x\"\nvalue = \"1\"\nenabled = false\n",
+    )
+    .unwrap();
+    let r = s
+        .call_json(
+            "set_env_var",
+            json!({"env": "dev", "key": "x", "value": "2"}),
+        )
+        .await;
+    assert_eq!(r["enabled"], false, "{r}");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn set_env_var_refuses_symlinks() {
+    let d = tempfile::tempdir().unwrap();
+    let aux = tempfile::tempdir().unwrap();
+    let mut s = start(d.path(), aux.path()).await;
+    s.call_json("create_project", json!({"name": "Shop"})).await;
+    let outside = aux.path().join("outside.toml");
+    std::fs::write(&outside, "name = \"qa\"\n").unwrap();
+    std::os::unix::fs::symlink(&outside, d.path().join("environments/qa.toml")).unwrap();
+    let (t, err) = s
+        .call(
+            "set_env_var",
+            json!({"env": "qa", "key": "region", "value": "eu"}),
+        )
+        .await;
+    assert!(err && t.contains("symbolic link"), "{t}");
+    assert_eq!(
+        std::fs::read_to_string(&outside).unwrap(),
+        "name = \"qa\"\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn step_names_stay_unique_and_seq_conflicts_warn() {
+    let d = tempfile::tempdir().unwrap();
+    let aux = tempfile::tempdir().unwrap();
+    let mut s = start(d.path(), aux.path()).await;
+    s.call_json("create_project", json!({"name": "Shop"})).await;
+    s.call_json("add_requirement", json!({"text": "X.", "risk": "low"}))
+        .await;
+    let steps = json!([
+        {"type": "http", "name": "PQ-01 a", "url": "{{base_url}}/a"},
+        {"type": "http", "name": "PQ-01 a", "url": "{{base_url}}/b"},
+        {"type": "http", "name": "Get 200 response", "url": "{{base_url}}/c",
+         "expect": [{"path": "x", "not_equals": 1}]},
+    ]);
+    let v = s
+        .call_json(
+            "create_cross_test",
+            json!({"folder": "u", "steps": steps,
+                "validation": {"verifies": ["REQ-001"], "phase": "OQ", "expected": "x"}}),
+        )
+        .await;
+    assert_eq!(v["written"], true, "{v}");
+    let mut files: Vec<String> = std::fs::read_dir(d.path().join("collections/tests/u"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            "03-get-200-response.req.toml",
+            "folder.toml",
+            "pq-01-a-2.req.toml",
+            "pq-01-a.req.toml"
+        ]
+    );
+    let c = std::fs::read_to_string(
+        d.path()
+            .join("collections/tests/u/03-get-200-response.req.toml"),
+    )
+    .unwrap();
+    assert!(c.contains("got is not None and got != 1"), "{c}");
+    // `seq` in the item text wins over the argument, with a warning.
+    let w = s
+        .call_json(
+            "create_test_case",
+            json!({"folder": "u", "seq": 9,
+                "toml": "seq = 7\nname = \"T\"\nmethod = \"GET\"\nurl = \"{{base_url}}/t\"\n",
+                "validation": {"verifies": ["REQ-001"], "phase": "OQ", "expected": "x"}}),
+        )
+        .await;
+    assert_eq!(w["seq"], 7, "{w}");
+    assert!(w["warning"].as_str().unwrap().contains("seq = 7"), "{w}");
+}

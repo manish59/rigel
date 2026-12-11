@@ -511,8 +511,19 @@ impl AppView {
                 _ => None,
             })
         }
+        // After everything already there: one more than the largest `seq`.
         find(&ws.index.root, folder)
-            .map(|f| f.items.len() as u32 + 1)
+            .map(|f| {
+                f.items
+                    .iter()
+                    .map(|i| match i {
+                        IndexItem::Folder(s) => s.seq,
+                        IndexItem::Request(r) => r.seq,
+                    })
+                    .max()
+                    .unwrap_or(0)
+                    .saturating_add(1)
+            })
             .unwrap_or(1)
     }
 

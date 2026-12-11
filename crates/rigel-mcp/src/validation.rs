@@ -315,15 +315,17 @@ pub fn next_item_seq(dir: &Path) -> u32 {
     max.saturating_add(1)
 }
 
-/// Item file text with `seq = N` as its first line, unless the text sets `seq` itself.
-pub fn with_seq(text: &str, seq: u32) -> String {
-    let has = text
+/// Item file text with `seq = N` as its first line, unless the text sets `seq` itself (that
+/// value wins). Returns the text and the `seq` the file ends up with.
+pub fn with_seq(text: &str, seq: u32) -> (String, u32) {
+    let own = text
         .parse::<toml::Table>()
-        .is_ok_and(|t| t.contains_key("seq"));
-    if has {
-        text.to_owned()
-    } else {
-        format!("seq = {seq}\n{text}")
+        .ok()
+        .and_then(|t| t.get("seq").and_then(toml::Value::as_integer))
+        .and_then(|n| u32::try_from(n).ok());
+    match own {
+        Some(n) => (text.to_owned(), n),
+        None => (format!("seq = {seq}\n{text}"), seq),
     }
 }
 

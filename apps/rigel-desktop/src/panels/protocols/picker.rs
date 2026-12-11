@@ -231,7 +231,7 @@ impl AppView {
         let Some(root) = self.root().map(|r| r.to_owned()) else {
             return;
         };
-        let seq = self.rows.len() as u32 + 1;
+        let seq = ops::next_seq_on_disk(&root, folder);
         if kind == RequestKind::Manual {
             match ops::new_manual(&root, folder, "New manual step", seq) {
                 Ok(path) => {
@@ -271,7 +271,7 @@ impl AppView {
             self.new_scratch(window, cx);
             return;
         };
-        let seq = self.rows.len() as u32 + 1;
+        let seq = ops::next_seq_on_disk(&root, folder);
         let res = ops::new_request(&root, folder, "New request", seq, "").and_then(|path| {
             rigel_model::fs::save_request(&root.join(&path), &graphql_request(seq))
                 .map_err(|e| e.to_string())?;
