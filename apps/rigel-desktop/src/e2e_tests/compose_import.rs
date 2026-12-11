@@ -107,6 +107,7 @@ fn read(root: &Path, rel: &str) -> String {
 
 /// The preview lists every service: known ones ticked, unknown ones greyed and never ticked.
 #[gpui::test]
+#[ignore = "compose import hidden (owner, 2026-12-11)"]
 fn the_preview_lists_known_and_unknown_services(cx: &mut TestAppContext) {
     let (_tmp, root) = project(&[("compose.yaml", COMPOSE)]);
     let (win, vcx) = open(cx, root);
@@ -130,6 +131,7 @@ fn the_preview_lists_known_and_unknown_services(cx: &mut TestAppContext) {
 
 /// Adding writes the files and the vault entry; no file holds the password.
 #[gpui::test]
+#[ignore = "compose import hidden (owner, 2026-12-11)"]
 fn adding_writes_files_and_stores_the_password_in_the_vault(cx: &mut TestAppContext) {
     let (_tmp, root) = project(&[("compose.yaml", COMPOSE)]);
     let (win, vcx) = open(cx, root.clone());
@@ -161,6 +163,7 @@ fn adding_writes_files_and_stores_the_password_in_the_vault(cx: &mut TestAppCont
 /// (outside the project, as a user may pick) are previewed, imported, and the password lands
 /// in the vault, never in a file. Nothing of the `.env` stays on screen afterwards.
 #[gpui::test]
+#[ignore = "compose import hidden (owner, 2026-12-11)"]
 fn the_sidebar_import_button_reads_a_compose_file_and_a_separate_env_file(cx: &mut TestAppContext) {
     use super::qa_ui::click as app_click;
     let c = super::Collection::new();
@@ -255,6 +258,7 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
 
 /// Cancel drops everything read, the `.env` choice included.
 #[gpui::test]
+#[ignore = "compose import hidden (owner, 2026-12-11)"]
 fn cancel_forgets_the_files_and_the_env_choice(cx: &mut TestAppContext) {
     let (_tmp, root) = project(&[("compose.yaml", COMPOSE)]);
     let (win, vcx) = open(cx, root);
@@ -267,6 +271,7 @@ fn cancel_forgets_the_files_and_the_env_choice(cx: &mut TestAppContext) {
 
 /// A name that exists is refused where it is typed and nothing is written.
 #[gpui::test]
+#[ignore = "compose import hidden (owner, 2026-12-11)"]
 fn a_name_that_clashes_is_refused(cx: &mut TestAppContext) {
     let (_tmp, root) = project(&[
         ("compose.yaml", COMPOSE),

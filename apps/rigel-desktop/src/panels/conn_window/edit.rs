@@ -556,20 +556,22 @@ impl ConnWindow {
                          keychain, never into the project.",
                         p,
                     )))
-                    .child(
-                        button(
-                            "conn-import-compose",
-                            "Import from Docker Compose…",
-                            Some("import"),
-                            BtnKind::Secondary,
-                            BtnSize::Sm,
-                            false,
-                            p,
+                    .when(super::compose::COMPOSE_IMPORT_ENABLED, |row| {
+                        row.child(
+                            button(
+                                "conn-import-compose",
+                                "Import from Docker Compose…",
+                                Some("import"),
+                                BtnKind::Secondary,
+                                BtnSize::Sm,
+                                false,
+                                p,
+                            )
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.start_compose(window, cx)),
+                            ),
                         )
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.start_compose(window, cx)),
-                        ),
-                    )
+                    })
                     .child(
                         button(
                             "conn-new-cancel",

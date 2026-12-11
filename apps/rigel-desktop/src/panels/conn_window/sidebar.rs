@@ -111,7 +111,7 @@ impl ConnWindow {
     pub fn sidebar(&mut self, project: String, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
         let any = !self.grid.rows.is_empty() || self.browser;
-        let head_buttons = vec![
+        let mut head_buttons = vec![
             tool_btn(
                 "conn-test-all",
                 "refresh-cw",
@@ -121,19 +121,24 @@ impl ConnWindow {
             )
             .on_click(cx.listener(|this, _, _, cx| this.test_all(cx)))
             .into_any_element(),
-            tool_btn(
-                "conn-import",
-                "import",
-                "Import from Docker Compose…",
-                false,
-                p,
-            )
-            .on_click(cx.listener(|this, _, window, cx| this.start_compose(window, cx)))
-            .into_any_element(),
             tool_btn("conn-new", "plus", "New connection", false, p)
                 .on_click(cx.listener(|this, _, _, cx| this.show_picker(cx)))
                 .into_any_element(),
         ];
+        if super::compose::COMPOSE_IMPORT_ENABLED {
+            head_buttons.insert(
+                1,
+                tool_btn(
+                    "conn-import",
+                    "import",
+                    "Import from Docker Compose…",
+                    false,
+                    p,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.start_compose(window, cx)))
+                .into_any_element(),
+            );
+        }
         let head = crate::rail::section_head("Connections", project, head_buttons, cx);
         let env_note = self
             .here

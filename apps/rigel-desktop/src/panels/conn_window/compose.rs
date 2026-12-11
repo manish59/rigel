@@ -11,6 +11,10 @@
 //! Reading the file, building the connections and writing them is
 //! [`rigel_import::compose`]; nothing here blocks the UI thread.
 
+/// Shows the Docker Compose import entry points (sidebar Import button, New connection
+/// dialog button). Hidden for now (owner, 2026-12-11); set to `true` to bring them back.
+pub(super) const COMPOSE_IMPORT_ENABLED: bool = false;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
