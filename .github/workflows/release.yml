@@ -103,7 +103,7 @@ jobs:
             "$VERSION" ${{ matrix.arch }} target/release/rigel-desktop dist
       - name: Smoke test CLI
         run: target/release/rigel --version
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-linux-${{ matrix.arch }}
           path: dist/*
@@ -185,7 +185,7 @@ jobs:
           xcrun stapler staple "$dmg"
       - name: Smoke test CLI
         run: target/release/rigel --version
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-macos-${{ matrix.arch }}
           path: dist/*
@@ -236,7 +236,7 @@ jobs:
       - name: Upload unsigned files
         if: env.HAS_WIN_CERT == 'true'
         id: unsigned
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-unsigned
           path: to-sign/*
@@ -280,13 +280,13 @@ jobs:
       - name: Smoke test desktop (window opens, a request is sent and answered)
         shell: pwsh
         run: scripts/ci/desktop-smoke.ps1 -Exe target\release\rigel-desktop.exe -OutDir smoke-out
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: desktop-smoke-release-windows
           path: smoke-out/
           if-no-files-found: warn
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-windows-x86_64
           path: dist/*
@@ -388,7 +388,7 @@ jobs:
           sbom-path: dist/rigel-desktop-${{ env.VERSION }}.cdx.json
       - name: Keep dry-run output
         if: env.PUBLISH != 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-dry-run
           path: |
