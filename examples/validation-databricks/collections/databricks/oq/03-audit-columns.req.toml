@@ -1,0 +1,38 @@
+name = "Audit columns are populated"
+seq = 3
+method = "POST"
+url = "{{databricks_url}}/api/2.0/sql/statements"
+
+[auth]
+type = "bearer"
+token = "{{databricks_token}}"
+
+[body]
+type = "json"
+text = '''
+{
+  "warehouse_id": "{{databricks_warehouse_id}}",
+  "statement": "SELECT COUNT(*) AS missing_audit FROM gxp.mes.batch_records WHERE created_by IS NULL OR created_by = '' OR created_at IS NULL",
+  "wait_timeout": "30s",
+  "on_wait_timeout": "CANCEL"
+}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("statement succeeded")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert pm.response.json()["status"]["state"] == "SUCCEEDED", pm.response.text()
+
+@pm.test("audit columns populated")
+def _():
+    assert pm.response.json()["result"]["data_array"][0][0] == "0", pm.response.text()
+'''
+
+[validation]
+verifies = ["REQ-003"]
+risk = "high"
+phase = "OQ"
+expected = "The query returns 0: every row has created_by and created_at."

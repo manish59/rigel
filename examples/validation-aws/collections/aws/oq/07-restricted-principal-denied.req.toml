@@ -1,0 +1,44 @@
+name = "Athena: a principal without the policy is denied"
+seq = 7
+method = "POST"
+url = "https://athena.{{aws_region}}.amazonaws.com/"
+
+[[headers]]
+key = "X-Amz-Target"
+value = "AmazonAthena.StartQueryExecution"
+
+[[headers]]
+key = "Content-Type"
+value = "application/x-amz-json-1.1"
+
+[auth]
+type = "aws_sigv4"
+access_key = "{{aws_restricted_access_key_id}}"
+secret_key = "{{aws_restricted_secret_access_key}}"
+region = "{{aws_region}}"
+service = "athena"
+
+[body]
+type = "raw"
+text = '''
+{
+  "QueryString": "SELECT count(*) FROM finance.revenue_ledger",
+  "WorkGroup": "{{athena_workgroup}}"
+}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("access is denied")
+def _():
+    text = pm.response.text()
+    assert pm.response.code in [400, 403], text
+    assert "AccessDenied" in text or "not authorized" in text, text
+'''
+
+[validation]
+verifies = ["REQ-006"]
+risk = "high"
+phase = "OQ"
+expected = "AWS refuses the call (HTTP 400 or 403, AccessDeniedException)."

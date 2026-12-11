@@ -1,0 +1,23 @@
+name = "Audit columns are populated"
+seq = 3
+kind = "db"
+
+[db]
+connection = "warehouse-pg"
+sql = "SELECT count(*) AS missing_audit FROM finance.journal_entries WHERE posted_at >= $1::date AND (posted_by IS NULL OR posted_by = '')"
+params = ["{{window_start}}"]
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("audit columns populated")
+def _():
+    rows = pm.response.json()["rows"]
+    assert int(rows[0]["missing_audit"]) == 0, rows
+'''
+
+[validation]
+verifies = ["REQ-003"]
+risk = "high"
+phase = "OQ"
+expected = "The query returns 0."

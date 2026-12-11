@@ -1,0 +1,38 @@
+name = "Table gxp.mes.batch_records exists"
+seq = 1
+method = "POST"
+url = "{{databricks_url}}/api/2.0/sql/statements"
+
+[auth]
+type = "bearer"
+token = "{{databricks_token}}"
+
+[body]
+type = "json"
+text = '''
+{
+  "warehouse_id": "{{databricks_warehouse_id}}",
+  "statement": "SELECT COUNT(*) AS tbl FROM gxp.information_schema.tables WHERE table_schema = 'mes' AND table_name = 'batch_records'",
+  "wait_timeout": "30s",
+  "on_wait_timeout": "CANCEL"
+}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("statement succeeded")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert pm.response.json()["status"]["state"] == "SUCCEEDED", pm.response.text()
+
+@pm.test("table exists")
+def _():
+    assert pm.response.json()["result"]["data_array"][0][0] == "1", pm.response.text()
+'''
+
+[validation]
+verifies = ["REQ-005"]
+risk = "medium"
+phase = "IQ"
+expected = "The query returns 1: the table exists."

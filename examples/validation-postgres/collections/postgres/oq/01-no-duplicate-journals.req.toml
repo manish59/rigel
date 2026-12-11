@@ -1,0 +1,23 @@
+name = "No duplicate journal_id"
+seq = 1
+kind = "db"
+
+[db]
+connection = "warehouse-pg"
+sql = "SELECT count(*) - count(DISTINCT journal_id) AS dupes FROM finance.journal_entries WHERE posted_at >= $1::date"
+params = ["{{window_start}}"]
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("no duplicate journal ids")
+def _():
+    rows = pm.response.json()["rows"]
+    assert int(rows[0]["dupes"]) == 0, rows
+'''
+
+[validation]
+verifies = ["REQ-001"]
+risk = "high"
+phase = "OQ"
+expected = "The query returns 0."

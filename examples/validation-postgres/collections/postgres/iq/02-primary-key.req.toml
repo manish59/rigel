@@ -1,0 +1,23 @@
+name = "journal_id is the primary key"
+seq = 2
+kind = "db"
+
+[db]
+connection = "warehouse-pg"
+sql = "SELECT count(*) AS pk_cols FROM information_schema.table_constraints t JOIN information_schema.key_column_usage k USING (constraint_schema, constraint_name) WHERE t.table_schema = 'finance' AND t.table_name = 'journal_entries' AND t.constraint_type = 'PRIMARY KEY' AND k.column_name = 'journal_id'"
+params = []
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("primary key on journal_id")
+def _():
+    rows = pm.response.json()["rows"]
+    assert int(rows[0]["pk_cols"]) == 1, rows
+'''
+
+[validation]
+verifies = ["REQ-005"]
+risk = "medium"
+phase = "IQ"
+expected = "The query returns 1: a primary key covers journal_id."

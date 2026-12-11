@@ -1,0 +1,44 @@
+name = "Athena: the workgroup encrypts its results"
+seq = 2
+method = "POST"
+url = "https://athena.{{aws_region}}.amazonaws.com/"
+
+[[headers]]
+key = "X-Amz-Target"
+value = "AmazonAthena.GetWorkGroup"
+
+[[headers]]
+key = "Content-Type"
+value = "application/x-amz-json-1.1"
+
+[auth]
+type = "aws_sigv4"
+access_key = "{{aws_access_key_id}}"
+secret_key = "{{aws_secret_access_key}}"
+region = "{{aws_region}}"
+service = "athena"
+
+[body]
+type = "raw"
+text = '''
+{"WorkGroup": "{{athena_workgroup}}"}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("workgroup is enabled, enforced and encrypted")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    wg = pm.response.json()["WorkGroup"]
+    assert wg["State"] == "ENABLED", wg
+    cfg = wg["Configuration"]
+    assert cfg["EnforceWorkGroupConfiguration"] is True, cfg
+    assert cfg["ResultConfiguration"]["EncryptionConfiguration"]["EncryptionOption"] in ["SSE_KMS", "SSE_S3"], cfg
+'''
+
+[validation]
+verifies = ["REQ-005"]
+risk = "medium"
+phase = "IQ"
+expected = "The workgroup is ENABLED, enforces its configuration and encrypts results."

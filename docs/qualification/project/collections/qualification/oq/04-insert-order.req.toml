@@ -1,0 +1,14 @@
+name = "Insert an order (a write)"
+seq = 4
+kind = "db"
+
+[db]
+connection = "scratch"
+sql = "INSERT INTO orders (item) VALUES (?)"
+params = ["qualification"]
+
+[validation]
+verifies = ["QR-004"]
+risk = "high"
+phase = "OQ"
+expected = "In qa one row is inserted. In a production environment Rigel refuses the write."

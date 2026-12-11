@@ -1,0 +1,38 @@
+name = "No duplicate result_id"
+seq = 1
+method = "POST"
+url = "https://{{snowflake_account}}.snowflakecomputing.com/api/v2/statements"
+
+[[headers]]
+key = "Authorization"
+value = "Bearer {{snowflake_token}}"
+
+[[headers]]
+key = "X-Snowflake-Authorization-Token-Type"
+value = "{{snowflake_token_type}}"
+
+[body]
+type = "json"
+text = '''
+{
+  "statement": "SELECT COUNT(*) - COUNT(DISTINCT RESULT_ID) AS dupes FROM LIMS.PUBLIC.SAMPLE_RESULTS",
+  "timeout": 60,
+  "warehouse": "{{snowflake_warehouse}}",
+  "role": "{{snowflake_role}}"
+}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("no duplicate result ids")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert pm.response.json()["data"][0][0] == "0", pm.response.text()
+'''
+
+[validation]
+verifies = ["REQ-001"]
+risk = "high"
+phase = "OQ"
+expected = "The query returns 0: no two rows share a result_id."

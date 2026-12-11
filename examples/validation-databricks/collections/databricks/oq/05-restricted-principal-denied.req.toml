@@ -1,0 +1,36 @@
+name = "A principal without the grant is denied"
+seq = 5
+method = "POST"
+url = "{{databricks_url}}/api/2.0/sql/statements"
+
+[auth]
+type = "bearer"
+token = "{{databricks_restricted_token}}"
+
+[body]
+type = "json"
+text = '''
+{
+  "warehouse_id": "{{databricks_warehouse_id}}",
+  "statement": "SELECT COUNT(*) AS denied FROM gxp.mes.batch_records",
+  "wait_timeout": "30s",
+  "on_wait_timeout": "CANCEL"
+}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("access is denied")
+def _():
+    text = pm.response.text()
+    refused = pm.response.code == 403 or (pm.response.code == 200 and pm.response.json()["status"]["state"] == "FAILED" and "PERMISSION_DENIED" in text)
+    assert refused, text
+    assert "SUCCEEDED" not in text, text
+'''
+
+[validation]
+verifies = ["REQ-006"]
+risk = "high"
+phase = "OQ"
+expected = "Databricks refuses the query (HTTP 403, or the statement FAILED with PERMISSION_DENIED)."

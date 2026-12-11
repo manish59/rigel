@@ -1,0 +1,47 @@
+[[requirement]]
+id = "REQ-001"
+text = "finance.journal_entries never holds two entries with the same journal_id."
+risk = "high"
+source = "SOX control GL-01"
+
+[[requirement]]
+id = "REQ-002"
+text = "Mandatory journal columns (journal_id, account, debit, credit, period) are never null."
+risk = "high"
+source = "SOX control GL-01"
+
+[[requirement]]
+id = "REQ-003"
+text = "Every journal entry records who posted it: posted_by is always populated."
+risk = "high"
+source = "SOX control GL-04 (audit trail)"
+
+[[requirement]]
+id = "REQ-004"
+text = "Debits equal credits in every period, and the sub-ledger total equals the general ledger total."
+risk = "high"
+source = "SOX control GL-02"
+
+[[requirement]]
+id = "REQ-005"
+text = "The journal_entries table has a primary key on journal_id and its documented columns."
+risk = "medium"
+source = "IQ checklist IQ-05"
+
+[[requirement]]
+id = "REQ-006"
+text = "The reporting role can read the ledger but cannot insert, update or delete."
+risk = "high"
+source = "SOX control ACC-02"
+
+[[requirement]]
+id = "REQ-007"
+text = "The newest journal entry is never older than 26 hours on a business day."
+risk = "medium"
+source = "SOX control GL-07"
+
+[[requirement]]
+id = "REQ-008"
+text = "The financial controller reviews a sample of journal entries against their source documents."
+risk = "medium"
+source = "SOX control GL-09"

@@ -1,0 +1,42 @@
+name = "Athena: the controls query succeeded"
+seq = 2
+method = "POST"
+url = "https://athena.{{aws_region}}.amazonaws.com/"
+
+[[headers]]
+key = "X-Amz-Target"
+value = "AmazonAthena.GetQueryExecution"
+
+[[headers]]
+key = "Content-Type"
+value = "application/x-amz-json-1.1"
+
+[auth]
+type = "aws_sigv4"
+access_key = "{{aws_access_key_id}}"
+secret_key = "{{aws_secret_access_key}}"
+region = "{{aws_region}}"
+service = "athena"
+
+[body]
+type = "raw"
+text = '''
+{"QueryExecutionId": "{{athena_query_id}}"}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+# For a query that runs longer than a few seconds, wrap the assertion in pm.eventually(fn).
+@pm.test("query succeeded")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    state = pm.response.json()["QueryExecution"]["Status"]["State"]
+    assert state == "SUCCEEDED", state
+'''
+
+[validation]
+verifies = ["REQ-001", "REQ-002", "REQ-003", "REQ-004"]
+risk = "high"
+phase = "OQ"
+expected = "The query state is SUCCEEDED."

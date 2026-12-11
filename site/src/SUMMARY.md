@@ -41,6 +41,17 @@
 
 - [ShopKit: one test across HTTP, database, Kafka and mail](connecting/shopkit.md)
 
+# Validation (GxP / SOX)
+
+- [Validate a data platform with your AI assistant](validation/overview.md)
+  - [Set up your AI assistant](validation/ai-assistant.md)
+  - [Requirements and test cases](validation/requirements.md)
+  - [Run a protocol and keep the evidence](validation/run-and-evidence.md)
+  - [Databricks example](validation/databricks.md)
+  - [AWS example](validation/aws.md)
+  - [Snowflake example](validation/snowflake.md)
+  - [Postgres example](validation/postgres.md)
+
 # Reference
 
 - [CLI reference](reference/cli.md)

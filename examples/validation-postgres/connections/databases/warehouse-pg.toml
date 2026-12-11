@@ -1,0 +1,7 @@
+kind = "postgres"
+host = "{{pg_host}}"
+port = 5432
+database = "ledger"
+user_var = "PG_USER"
+password_var = "PG_PASSWORD"
+# Read-only by default: never set allow_writes for a validation protocol.

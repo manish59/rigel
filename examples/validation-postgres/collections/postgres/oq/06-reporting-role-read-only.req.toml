@@ -1,0 +1,23 @@
+name = "Reporting role cannot write"
+seq = 6
+kind = "db"
+
+[db]
+connection = "warehouse-pg"
+sql = "SELECT CASE WHEN has_table_privilege('report_reader', 'finance.journal_entries', 'INSERT, UPDATE, DELETE') THEN 1 ELSE 0 END AS can_write"
+params = []
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("reporting role has no write privilege")
+def _():
+    rows = pm.response.json()["rows"]
+    assert int(rows[0]["can_write"]) == 0, rows
+'''
+
+[validation]
+verifies = ["REQ-006"]
+risk = "high"
+phase = "OQ"
+expected = "The query returns 0: report_reader holds no write privilege."

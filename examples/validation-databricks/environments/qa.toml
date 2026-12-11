@@ -1,0 +1,30 @@
+name = "qa"
+# Placeholder hosts and identifiers only. Secret values are never in files: put them in the
+# OS keychain (the app's environment editor) or export RIGEL_SECRET_<NAME> in CI.
+
+[[variables]]
+key = "databricks_url"
+value = "https://dbc-REPLACE-ME.cloud.databricks.com"
+description = "Workspace URL, no trailing slash. The wiremock test points it at a local mock."
+
+[[variables]]
+key = "databricks_warehouse_id"
+value = "REPLACE-WITH-WAREHOUSE-ID"
+description = "SQL warehouse that runs the checks (read-only grants)."
+
+[[variables]]
+key = "databricks_job_id"
+value = "123456789"
+description = "Id of the nightly batch_records load job."
+
+[[variables]]
+key = "databricks_token"
+value = ""
+secret = true
+description = "Token of the validation service principal (SELECT only)."
+
+[[variables]]
+key = "databricks_restricted_token"
+value = ""
+secret = true
+description = "Token of a principal that must NOT be able to read the table."

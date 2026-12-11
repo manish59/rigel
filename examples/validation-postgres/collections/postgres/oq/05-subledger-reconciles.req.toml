@@ -1,0 +1,23 @@
+name = "Sub-ledger total equals general ledger total"
+seq = 5
+kind = "db"
+
+[db]
+connection = "warehouse-pg"
+sql = "SELECT abs((SELECT coalesce(sum(amount), 0) FROM finance.subledger_entries WHERE posted_at >= $1::date) - (SELECT coalesce(sum(debit - credit), 0) FROM finance.journal_entries WHERE source = 'subledger' AND posted_at >= $1::date))::bigint AS diff"
+params = ["{{window_start}}"]
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("sub-ledger reconciles to the general ledger")
+def _():
+    rows = pm.response.json()["rows"]
+    assert int(rows[0]["diff"]) == 0, rows
+'''
+
+[validation]
+verifies = ["REQ-004"]
+risk = "high"
+phase = "OQ"
+expected = "The query returns 0: the totals agree."

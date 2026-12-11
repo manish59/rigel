@@ -1,0 +1,48 @@
+name = "Athena: start the controls query"
+seq = 1
+method = "POST"
+url = "https://athena.{{aws_region}}.amazonaws.com/"
+
+[[headers]]
+key = "X-Amz-Target"
+value = "AmazonAthena.StartQueryExecution"
+
+[[headers]]
+key = "Content-Type"
+value = "application/x-amz-json-1.1"
+
+[auth]
+type = "aws_sigv4"
+access_key = "{{aws_access_key_id}}"
+secret_key = "{{aws_secret_access_key}}"
+region = "{{aws_region}}"
+service = "athena"
+
+[body]
+type = "raw"
+text = '''
+{
+  "QueryString": "SELECT (SELECT count(*) FROM finance.revenue_ledger l LEFT JOIN finance.gl_postings g ON g.journal_id = l.journal_id AND g.amount = l.amount WHERE l.period = '{{close_period}}' AND g.journal_id IS NULL) AS unmatched, (SELECT count(*) - count(DISTINCT journal_id) FROM finance.revenue_ledger) AS dupes, (SELECT count(*) FROM finance.revenue_ledger WHERE journal_id IS NULL OR account IS NULL OR amount IS NULL OR period IS NULL) AS null_rows, (SELECT count(*) FROM finance.revenue_ledger WHERE posted_by = approved_by) AS self_approved",
+  "WorkGroup": "{{athena_workgroup}}"
+}
+'''
+
+[[extract]]
+name = "athena_query_id"
+from = "json"
+path = "QueryExecutionId"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("query accepted")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert "QueryExecutionId" in pm.response.json()
+'''
+
+[validation]
+verifies = ["REQ-001", "REQ-002", "REQ-003", "REQ-004"]
+risk = "high"
+phase = "OQ"
+expected = "Athena accepts the controls query. The next steps read its four result columns."

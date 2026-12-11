@@ -39,7 +39,7 @@ The evidence folder defaults to `<project>/.rigel/evidence/<UTC time>-<short com
 
 | File | Content |
 |---|---|
-| `evidence.json` | protocol, commit, `clean_tree`, `dry_run` and its reason, personal overlay, policy file hash, environment, tester, start/end (UTC), tool version, steps, setup, deviations, traceability |
+| `evidence.json` | protocol, commit, `clean_tree`, `dry_run` and its reason, personal overlay, policy file hash, environment, tester, `executed_via` (only when an MCP client started the run: `mcp:<client> <version> session <id>`; absent for a run the tester started directly), start/end (UTC), tool version, steps, setup, deviations, traceability |
 | `report.html` | self-contained, printable report (inline CSS, content-security-policy, no external assets): header, traceability matrix, steps, setup steps, deviations, hash of `evidence.json` |
 | `captures/<n>-<step>.json` | request (method, URL, masked headers, body up to 64 KiB) and response (headers, body up to 256 KiB) of each automated step, secrets masked |
 | `log.jsonl` | append-only record of every write (what, who, when) |

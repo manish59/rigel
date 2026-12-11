@@ -1,0 +1,42 @@
+name = "Glue: finance.revenue_ledger is registered"
+seq = 1
+method = "POST"
+url = "https://glue.{{aws_region}}.amazonaws.com/"
+
+[[headers]]
+key = "X-Amz-Target"
+value = "AWSGlue.GetTable"
+
+[[headers]]
+key = "Content-Type"
+value = "application/x-amz-json-1.1"
+
+[auth]
+type = "aws_sigv4"
+access_key = "{{aws_access_key_id}}"
+secret_key = "{{aws_secret_access_key}}"
+region = "{{aws_region}}"
+service = "glue"
+
+[body]
+type = "raw"
+text = '''
+{"DatabaseName": "finance", "Name": "revenue_ledger"}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("table is registered with its columns")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    cols = [c["Name"] for c in pm.response.json()["Table"]["StorageDescriptor"]["Columns"]]
+    for needed in ["journal_id", "account", "amount", "period", "posted_by", "approved_by"]:
+        assert needed in cols, cols
+'''
+
+[validation]
+verifies = ["REQ-005"]
+risk = "medium"
+phase = "IQ"
+expected = "GetTable succeeds and lists journal_id, account, amount, period, posted_by and approved_by."

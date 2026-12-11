@@ -1,0 +1,42 @@
+name = "Ledger reconciles to the general ledger"
+seq = 3
+method = "POST"
+url = "https://athena.{{aws_region}}.amazonaws.com/"
+
+[[headers]]
+key = "X-Amz-Target"
+value = "AmazonAthena.GetQueryResults"
+
+[[headers]]
+key = "Content-Type"
+value = "application/x-amz-json-1.1"
+
+[auth]
+type = "aws_sigv4"
+access_key = "{{aws_access_key_id}}"
+secret_key = "{{aws_secret_access_key}}"
+region = "{{aws_region}}"
+service = "athena"
+
+[body]
+type = "raw"
+text = '''
+{"QueryExecutionId": "{{athena_query_id}}"}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+# Row 0 is the header row; row 1 holds the values, in the column order of the controls query.
+@pm.test("every ledger entry has a matching GL posting")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    rows = pm.response.json()["ResultSet"]["Rows"]
+    assert rows[1]["Data"][0]["VarCharValue"] == "0", rows[1]
+'''
+
+[validation]
+verifies = ["REQ-001"]
+risk = "high"
+phase = "OQ"
+expected = "The unmatched count is 0: every ledger entry of the period has a GL posting with the same amount."

@@ -1,0 +1,16 @@
+kind = "manual"
+name = "The dry-run report says so"
+instructions = """
+1. Run run.sh; it prints the path of a report produced from a tree with uncommitted changes.
+2. Open that report.html in a browser.
+3. Check that the top of the page says DRY RUN - NOT EVIDENCE with the reason, and that the
+   page prints to PDF with the banner visible.
+4. Open the report of the clean run that run.sh also prints: it must not show the banner.
+Attach a screenshot of each.
+"""
+
+[validation]
+verifies = ["QR-005", "QR-006"]
+risk = "medium"
+phase = "PQ"
+expected = "The dry-run report shows the banner and the clean report does not."

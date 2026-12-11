@@ -1,0 +1,47 @@
+[[requirement]]
+id = "REQ-001"
+text = "LIMS.PUBLIC.SAMPLE_RESULTS never holds two results with the same result_id."
+risk = "high"
+source = "URS-LIMS-3.1"
+
+[[requirement]]
+id = "REQ-002"
+text = "Mandatory result columns (result_id, sample_id, analyte, value, unit) are never null."
+risk = "high"
+source = "URS-LIMS-3.2"
+
+[[requirement]]
+id = "REQ-003"
+text = "Every result carries its audit trail: entered_by and entered_at are always populated."
+risk = "high"
+source = "URS-LIMS-5.1 (21 CFR Part 11 audit trail)"
+
+[[requirement]]
+id = "REQ-004"
+text = "The curated result table holds exactly the rows of the raw landing table for the load date."
+risk = "high"
+source = "URS-LIMS-6.2"
+
+[[requirement]]
+id = "REQ-005"
+text = "The SAMPLE_RESULTS table exists in the PUBLIC schema and the LOAD_SAMPLE_RESULTS task is started."
+risk = "medium"
+source = "IQ checklist IQ-11"
+
+[[requirement]]
+id = "REQ-006"
+text = "The ANALYST_RESTRICTED role cannot read sample results."
+risk = "high"
+source = "URS-SEC-1.7"
+
+[[requirement]]
+id = "REQ-007"
+text = "The latest load is never older than 26 hours."
+risk = "medium"
+source = "URS-LIMS-7.1"
+
+[[requirement]]
+id = "REQ-008"
+text = "The quality reviewer confirms a sample of results against the signed lab notebook pages."
+risk = "medium"
+source = "URS-LIMS-8.1"

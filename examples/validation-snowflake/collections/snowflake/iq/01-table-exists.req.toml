@@ -1,0 +1,38 @@
+name = "SAMPLE_RESULTS exists in LIMS.PUBLIC"
+seq = 1
+method = "POST"
+url = "https://{{snowflake_account}}.snowflakecomputing.com/api/v2/statements"
+
+[[headers]]
+key = "Authorization"
+value = "Bearer {{snowflake_token}}"
+
+[[headers]]
+key = "X-Snowflake-Authorization-Token-Type"
+value = "{{snowflake_token_type}}"
+
+[body]
+type = "json"
+text = '''
+{
+  "statement": "SELECT COUNT(*) AS tbl FROM LIMS.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'PUBLIC' AND TABLE_NAME = 'SAMPLE_RESULTS'",
+  "timeout": 60,
+  "warehouse": "{{snowflake_warehouse}}",
+  "role": "{{snowflake_role}}"
+}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("table exists")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert pm.response.json()["data"][0][0] == "1", pm.response.text()
+'''
+
+[validation]
+verifies = ["REQ-005"]
+risk = "medium"
+phase = "IQ"
+expected = "The query returns 1: the table exists."

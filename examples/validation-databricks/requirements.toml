@@ -1,0 +1,47 @@
+[[requirement]]
+id = "REQ-001"
+text = "The curated batch record table gxp.mes.batch_records never holds two rows with the same batch_id."
+risk = "high"
+source = "URS-MES-4.1"
+
+[[requirement]]
+id = "REQ-002"
+text = "Mandatory batch record columns (batch_id, product_code, released_by, released_at) are never null."
+risk = "high"
+source = "URS-MES-4.2"
+
+[[requirement]]
+id = "REQ-003"
+text = "Every batch record carries its audit trail: created_by and created_at are always populated."
+risk = "high"
+source = "URS-MES-5.1 (21 CFR Part 11 audit trail)"
+
+[[requirement]]
+id = "REQ-004"
+text = "The curated table holds exactly the batch records of the raw source table for the load date (none lost, none invented)."
+risk = "high"
+source = "URS-MES-6.3"
+
+[[requirement]]
+id = "REQ-005"
+text = "The batch_records table exists with its documented columns, and the nightly load job is configured and not paused."
+risk = "medium"
+source = "IQ checklist IQ-07"
+
+[[requirement]]
+id = "REQ-006"
+text = "A principal without the QA-reader grant cannot read batch records."
+risk = "high"
+source = "URS-SEC-2.4"
+
+[[requirement]]
+id = "REQ-007"
+text = "The latest load is never older than 26 hours."
+risk = "medium"
+source = "URS-MES-7.1"
+
+[[requirement]]
+id = "REQ-008"
+text = "The QA release dashboard shows the same number of released batches as the curated table."
+risk = "medium"
+source = "URS-MES-7.4"

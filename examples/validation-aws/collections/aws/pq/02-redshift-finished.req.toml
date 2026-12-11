@@ -1,0 +1,40 @@
+name = "Redshift Data API: the statement finished"
+seq = 2
+method = "POST"
+url = "https://redshift-data.{{aws_region}}.amazonaws.com/"
+
+[[headers]]
+key = "X-Amz-Target"
+value = "RedshiftData.DescribeStatement"
+
+[[headers]]
+key = "Content-Type"
+value = "application/x-amz-json-1.1"
+
+[auth]
+type = "aws_sigv4"
+access_key = "{{aws_access_key_id}}"
+secret_key = "{{aws_secret_access_key}}"
+region = "{{aws_region}}"
+service = "redshift-data"
+
+[body]
+type = "raw"
+text = '''
+{"Id": "{{redshift_statement_id}}"}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("statement finished")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert pm.response.json()["Status"] == "FINISHED", pm.response.text()
+'''
+
+[validation]
+verifies = ["REQ-007"]
+risk = "medium"
+phase = "PQ"
+expected = "The statement status is FINISHED."

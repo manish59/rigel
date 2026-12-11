@@ -1,0 +1,5 @@
+# A throwaway SQLite file. allow_writes is on so that the qa run can write; a production
+# environment must still refuse the write (requirement QR-004).
+kind = "sqlite"
+database = "{{db_file}}"
+allow_writes = true
