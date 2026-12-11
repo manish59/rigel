@@ -176,8 +176,11 @@ pub struct Deviation {
 pub struct TraceEntry {
     /// Requirement id.
     pub requirement: String,
-    /// Paths of the steps that verify it.
+    /// Paths of the steps that verify it, ordered IQ, OQ, PQ, then those without a phase.
     pub tests: Vec<String>,
+    /// Phase (`IQ`, `OQ`, `PQ`, or empty when none) of each entry of `tests`, same order.
+    #[serde(default)]
+    pub phases: Vec<String>,
     /// `untested`, `not-run`, `pass` or `fail`.
     pub status: String,
 }
@@ -362,10 +365,31 @@ impl Evidence {
         self.traceability = traceability(&self.requirements, &items, Some(&results))
             .rows
             .into_iter()
-            .map(|r| TraceEntry {
-                requirement: r.requirement,
-                tests: r.tests,
-                status: r.status.as_str().to_owned(),
+            .map(|r| {
+                let mut tests: Vec<(Option<Phase>, String)> = r
+                    .tests
+                    .into_iter()
+                    .map(|p| {
+                        (
+                            self.steps
+                                .iter()
+                                .find(|s| s.path == p)
+                                .and_then(|s| s.phase),
+                            p,
+                        )
+                    })
+                    .collect();
+                // Stable: IQ, OQ, PQ, then no phase (None sorts first, so rank it last).
+                tests.sort_by_key(|(ph, _)| ph.map_or(u8::MAX, |p| p as u8));
+                TraceEntry {
+                    requirement: r.requirement,
+                    phases: tests
+                        .iter()
+                        .map(|(ph, _)| ph.map_or("", |p| p.as_str()).to_owned())
+                        .collect(),
+                    tests: tests.into_iter().map(|(_, p)| p).collect(),
+                    status: r.status.as_str().to_owned(),
+                }
             })
             .collect();
     }
@@ -1762,6 +1786,47 @@ fn lower_first(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn traceability_and_report_order_by_phase() {
+        let step = |path: &str, phase: Option<&str>| {
+            let mut v = serde_json::json!({
+                "path": path, "name": path, "kind": "http", "verifies": ["REQ-001"],
+                "result": "pass", "actual": "ok"
+            });
+            if let Some(p) = phase {
+                v["phase"] = p.into();
+            }
+            v
+        };
+        let mut ev: Evidence = serde_json::from_value(serde_json::json!({
+            "schema": 1, "protocol": "p", "commit": null, "clean_tree": true, "dry_run": false,
+            "environment": null, "tester": "t", "started": "s", "ended": "e",
+            "tool_version": "v",
+            "requirements": [{"id": "REQ-001", "text": "r", "risk": "low"}],
+            "steps": [step("c.req.toml", Some("PQ")), step("n.req.toml", None),
+                      step("a.req.toml", Some("IQ")), step("b.req.toml", Some("OQ"))],
+            "deviations": [], "traceability": []
+        }))
+        .unwrap();
+        ev.refresh();
+        let row = &ev.traceability[0];
+        assert_eq!(
+            row.tests,
+            ["a.req.toml", "b.req.toml", "c.req.toml", "n.req.toml"]
+        );
+        assert_eq!(row.phases, ["IQ", "OQ", "PQ", ""]);
+        let html = crate::protocol_report::render(&ev, "x");
+        let at = |n: &str| html.find(&format!("[{n}]")).unwrap_or(usize::MAX);
+        assert!(at("IQ") < at("OQ") && at("OQ") < at("PQ"));
+        let pos = |n: &str| {
+            html.rfind(&format!("<br><span class=\"mono\">{n}</span>"))
+                .unwrap()
+        };
+        assert!(pos("a.req.toml") < pos("b.req.toml"));
+        assert!(pos("b.req.toml") < pos("c.req.toml"));
+        assert!(pos("c.req.toml") < pos("n.req.toml"));
+    }
 
     #[test]
     fn formats_utc_times() {

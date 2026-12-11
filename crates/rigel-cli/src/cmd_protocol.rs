@@ -273,14 +273,18 @@ fn print_summary(ev: &Evidence) {
         );
     }
     println!("{}", ev.freeze_line().1);
-    for s in &ev.steps {
+    // IQ, OQ, PQ, then steps without a phase; the sort is stable so run order holds inside a phase.
+    let mut steps: Vec<_> = ev.steps.iter().collect();
+    steps.sort_by_key(|s| s.phase.map_or(u8::MAX, |p| p as u8));
+    for s in steps {
         let mark = match s.result {
             StepResult::Pass => "pass   ",
             StepResult::Fail => "FAIL   ",
             StepResult::Skipped => "skipped",
             StepResult::Pending => "pending",
         };
-        println!("{mark} {}: {}", s.path, s.actual);
+        let phase = s.phase.map_or("  ", |p| p.as_str());
+        println!("{mark} {phase} {}: {}", s.path, s.actual);
     }
     for d in ev.deviations.iter().filter(|d| d.kind == "setup-failed") {
         println!("SETUP FAILED {}: {}", d.step, d.detail);

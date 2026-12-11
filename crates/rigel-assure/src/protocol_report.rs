@@ -225,7 +225,11 @@ pub(crate) fn render(ev: &Evidence, evidence_sha: &str) -> String {
             esc(req.map_or("", |r| r.risk.as_str())),
             t.tests
                 .iter()
-                .map(|p| esc(p))
+                .enumerate()
+                .map(|(i, p)| match t.phases.get(i).filter(|ph| !ph.is_empty()) {
+                    Some(ph) => format!("[{}] {}", esc(ph), esc(p)),
+                    None => esc(p),
+                })
                 .collect::<Vec<_>>()
                 .join("<br>"),
             esc(&t.status.to_ascii_uppercase())
@@ -237,7 +241,11 @@ pub(crate) fn render(ev: &Evidence, evidence_sha: &str) -> String {
         "<h2>Steps</h2>\n<table><tr><th>#</th><th>Step</th><th>Kind</th><th>Phase</th>\
          <th>Verifies</th><th>Expected</th><th>Result</th><th>Actual</th></tr>\n",
     );
-    for (i, s) in ev.steps.iter().enumerate() {
+    // Display IQ, OQ, PQ, then unphased; numbers keep the run order.
+    let mut order: Vec<usize> = (0..ev.steps.len()).collect();
+    order.sort_by_key(|&i| ev.steps[i].phase.map_or(u8::MAX, |p| p as u8));
+    for i in order {
+        let s = &ev.steps[i];
         let mut actual = format!("<pre>{}</pre>", esc(&s.actual));
         for c in &s.captures {
             let _ = write!(actual, "<div>{}</div>", file_link(c));

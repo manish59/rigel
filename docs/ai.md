@@ -71,6 +71,7 @@ HTTP and the bearer token is the only protection (put TLS in front of it). Prefe
 | `create_test_case` | A validation test linked to requirements: an automated item (`toml`/`item`, any kind `create_item` supports) or a manual step (`name` + `instructions`, written as `*.manual.toml`). `validation` is required (`verifies` non-empty and existing, `phase` IQ/OQ/PQ, `expected`, optional `risk`). Unknown ids, invalid items and literal secrets are refused; nothing is written. |
 | `traceability` | Requirement to test matrix and problems (untested requirement, unknown id, high risk checked only manually); `clean: true` when none. Capped. |
 | `run_protocol` | Runs the protocol and writes the evidence folder; see below. |
+| `protocol_status` | Read-only freeze status of the protocol: the latest freeze tag (commit, date, counts, digest), whether HEAD is that tag, and the requirement and test files changed since it, or `never frozen`. Agents cannot freeze: a person runs `rigel protocol freeze` or uses the app's Freeze... button. Trusted projects only. |
 | `verify_evidence` | Checks an evidence folder (inside the project) against its `SHA256SUMS`: `OK` or `MISMATCH` with the files, and the fingerprint. |
 
 The server also offers the file-format guide as the resource `rigel://docs/file-format`
