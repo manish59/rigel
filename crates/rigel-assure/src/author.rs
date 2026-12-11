@@ -225,6 +225,11 @@ pub struct Expect {
     pub equals: Option<Value>,
     /// The value must equal this run value (saved by an earlier step), compared as text.
     pub equals_var: Option<String>,
+    /// The value must differ from this JSON value.
+    pub not_equals: Option<Value>,
+    /// The value must differ from this run value (saved by an earlier step), compared as
+    /// text: e.g. two order ids that must not be the same.
+    pub not_equals_var: Option<String>,
     /// The value (as text) must contain this text.
     pub contains: Option<String>,
     /// The value must exist and not be null.
@@ -355,6 +360,14 @@ fn checks_py(step: &Step, base: &str, whole: &str, message: bool, out: &mut Stri
             (
                 format!("str(got) == str(pm.variables.get({}))", py_str(var)),
                 format!("{label} equals {{{{{var}}}}}"),
+            )
+        } else if let Some(v) = &e.not_equals {
+            let lit = py_lit(v);
+            (format!("got != {lit}"), format!("{label} differs from {v}"))
+        } else if let Some(var) = &e.not_equals_var {
+            (
+                format!("str(got) != str(pm.variables.get({}))", py_str(var)),
+                format!("{label} differs from {{{{{var}}}}}"),
             )
         } else if let Some(c) = &e.contains {
             let hay = if e.path.is_some() {
@@ -561,6 +574,32 @@ pub struct CrossExtras {
     pub folder_seq: Option<u32>,
 }
 
+/// True when a slug starts with its own number or id (`01-...`, `pq-01-...`, `req-001`).
+fn has_id_prefix(slug: &str) -> bool {
+    let mut parts = slug.split('-');
+    let first = parts.next().unwrap_or("");
+    let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    digits(first)
+        || ((1..=6).contains(&first.len())
+            && first.bytes().all(|b| b.is_ascii_lowercase())
+            && parts.next().is_some_and(digits))
+}
+
+/// File stem of step `n`: `NN-name`, but just `name` when the name already starts with a
+/// number or id (so no `01-pq-01-...`), unless that stem is taken. `seq` keeps the order.
+fn step_stem(n: usize, name: &str, files: &[FileText], dir: &Path) -> String {
+    let slug = slugify(name);
+    if has_id_prefix(&slug) {
+        let taken = files
+            .iter()
+            .any(|(p, _)| p == &dir.join(format!("{slug}{REQUEST_EXT}")));
+        if !taken && !slug.is_empty() {
+            return slug;
+        }
+    }
+    format!("{n:02}-{slug}")
+}
+
 /// Files of a cross-service test: `<folder>/folder.toml` and one numbered item per step.
 pub fn cross_test_files(
     collection: &Path,
@@ -612,7 +651,7 @@ pub fn cross_test_files_with(
         let n = i + 1;
         let mut item = step_item(n, step, if n == 1 { &listen } else { &[] })?;
         item.validation = extras.validation.clone();
-        let stem = format!("{n:02}-{}", slugify(&step.name));
+        let stem = step_stem(n, &step.name, &files, &dir);
         let text = toml::to_string_pretty(&item).map_err(|e| e.to_string())?;
         files.push((dir.join(format!("{stem}{REQUEST_EXT}")), text));
     }
@@ -672,7 +711,7 @@ pub fn unset_before_use(collection: &Path, steps: &[Step]) -> Vec<(usize, String
         }
         rigel_model::env::placeholders(&text, &mut used);
         for e in s.expect.iter().flatten() {
-            if let Some(v) = &e.equals_var {
+            for v in [&e.equals_var, &e.not_equals_var].into_iter().flatten() {
                 used.insert(v.clone());
             }
         }

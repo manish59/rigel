@@ -41,6 +41,7 @@ async fn lists_every_tool() {
             "run_collection",
             "run_protocol",
             "run_request",
+            "set_env_var",
             "set_folder_order",
             "summarize",
             "traceability",

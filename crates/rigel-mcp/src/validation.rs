@@ -282,6 +282,51 @@ pub struct BuiltTestCase {
     pub name: Option<String>,
 }
 
+/// The next position in `dir`: one more than the largest `seq` of its items and subfolders
+/// (1 for an empty or missing folder). Items run in ascending `seq`, ties by name, so a new
+/// item with this value runs after everything already there.
+pub fn next_item_seq(dir: &Path) -> u32 {
+    let mut max = 0u32;
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 1;
+    };
+    for e in rd.filter_map(Result::ok) {
+        let path = e.path();
+        let file = if path.is_dir() {
+            path.join(rigel_model::fs::FOLDER_FILE)
+        } else if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(rigel_model::fs::is_item_file)
+        {
+            path
+        } else {
+            continue;
+        };
+        if let Some(seq) = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|t| t.parse::<toml::Table>().ok())
+            .and_then(|t| t.get("seq").and_then(toml::Value::as_integer))
+            .and_then(|n| u32::try_from(n).ok())
+        {
+            max = max.max(seq);
+        }
+    }
+    max.saturating_add(1)
+}
+
+/// Item file text with `seq = N` as its first line, unless the text sets `seq` itself.
+pub fn with_seq(text: &str, seq: u32) -> String {
+    let has = text
+        .parse::<toml::Table>()
+        .is_ok_and(|t| t.contains_key("seq"));
+    if has {
+        text.to_owned()
+    } else {
+        format!("seq = {seq}\n{text}")
+    }
+}
+
 /// Check the `validation` links of a test against the project's requirements and build the
 /// table. Nothing is written.
 pub fn check_links(

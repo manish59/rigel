@@ -305,6 +305,21 @@ pub struct SetFolderOrderArgs {
     pub order: u32,
 }
 
+/// Arguments for `set_env_var`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct SetEnvVarArgs {
+    /// Collection of the project (as for create_item).
+    pub collection: Option<String>,
+    /// Environment name, e.g. `local` or `qa` (created when missing). Production is refused.
+    pub env: String,
+    /// Variable name, used in items as `{{key}}`. Names that look like secrets are refused.
+    pub key: String,
+    /// Plain, non-secret value (a URL, an id, a region). Never a password, token or key.
+    pub value: String,
+    /// What it is for (optional; shown in the variables editor).
+    pub description: Option<String>,
+}
+
 /// Arguments for `create_project`.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct CreateProjectArgs {
@@ -444,6 +459,10 @@ pub struct CreateTestCaseArgs {
     pub validation: ValidationArg,
     /// Position of `folder` among its siblings (see set_folder_order); IQ 1, OQ 2, PQ 3.
     pub folder_order: Option<u32>,
+    /// Run position of this item inside its folder (`seq`): items run in ascending order, ties
+    /// by name. Default: after everything already in the folder (creation order is run order).
+    /// Give a number to place a step earlier, or to leave gaps (10, 20, 30).
+    pub seq: Option<u32>,
 }
 
 /// Arguments for `run_protocol`.
@@ -1620,7 +1639,7 @@ impl RigelMcp {
 
     /// Generate a cross-service test folder.
     #[tool(
-        description = "Create a cross-service test as a folder of numbered items with Python test scripts: steps of type http (method, url, headers, json, expect_status), db (connection, sql with $1/?/@P1 placeholders, params, expect_rows), message (source like kafka:order-events, connection, match {key, body_contains, json_path, equals}, timeout_ms) and redis (connection, key). With `validation` it is written into every step (any failing step fails the requirement). Each step may `expect` [{path, equals | equals_var | contains | exists}] and `save` [{var, path}] values that later steps use as {{var}}. Returns the paths and any problems; the user sees the files in the Rigel app and runs them."
+        description = "Create a cross-service test as a folder of numbered items with Python test scripts: steps of type http (method, url, headers, json, expect_status), db (connection, sql with $1/?/@P1 placeholders, params, expect_rows), message (source like kafka:order-events, connection, match {key, body_contains, json_path, equals}, timeout_ms) and redis (connection, key). With `validation` it is written into every step (any failing step fails the requirement). Each step may `expect` [{path, equals | not_equals | equals_var | not_equals_var | contains | exists}] and `save` [{var, path}] values that later steps use as {{var}}. Returns the paths and any problems; the user sees the files in the Rigel app and runs them."
     )]
     async fn create_cross_test(
         &self,
@@ -1660,10 +1679,10 @@ impl RigelMcp {
                 }
             };
             let (report, red) = tokio::task::spawn_blocking(move || {
-                (
-                    rigel_workspace::validate::validate(&target),
-                    project_redactor(&project),
-                )
+                let mut report = rigel_workspace::validate::validate(&target);
+                // Same project-level traceability problems as `rigel validate`.
+                rigel_assure::trace::extend_report(&mut report, &target);
+                (report, project_redactor(&project))
             })
             .await
             .map_err(|e| e.to_string())?;
@@ -2014,6 +2033,41 @@ impl RigelMcp {
             })
             .await
             .map_err(|e| e.to_string())?
+        }
+        .await;
+        self.finish(&peer, started, call, r).await
+    }
+
+    /// Write a plain variable into an environment file.
+    #[tool(
+        description = "Write a plain (non-secret) variable into environments/<env>.toml, creating the environment when missing: `env`, `key`, `value`, optional `description`. Refuses secret-looking keys or values (passwords, tokens, keys, connection strings with credentials), secret variables and production environments; secrets go in the vault/keychain via the Rigel app or `rigel secrets`, or RIGEL_SECRET_* in CI, never in a file. Read the names back with project_overview (variables and secret_variables, no values)."
+    )]
+    async fn set_env_var(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<SetEnvVarArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let mut call = Call::new("set_env_var");
+        call.request = Some(format!("{}/{}", a.env, a.key));
+        call.env = Some(a.env.clone());
+        let r = async {
+            let root = self.resolve_write_root(a.collection.as_deref())?;
+            let project = authoring::project_root(&root);
+            let (red, out) = tokio::task::spawn_blocking(move || {
+                let out = authoring::set_env_var(
+                    &project,
+                    &a.env,
+                    &a.key,
+                    &a.value,
+                    a.description.as_deref(),
+                );
+                (project_redactor(&project), out)
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            call.redactor = red;
+            out
         }
         .await;
         self.finish(&peer, started, call, r).await
@@ -2659,6 +2713,11 @@ impl RigelMcp {
                     ));
                 }
                 let item_rel = rigel_assure::author::rel(&project, &path);
+                // Creation order is run order unless `seq` says otherwise.
+                let seq = a
+                    .seq
+                    .unwrap_or_else(|| validation::next_item_seq(path.parent().unwrap_or(&root)));
+                let text = validation::with_seq(&built.text, seq);
                 // The folder position first, so a failure here leaves no item behind.
                 let mut folder_note = None;
                 if let Some(order) = a.folder_order {
@@ -2668,9 +2727,10 @@ impl RigelMcp {
                         rigel_assure::author::set_folder_seq(&root, &folder, order)?;
                     }
                 }
-                let mut w = authoring::write_items(&root, &[(path, built.text)], None)
+                let mut w = authoring::write_items(&root, &[(path, text)], None)
                     .map_err(|v| v.to_string())?;
                 w["manual"] = json!(built.manual);
+                w["seq"] = json!(seq);
                 w["verifies"] = json!(a.validation.verifies);
                 if let Some(order) = a.folder_order
                     && folder_note.is_none()

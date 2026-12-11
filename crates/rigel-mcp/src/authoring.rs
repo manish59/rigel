@@ -219,6 +219,161 @@ pub fn name_of(text: &str) -> Option<String> {
     toml::from_str::<Request>(text).ok().map(|r| r.name)
 }
 
+/// Words in a variable name that mark a credential (compared without `-`, `_`, spaces, case).
+const SECRET_KEY_WORDS: &[&str] = &[
+    "password",
+    "passwd",
+    "pwd",
+    "secret",
+    "token",
+    "apikey",
+    "accesskey",
+    "privatekey",
+    "credential",
+    "session",
+    "cookie",
+    "signature",
+    "bearer",
+];
+
+/// True when a variable named `key` looks like it holds a credential. Locators such as
+/// `token_url` are not credentials.
+pub fn secret_looking_key(key: &str) -> bool {
+    let n: String = key
+        .chars()
+        .filter(|c| !matches!(c, '-' | '_' | ' '))
+        .flat_map(char::to_lowercase)
+        .collect();
+    let locator = ["url", "uri", "endpoint", "path", "host"]
+        .iter()
+        .any(|s| n.ends_with(s));
+    !locator && SECRET_KEY_WORDS.iter().any(|w| n.contains(w))
+}
+
+const SECRETS_ELSEWHERE: &str = "Secrets never go in project files: the person sets them in the \
+    Rigel app (stored in the vault/keychain) or with `rigel secrets`, and CI supplies them as \
+    RIGEL_SECRET_* environment variables. Reference one in items as {{name}}";
+
+/// `set_env_var`: write a plain (non-secret) variable into `environments/<env>.toml`, creating
+/// the environment when missing. Refuses secret-looking keys and values, secret variables,
+/// production environments and `description`s that look like credentials. The result names
+/// things only; it never echoes the value.
+pub fn set_env_var(
+    project: &Path,
+    env: &str,
+    key: &str,
+    value: &str,
+    description: Option<&str>,
+) -> Result<Value, String> {
+    let env = env.trim();
+    if env.is_empty() || env.len() > 64 || env.chars().any(|c| c.is_control()) {
+        return Err("`env` must be a short environment name such as `local` or `qa`".into());
+    }
+    if rigel_model::env::is_production(env, false) {
+        return Err(format!(
+            "`{env}` looks like a production environment: production is read-only for agents, \
+             nothing was written. A person edits it in the Rigel app"
+        ));
+    }
+    if !rigel_model::env::valid_key(key) {
+        return Err(format!(
+            "`{key}` is not a valid variable name (no braces, quotes, backslashes or line breaks)"
+        ));
+    }
+    if value.len() > 4096 {
+        return Err("`value` is longer than 4096 bytes; it is not a plain setting".into());
+    }
+    if secret_looking_key(key) {
+        return Err(format!(
+            "`{key}` looks like a secret, so set_env_var will not write it. {SECRETS_ELSEWHERE}"
+        ));
+    }
+    let mut texts = vec![("value", format!("{key} = \"{}\"", value.replace('"', "'")))];
+    if let Some(d) = description {
+        texts.push(("description", d.to_owned()));
+    }
+    for (what, text) in &texts {
+        if !rigel_secretscan::scan_text(what, text).is_empty() {
+            return Err(format!(
+                "`{what}` looks like a credential, so nothing was written. {SECRETS_ELSEWHERE}"
+            ));
+        }
+    }
+    if rigel_model::is_reference(value.trim()) {
+        return Err(format!(
+            "`value` is a secret reference, so nothing was written. {SECRETS_ELSEWHERE}"
+        ));
+    }
+
+    let dir = project.join(rigel_model::fs::ENV_DIR);
+    let existing = rigel_model::fs::environment_files(&dir)
+        .map_err(|e| load_error(&e))?
+        .into_iter()
+        .find(|(e, _)| e.name.eq_ignore_ascii_case(env));
+    let (mut environment, path, created) = match existing {
+        Some((e, p)) => (e, Some(p), false),
+        None => (
+            rigel_model::Environment {
+                name: env.to_owned(),
+                ..Default::default()
+            },
+            None,
+            true,
+        ),
+    };
+    if rigel_model::env::is_production_env(&environment) {
+        return Err(format!(
+            "environment `{}` is marked production: it is read-only for agents, nothing was \
+             written. A person edits it in the Rigel app",
+            environment.name
+        ));
+    }
+    let description = description.map(str::trim).filter(|d| !d.is_empty());
+    let mut replaced = false;
+    match environment.variables.iter_mut().find(|v| v.key == key) {
+        Some(v) if v.secret => {
+            return Err(format!(
+                "`{key}` is a secret variable in `{}`; set_env_var never touches secrets. \
+                 {SECRETS_ELSEWHERE}",
+                environment.name
+            ));
+        }
+        Some(v) => {
+            v.value = value.to_owned();
+            if let Some(d) = description {
+                v.description = Some(d.to_owned());
+            }
+            replaced = true;
+        }
+        None => environment.variables.push(rigel_model::Variable {
+            key: key.to_owned(),
+            value: value.to_owned(),
+            description: description.map(str::to_owned),
+            enabled: true,
+            ..Default::default()
+        }),
+    }
+    let file = match path {
+        Some(p) => {
+            rigel_model::fs::save_environment_file(&p, &environment).map_err(|e| e.to_string())?;
+            p
+        }
+        None => {
+            rigel_model::fs::save_environment_in(&dir, &environment).map_err(|e| e.to_string())?
+        }
+    };
+    Ok(json!({
+        "environment": environment.name,
+        "file": rel(project, &file),
+        "key": key,
+        "created_environment": created,
+        "replaced": replaced,
+        "variables": environment.variables.iter().filter(|v| !v.secret).map(|v| v.key.as_str()).collect::<Vec<_>>(),
+        "secret_variables": environment.variables.iter().filter(|v| v.secret).map(|v| v.key.as_str()).collect::<Vec<_>>(),
+        "note": "Plain value written (not a secret). Secrets are set by a person, never here.",
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

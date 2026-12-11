@@ -333,3 +333,134 @@ async fn a_project_without_a_collection_starts_and_explains() {
     assert!(err && t.contains("already exists"), "{t}");
     assert!(!s.call("validation_guide", json!({})).await.1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lane_c_order_validate_env_names_and_assertions() {
+    let d = tempfile::tempdir().unwrap();
+    let aux = tempfile::tempdir().unwrap();
+    let mut s = start(d.path(), aux.path()).await;
+    s.call_json("create_project", json!({"name": "Shop"})).await;
+    s.call_json(
+        "add_requirement",
+        json!({"text": "Orders are unique.", "risk": "high"}),
+    )
+    .await;
+
+    let steps = json!([
+        {"type": "http", "name": "PQ-01 order A", "url": "{{base_url}}/a",
+         "save": [{"var": "a", "path": "id"}]},
+        {"type": "http", "name": "PQ-02 order B", "url": "{{base_url}}/b",
+         "expect": [{"path": "id", "not_equals_var": "a"}]},
+        {"type": "http", "name": "plain", "url": "{{base_url}}/c"},
+    ]);
+    let v = s
+        .call_json(
+            "create_cross_test",
+            json!({"folder": "pq", "steps": steps,
+                "validation": {"verifies": ["REQ-001"], "phase": "PQ", "expected": "Unique."}}),
+        )
+        .await;
+    assert_eq!(v["written"], true, "{v}");
+    let col = d.path().join("collections/tests/pq");
+    let mut files: Vec<String> = std::fs::read_dir(&col)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            "03-plain.req.toml",
+            "folder.toml",
+            "pq-01-order-a.req.toml",
+            "pq-02-order-b.req.toml"
+        ]
+    );
+    let b = std::fs::read_to_string(col.join("pq-02-order-b.req.toml")).unwrap();
+    assert!(b.contains("!= str(pm.variables.get"), "{b}");
+
+    let w = s
+        .call_json(
+            "create_test_case",
+            json!({"folder": "pq", "name": "Check the dashboard", "instructions": "Look.",
+                "validation": {"verifies": ["REQ-001"], "phase": "PQ", "expected": "Shown."}}),
+        )
+        .await;
+    assert_eq!(w["seq"], 4, "{w}");
+    let w2 = s
+        .call_json(
+            "create_test_case",
+            json!({"folder": "pq", "name": "Early look", "instructions": "Look.", "seq": 0,
+                "validation": {"verifies": ["REQ-001"], "phase": "PQ", "expected": "Shown."}}),
+        )
+        .await;
+    assert_eq!(w2["seq"], 0);
+    let c = rigel_model::fs::load_collection(&d.path().join("collections/tests")).unwrap();
+    let order: Vec<String> = c
+        .flatten()
+        .iter()
+        .map(|(_, i)| i.request.name.clone())
+        .collect();
+    assert_eq!(order.last().unwrap(), "Check the dashboard", "{order:?}");
+    assert_eq!(order[0], "Early look", "{order:?}");
+
+    s.call_json(
+        "add_requirement",
+        json!({"text": "Audit trail.", "risk": "high"}),
+    )
+    .await;
+    s.call_json(
+        "create_test_case",
+        json!({"folder": "pq", "name": "Audit by eye", "instructions": "Look.",
+            "validation": {"verifies": ["REQ-002"], "phase": "PQ", "expected": "Shown."}}),
+    )
+    .await;
+    let r = s.call_json("validate", json!({})).await;
+    assert!(r["warnings"].as_u64().unwrap() >= 1, "{r}");
+
+    let o = s
+        .call_json(
+            "set_env_var",
+            json!({"env": "qa", "key": "region", "value": "eu-west-1", "description": "AWS region"}),
+        )
+        .await;
+    assert_eq!(o["created_environment"], true, "{o}");
+    let t = std::fs::read_to_string(d.path().join("environments/qa.toml")).unwrap();
+    assert!(t.contains("eu-west-1"), "{t}");
+    for args in [
+        json!({"env": "qa", "key": "api_token", "value": "x"}),
+        json!({"env": "qa", "key": "note", "value": "ghp_x9Qm2LkR7vTn4YbZ1cWd8SeUf3HjA6PoGiXa"}),
+        json!({"env": "prod", "key": "region", "value": "eu"}),
+    ] {
+        let (t, err) = s.call("set_env_var", args).await;
+        assert!(err, "{t}");
+        assert!(
+            !t.contains("ghp_x9Qm2LkR7vTn4YbZ1cWd8SeUf3HjA6PoGiXa"),
+            "{t}"
+        );
+    }
+    let (t, _) = s
+        .call(
+            "set_env_var",
+            json!({"env": "qa", "key": "db_password", "value": "x"}),
+        )
+        .await;
+    assert!(
+        t.contains("rigel secrets") && t.contains("RIGEL_SECRET_"),
+        "{t}"
+    );
+    let ov = s.call_json("project_overview", json!({})).await;
+    assert!(ov.to_string().contains("region"), "{ov}");
+
+    let g = s.call_json("validation_guide", json!({})).await;
+    let g = g["guide"].as_str().unwrap();
+    for n in [
+        "set_env_var",
+        "--trust-project",
+        "not_equals_var",
+        "freezes",
+    ] {
+        assert!(g.contains(n), "{n}");
+    }
+}

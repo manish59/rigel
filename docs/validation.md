@@ -43,6 +43,35 @@ after the server restarts with `--trust-project`), `add_requirement`, `create_te
 phase), and stops for your review. Replies after a create call carry only a short summary of
 the traceability problems touching the new item; the full list is the `traceability` tool.
 
+## Ordering, trust, environment variables and freezing (for agents)
+
+**Order of steps.** Folders run by `folder.toml` `seq` (`set_folder_order` or `folder_order`: IQ 1,
+OQ 2, PQ 3), and inside a folder items run by item `seq`, ties by name. `create_test_case`
+appends: a new item gets the next `seq` after everything in its folder, so creation order is run
+order. Create the automated steps first and a manual step that checks their result after them,
+or pass `seq` (for example 10, 20, 30) to place one. `create_cross_test` runs its steps in the
+order given.
+
+**Trust.** A project created in-session (`create_project`) is untrusted: its scripts do not run
+and `run_protocol` and `protocol_status` are refused. The user restarts the MCP server with
+`--trust-project`, for example by `rigel mcp install --client <x> --scope project --trust
+--write`, and approves each protocol run in the chat.
+
+**Environment variables.** `set_env_var` (env, key, value, optional description) writes a plain
+variable into `environments/<env>.toml` and creates the environment when missing. It refuses
+secret-looking keys or values, secret variables and production environments. Secrets are never
+written by an agent: the person stores them in the vault/keychain with the Rigel app or
+`rigel secrets`, and CI supplies `RIGEL_SECRET_*`. `project_overview` lists variable names (and
+`secret_variables`) without values.
+
+**Assertions.** `create_cross_test` steps accept `expect` entries `equals`, `not_equals`,
+`equals_var`, `not_equals_var` (compare with a value saved by an earlier step, for example two
+order ids that must differ), `contains` and `exists`. `validate` also reports the project-level
+traceability warnings that `rigel validate` shows.
+
+**Freezing.** A person freezes the reviewed protocol (`rigel protocol freeze`, or the Requirements
+screen). Agents cannot freeze; they can only read `protocol_status`.
+
 ## Project files
 
 * `requirements.toml`: `[[requirement]]` with `id`, `text`, `risk`.

@@ -86,11 +86,26 @@ What the assistant does, in order:
 2. `create_project` if needed, then `add_requirement` for each requirement.
 3. `create_test_case` for each test (automated, or manual with `instructions`), always with
    `verifies`, `phase` and `expected` (`create_cross_test` takes the same). IQ, OQ and PQ go in
-   their own folders, and `set_folder_order` makes them run in that order.
+   their own folders, and `set_folder_order` makes them run in that order. Inside a folder a
+   new item is appended after the existing ones (creation order is run order); pass `seq` to
+   place a manual step elsewhere.
 4. `traceability` and `validate`: every requirement covered, no problems.
 5. Runs one test at a time against a non-production environment to see that it can pass,
    and uses `prove` to see that it can fail.
 6. Stops, and tells you to open a pull request.
+
+Good to know:
+
+* A project created in the session is untrusted. `run_protocol` and `protocol_status` need
+  you to restart the MCP server with `--trust-project`, for example with
+  `rigel mcp install --client <x> --scope project --trust --write`.
+* `set_env_var` writes plain variables (URLs, ids, regions) into an environment file. It
+  refuses anything that looks like a secret and production environments. Secrets go in the
+  vault with the app or `rigel secrets`, or `RIGEL_SECRET_*` in CI.
+* Assertions can compare with a saved value (`equals_var`) or require a difference
+  (`not_equals`, `not_equals_var`).
+* `validate` shows the same traceability warnings as `rigel validate`.
+* A person freezes the protocol; the assistant can only read `protocol_status`.
 
 ## Review it like code
 
