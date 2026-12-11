@@ -291,6 +291,58 @@ key = "{{order_id}}"
 
 For producing, set `key` and `value` under `[kafka]` and leave out `[kafka.consume]`.
 
+## Validation protocols: requirements, `[validation]`, manual steps
+
+For regulated systems (GxP, SOX) a project lists what the system must do and links each test
+to those requirements. A person approves the files in a pull request; Rigel reports what is
+covered. Everything is plain text in the project.
+
+`requirements.toml` at the project root:
+
+```toml
+[[requirement]]
+id = "REQ-001"                 # unique; tests cite it
+text = "Orders table never holds two rows with the same order_id."
+risk = "high"                  # low | medium | high (required)
+source = "URS v2 §4.1"         # optional free text
+```
+
+Any item (`*.req.toml`, including `db`, `message` and `kafka` kinds) may carry a `[validation]`
+table:
+
+```toml
+[validation]
+verifies = ["REQ-001"]         # requirement ids
+risk = "high"                  # optional: low | medium | high
+phase = "OQ"                   # optional: IQ | OQ | PQ
+expected = "Query returns zero duplicate order_id values."   # plain English
+```
+
+A **manual step** is a person's task, never sent by Rigel. Name the file `*.manual.toml`
+(`kind = "manual"` is implied; it may also be set in a `*.req.toml`):
+
+```toml
+# collections/finance/05-check-dashboard.manual.toml
+kind = "manual"
+name = "Dashboard shows yesterday's totals"
+instructions = """
+1. Open the Finance dashboard in prod.
+2. Compare the total with the evidence from step 04.
+"""
+
+[validation]
+verifies = ["REQ-007"]
+phase = "PQ"
+expected = "Totals match to the cent."
+```
+
+`rigel run` lists a manual step as `manual — not run` (skipped, not a failure).
+`rigel validate` on a project root also checks traceability: an id in `verifies` that is not in
+`requirements.toml` is an error (`unknown-requirement`); a requirement no test verifies is a
+warning (`untested-requirement`); a high-risk requirement verified only by manual steps is a
+warning (`manual-only-high-risk`); a broken `requirements.toml` (bad risk, missing field,
+duplicate id) is an error (`requirements`) with its line.
+
 ## Scripts
 
 ```toml
@@ -571,4 +623,8 @@ row, `message` into the JSON payload (`$key` and `$body` for the key and raw bod
 | `params-count` | Placeholders and `params` disagree, or the wrong placeholder style for the driver. |
 | `missing-variable` | A `{{name}}` no environment defines and no earlier step sets (error), or one some environments lack (warning). |
 | `secret` | A literal credential in a file. |
+| `requirements` | `requirements.toml` does not load: bad `risk`, missing `id`/`text`/`risk`, duplicate id (error, with line). |
+| `unknown-requirement` | A `[validation] verifies` id that is not in `requirements.toml` (error). |
+| `untested-requirement` | A requirement no test verifies (warning). |
+| `manual-only-high-risk` | A high-risk requirement checked only by manual steps (warning). |
 | `project` | No project, no environment, or the selected environment does not exist. |

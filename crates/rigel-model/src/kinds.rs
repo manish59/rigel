@@ -35,6 +35,8 @@ pub enum RequestKind {
     Db,
     /// Send an e-mail through an SMTP connection (`[mail]`).
     Mail,
+    /// A step a person performs and records by hand (`*.manual.toml`); never sent.
+    Manual,
 }
 
 impl RequestKind {
@@ -61,6 +63,7 @@ impl RequestKind {
             Self::Message => "MSG",
             Self::Db => "DB",
             Self::Mail => "MAIL",
+            Self::Manual => "MANUAL",
         })
     }
 
@@ -78,6 +81,7 @@ impl RequestKind {
             Self::Message => "message",
             Self::Db => "db",
             Self::Mail => "mail",
+            Self::Manual => "manual",
         }
     }
 

@@ -27,6 +27,14 @@ pub const FOLDER_FILE: &str = "folder.toml";
 pub const ENV_DIR: &str = "environments";
 pub const REQUEST_EXT: &str = ".req.toml";
 
+/// Extension of a manual step (`kind = "manual"`, ADR 0041); loads like a `*.req.toml`.
+pub const MANUAL_EXT: &str = ".manual.toml";
+
+/// True when a file name is an item file (`*.req.toml` or `*.manual.toml`).
+pub fn is_item_file(name: &str) -> bool {
+    name.ends_with(REQUEST_EXT) || name.ends_with(MANUAL_EXT)
+}
+
 /// Extension of the earlier realtime connection files, still read.
 pub const LEGACY_WS_EXT: &str = ".ws.toml";
 
@@ -234,7 +242,7 @@ fn basic_code_blocks(text: &str) -> Vec<(usize, usize, String)> {
     found
 }
 
-fn write_text(path: &Path, text: &str) -> Result<(), FsError> {
+pub(crate) fn write_text(path: &Path, text: &str) -> Result<(), FsError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|source| FsError::Io {
             path: parent.to_owned(),
@@ -438,7 +446,7 @@ fn plan_folder(
                 continue;
             }
             items.push(Item::Folder(plan_folder(root, &path, false, jobs)?));
-        } else if name.ends_with(REQUEST_EXT) || name.ends_with(LEGACY_WS_EXT) {
+        } else if is_item_file(&name) || name.ends_with(LEGACY_WS_EXT) {
             let legacy_stem = name.strip_suffix(LEGACY_WS_EXT).map(str::to_owned);
             items.push(Item::Request(RequestItem {
                 path: rel(root, &path),
@@ -488,7 +496,19 @@ fn parse_request(job: &Job, text: &str) -> Result<Request, FsError> {
         Some(stem) => toml::from_str::<crate::kinds::LegacyConnection>(text)
             .map_err(err)?
             .into_request(stem),
-        None => toml::from_str(text).map_err(err)?,
+        None => {
+            let mut r: Request = toml::from_str(text).map_err(err)?;
+            // A `*.manual.toml` is a manual step even when `kind` is left out.
+            if r.kind.is_http()
+                && job
+                    .path
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().ends_with(MANUAL_EXT))
+            {
+                r.kind = crate::RequestKind::Manual;
+            }
+            r
+        }
     })
 }
 

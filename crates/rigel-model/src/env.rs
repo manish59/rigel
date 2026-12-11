@@ -337,7 +337,7 @@ pub fn plan_request_rename(
                         stack.push(e.path());
                     }
                 } else if ft.is_file()
-                    && name.ends_with(crate::fs::REQUEST_EXT)
+                    && crate::fs::is_item_file(&name)
                     && uses_placeholder(&e.path(), old)
                 {
                     files.push(e.path());

@@ -78,7 +78,12 @@ impl CliPrinter {
         );
 
         if r.skipped {
-            println!("  {}", self.yellow("skipped"));
+            let why = if r.status_text.is_empty() {
+                "skipped"
+            } else {
+                r.status_text.as_str()
+            };
+            println!("  {}", self.yellow(why));
         } else if r.method == "TEST" {
             // A code-first test file: its tests are the content.
         } else {

@@ -832,6 +832,21 @@ async fn execute_request_inner(
         steps: vec![],
         failure: None,
     };
+    // A manual step is done by a person (ADR 0041): never sent, reported as skipped.
+    if req.kind == rigel_model::RequestKind::Manual {
+        result.skipped = true;
+        result.status_text = "manual — not run".into();
+        result.console.push(rigel_script::ConsoleLine {
+            level: "info".into(),
+            message: "manual — not run".into(),
+            source: None,
+        });
+        return Exec {
+            result,
+            flow: Flow::Next,
+            response: None,
+        };
+    }
     p.log.note_secrets(&p.secret_keys, vars);
     let mut next: Option<NextRequest> = None;
     let mut skip = false;

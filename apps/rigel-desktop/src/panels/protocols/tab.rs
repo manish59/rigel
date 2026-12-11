@@ -188,7 +188,10 @@ macro_rules! each {
 impl ProtoView {
     /// True for kinds a tab hosts through this module.
     pub fn hosts(kind: RequestKind) -> bool {
-        !matches!(kind, RequestKind::Http | RequestKind::Graphql)
+        !matches!(
+            kind,
+            RequestKind::Http | RequestKind::Graphql | RequestKind::Manual
+        )
     }
 
     /// A fresh idle view for `kind`.
@@ -211,7 +214,7 @@ impl ProtoView {
                 ProtoView::Messaging(cx.new(|cx| MessagingView::new(tz, window, cx)))
             }
             RequestKind::Mail => ProtoView::Mail(cx.new(|cx| MailView::new(tz, window, cx))),
-            RequestKind::Db | RequestKind::Http | RequestKind::Graphql => {
+            RequestKind::Db | RequestKind::Http | RequestKind::Graphql | RequestKind::Manual => {
                 ProtoView::Db(cx.new(|cx| DatabaseView::new(window, cx)))
             }
         }

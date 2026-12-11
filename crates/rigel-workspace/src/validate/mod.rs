@@ -234,7 +234,7 @@ fn validate_file(file: &Path) -> Report {
                 v.check_collection_file(file, &text);
             } else if name == rigel_model::fs::FOLDER_FILE {
                 v.check_folder_file(file, &text);
-            } else if name.ends_with(rigel_model::fs::REQUEST_EXT) {
+            } else if rigel_model::fs::is_item_file(&name) {
                 v.check_item(file, &text);
             } else if parent.as_deref() == Some(rigel_model::fs::ENV_DIR) {
                 v.check_env_file(file, &text);
@@ -1006,6 +1006,21 @@ impl Validator {
             RequestKind::Message => self.check_message(file, text, &r),
             RequestKind::Kafka => self.check_kafka(file, text, &r),
             RequestKind::Mail => self.check_mail(file, text, &r),
+            RequestKind::Manual
+                if r.instructions
+                    .as_deref()
+                    .is_none_or(|i| i.trim().is_empty()) =>
+            {
+                self.push(
+                    Level::Error,
+                    code::KIND,
+                    file,
+                    line_of(text, "kind"),
+                    "a `kind = \"manual\"` item needs `instructions`".into(),
+                    "add `instructions = \"\"\"1. Open the dashboard ...\"\"\"` (the steps a person follows)"
+                        .into(),
+                );
+            }
             _ => {}
         }
         // Variables the item uses (scripts and docs excluded: scripts read them by name).
@@ -1328,7 +1343,7 @@ fn sorted_files(dir: &Path, ext: &str) -> Vec<PathBuf> {
 
 fn is_item(p: &Path) -> bool {
     p.file_name()
-        .is_some_and(|n| n.to_string_lossy().ends_with(rigel_model::fs::REQUEST_EXT))
+        .is_some_and(|n| rigel_model::fs::is_item_file(&n.to_string_lossy()))
 }
 
 /// `rigel.toml`, every `folder.toml` and every item, in walk order. Same folders as the
@@ -1368,7 +1383,7 @@ fn walk_collection(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
             walk_collection(root, &path, out);
         } else if (is_root && name == rigel_model::fs::COLLECTION_FILE)
             || (!is_root && name == rigel_model::fs::FOLDER_FILE)
-            || name.ends_with(rigel_model::fs::REQUEST_EXT)
+            || rigel_model::fs::is_item_file(&name)
         {
             out.push(path);
         }

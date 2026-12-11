@@ -7,7 +7,7 @@ use std::fs::FileType;
 use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
-use rigel_model::fs::{ENV_DIR, FOLDER_FILE, FsError, REQUEST_EXT};
+use rigel_model::fs::{ENV_DIR, FOLDER_FILE, FsError};
 use rigel_model::{FolderMeta, Item};
 use serde::de::DeserializeOwned;
 
@@ -137,7 +137,7 @@ where
                     return Ok(None);
                 }
                 Ok(Some(Node::Dir(Box::new(d))))
-            } else if name.ends_with(REQUEST_EXT) {
+            } else if rigel_model::fs::is_item_file(&name) {
                 let rel = rel(root, path);
                 let value = leaf(path, &rel)?;
                 Ok(Some(Node::Req(value)))
