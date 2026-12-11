@@ -79,7 +79,7 @@ The evidence folder defaults to `<project>/.rigel/evidence/<UTC time>-<short com
 
 | File | Content |
 |---|---|
-| `evidence.json` | protocol, commit, `clean_tree`, `dry_run` and its reason, personal overlay, policy file hash, environment, tester, `executed_via` (only when an MCP client started the run: `mcp:<client> <version> session <id>`; absent for a run the tester started directly), start/end (UTC), tool version, steps, setup, deviations, traceability |
+| `evidence.json` | protocol, commit, `clean_tree`, `dry_run` and its reason, personal overlay, `frozen_tag` / `latest_freeze_tag` / `changed_since_freeze`, policy file hash, environment, tester, `executed_via` (only when an MCP client started the run: `mcp:<client> <version> session <id>`; absent for a run the tester started directly), start/end (UTC), tool version, steps, setup, deviations, traceability |
 | `report.html` | self-contained, printable report (inline CSS, content-security-policy, no external assets): header, traceability matrix, steps, setup steps, deviations, hash of `evidence.json` |
 | `captures/<n>-<step>.json` | request (method, URL, masked headers, body up to 64 KiB) and response (headers, body up to 256 KiB) of each automated step, secrets masked |
 | `log.jsonl` | append-only record of every write (what, who, when) |
@@ -101,6 +101,62 @@ says `"dry_run": true` and the report shows **DRY RUN - NOT EVIDENCE (reason)** 
 
 The evidence also records whether `.rigel/policy.toml` exists and its SHA-256. Commit first,
 use a clean checkout without personal overlays, then run, to produce evidence.
+
+## Freezing a protocol
+
+An AI assistant can draft the requirements and tests, but a person approves them. The approval
+is a **freeze**: an annotated git tag on the reviewed commit. Rigel uses your own `git`, only
+creates tags, and never pushes.
+
+```sh
+rigel protocol freeze <project> --tag protocol-v1 [--message "approved by QA, ticket 123"]
+rigel protocol status <project>
+```
+
+`freeze` refuses (and lists every reason) unless the working tree is clean (`.rigel/` aside, as
+for a dry run), the tag does not exist yet, the project validates and every requirement has a
+test (an unknown requirement id in a test also blocks it). The tag name follows
+`git check-ref-format`, uses only letters, digits and `. _ - /`, and may not start with `-` or be `HEAD`. Then it creates the annotated tag on `HEAD`.
+The tag message carries a marker line and the facts of the freeze:
+
+```
+approved by QA, ticket 123
+
+Rigel-Protocol-Freeze: 1
+Requirements: 12
+Tests: 30
+Protocol-SHA256: <sha256 over the git blob ids of requirements.toml, the collection files and the test files>
+```
+
+It prints `git push origin refs/tags/protocol-v1`; publish the tag yourself. On GitHub, add a tag
+protection rule (or a ruleset) for the tag names you use and publish a release from the tag:
+that makes the freeze tamper-resistant, because a local tag can be moved.
+
+The flow: the AI drafts (a branch) -> people review the pull request -> merge ->
+`rigel protocol freeze --tag protocol-v1` on the merge commit -> push the tag -> protected
+tags on GitHub -> every run records the tag.
+
+`status` compares `HEAD` with the freeze tag on it, or else the newest freeze tag (by tagger
+date) that is an ancestor of `HEAD`. Only annotated tags with the marker line count. It shows
+whether `HEAD` is that tag and the requirement and test files changed since it (committed,
+uncommitted, deleted), or `Never frozen`. A tag whose stored digest no longer matches the
+protocol is reported as not frozen. Freezing and `status` run `git` in the project, which reads the
+repository's configuration, so the project must be trusted (`rigel trust`, or `--trust`).
+
+In the evidence:
+
+* `evidence.json` has `frozen_tag` (a freeze tag pointing at the run's commit, else `null`),
+  `latest_freeze_tag` and `changed_since_freeze`.
+* `report.html` shows **Frozen protocol: <tag>**, or **Not frozen: this commit has no freeze
+  tag** with the latest tag and the changed files.
+* `rigel protocol verify` prints `frozen protocol: <tag>`.
+* `evidence.json` also records `frozen_tag_object` (the tag object id) and `frozen_sha256` (the stored digest); a mismatch with the protocol at run time is flagged.
+* `rigel protocol run --require-frozen` refuses to run when the commit has no freeze tag, the tree is not clean, protocol files changed since the tag or the digest does not match.
+
+The desktop Requirements screen shows the same status (`Frozen: <tag>`, `Changed since <tag>:
+N files`, `Never frozen`) with a **Freeze...** button, and the evidence screen shows the tag.
+The MCP server has a read-only `protocol_status` tool; agents cannot freeze, because the
+freeze is the human approval.
 
 ## `rigel protocol sign-step`
 

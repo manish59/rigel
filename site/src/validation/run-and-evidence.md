@@ -12,6 +12,9 @@ If any of that is not true, Rigel still runs, but labels the result **DRY RUN - 
 and says why: uncommitted changes, not a git repository, git missing, or a personal overlay
 applied. Use dry runs to rehearse.
 
+A run also records whether the commit is **frozen** (see [Freeze the approved
+protocol](freeze.md)). `rigel protocol run --require-frozen` refuses to run without a freeze tag.
+
 ## Run it
 
 ```sh

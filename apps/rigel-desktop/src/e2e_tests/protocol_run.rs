@@ -67,8 +67,9 @@ fn open<'a>(
     let (view, cx) = open_view(cx, |_, _| RequirementsView::new());
     cx.update(|_, a| {
         view.update(a, |r, cx| {
-            r.set_context(ctx(trusted), cx);
+            // As the host does: the project first, then its trust.
             r.set_project(Some(root.to_owned()), cx);
+            r.set_context(ctx(trusted), cx);
         })
     });
     wait_until(cx, "the requirements", |c| {
@@ -216,4 +217,139 @@ fn an_untrusted_project_does_not_run(cx: &mut TestAppContext) {
     wait_until(cx, "the evidence", |c| {
         view.read_with(c, |r, _| r.shown_evidence().is_some())
     });
+}
+
+fn run_git(root: &Path, args: &[&str]) -> bool {
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+#[gpui::test]
+fn a_protocol_is_frozen_from_the_screen(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    project(&root, "http://127.0.0.1:9");
+    write(
+        &root,
+        "02-totals.manual.toml",
+        "name = \"Totals\"\nkind = \"manual\"\ninstructions = \"Open the dashboard.\"\n\n\
+         [validation]\nverifies = [\"REQ-2\"]\nexpected = \"Totals match.\"\n",
+    );
+    let (view, cx) = open(cx, &root, true);
+    wait_until(cx, "the freeze status", |c| {
+        view.read_with(c, |r, _| r.freeze_status().is_some())
+    });
+
+    // Not a git repository yet: the freeze is refused in words.
+    cx.update(|w, a| {
+        view.update(a, |r, cx| {
+            r.open_freeze_form(w, cx);
+            r.type_freeze("protocol-v1", "approved", w, cx);
+            r.submit_freeze(cx);
+        })
+    });
+    wait_until(cx, "the refusal", |c| {
+        view.read_with(c, |r, _| !r.freeze_reasons().is_empty())
+    });
+    assert!(view.read_with(cx, |r, _| r.freeze_reasons()[0].contains("git")));
+    cx.update(|_, a| view.update(a, |r, cx| r.close_freeze_form(cx)));
+
+    // Commit it (skip quietly when git is missing), then freeze.
+    if !run_git(&root, &["init", "-q"]) {
+        return;
+    }
+    for (k, v) in [
+        ("user.name", "T"),
+        ("user.email", "t@example.com"),
+        ("commit.gpgsign", "false"),
+        ("tag.gpgsign", "false"),
+    ] {
+        assert!(run_git(&root, &["config", k, v]));
+    }
+    assert!(run_git(&root, &["add", "-A"]));
+    assert!(run_git(&root, &["commit", "-q", "-m", "protocol"]));
+    cx.update(|w, a| {
+        view.update(a, |r, cx| {
+            r.refresh_freeze(cx);
+            r.open_freeze_form(w, cx);
+            r.type_freeze("protocol-v1", "approved", w, cx);
+            r.submit_freeze(cx);
+        })
+    });
+    wait_until(cx, "the freeze", |c| {
+        view.read_with(c, |r, _| r.freeze_done().is_some())
+    });
+    wait_until(cx, "the frozen status", |c| {
+        view.read_with(c, |r, _| r.freeze_status().is_some_and(|s| s.is_frozen()))
+    });
+    assert_eq!(
+        view.read_with(cx, |r, _| r.freeze_status().unwrap().headline()),
+        "Frozen: protocol-v1"
+    );
+
+    // A run on the frozen commit shows the tag in its evidence.
+    cx.update(|w, a| {
+        view.update(a, |r, cx| {
+            r.open_run_dialog(w, cx);
+            r.set_tester("Ada Tester", w, cx);
+            r.start_run(cx);
+        })
+    });
+    wait_until(cx, "the evidence", |c| {
+        view.read_with(c, |r, _| r.shown_evidence().is_some())
+    });
+    let tag = view.read_with(cx, |r, _| r.shown_evidence().unwrap().frozen_tag.clone());
+    assert_eq!(tag.as_deref(), Some("protocol-v1"));
+}
+
+/// Trust belongs to one project: after switching to an untrusted one, git is not run there
+/// (a repository's `core.fsmonitor` would execute) and the Freeze card refuses.
+#[cfg(unix)]
+#[gpui::test]
+fn an_untrusted_project_never_runs_git(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("a");
+    let b = tmp.path().join("b");
+    project(&a, "http://127.0.0.1:9");
+    project(&b, "http://127.0.0.1:9");
+    if !run_git(&b, &["init", "-q"]) {
+        return;
+    }
+    let mark = tmp.path().join("fsmonitor-ran");
+    let hook = tmp.path().join("hook.sh");
+    std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", mark.display())).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(run_git(
+        &b,
+        &["config", "core.fsmonitor", &hook.display().to_string()]
+    ));
+
+    let (view, cx) = open(cx, &a, true);
+    wait_until(cx, "the freeze status", |c| {
+        view.read_with(c, |r, _| r.freeze_status().is_some())
+    });
+    // The host opens B and only then pushes B's trust (here: untrusted).
+    cx.update(|_, a_| {
+        view.update(a_, |r, cx| {
+            r.set_project(Some(b.clone()), cx);
+            r.set_context(ctx(false), cx);
+        })
+    });
+    cx.update(|w, a_| {
+        view.update(a_, |r, cx| {
+            r.open_freeze_form(w, cx);
+            r.type_freeze("v1", "", w, cx);
+            r.submit_freeze(cx);
+        })
+    });
+    cx.run_until_parked();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |r, _| r.freeze_status().is_none()));
+    assert!(!mark.exists(), "git ran in an untrusted project");
 }
