@@ -234,6 +234,7 @@ async fn run_cmd(
                 "dry_run_reason": ev.dry_run_reason,
                 "frozen_tag": ev.frozen_tag,
                 "changed_since_freeze": ev.changed_since_freeze,
+                "frozen_digest_mismatch": ev.frozen_digest_mismatch,
                 "pending": ev.pending(),
                 "fingerprint": run.fingerprint,
                 "policy_refused": refused.len(),
@@ -271,10 +272,7 @@ fn print_summary(ev: &Evidence) {
                 .unwrap_or("uncommitted changes")
         );
     }
-    match &ev.frozen_tag {
-        Some(t) => println!("Frozen protocol: {t}"),
-        None => println!("Not frozen: this commit has no freeze tag"),
-    }
+    println!("{}", ev.freeze_line().1);
     for s in &ev.steps {
         let mark = match s.result {
             StepResult::Pass => "pass   ",
@@ -419,14 +417,19 @@ async fn status_cmd(project: PathBuf, trust: bool, json: bool) -> Result<bool, S
         return Ok(true);
     }
     println!("{}", s.headline());
+    if let Some(e) = &s.error {
+        eprintln!("warning: {e}");
+    }
     if let Some(l) = &s.latest {
         println!("latest freeze tag: {} ({})", l.name, l.commit);
         if let Some(h) = &s.head {
             println!(
                 "HEAD {}: {}",
                 h.chars().take(12).collect::<String>(),
-                if s.frozen_tag.is_some() {
+                if s.is_frozen() {
                     "is frozen"
+                } else if s.frozen_tag.is_some() {
+                    "has the freeze tag but the protocol changed"
                 } else {
                     "is not the frozen commit"
                 }

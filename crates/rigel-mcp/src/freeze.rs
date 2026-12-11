@@ -39,7 +39,9 @@ impl RigelMcp {
     ) -> Result<Value, String> {
         let root = self.resolve_write_root(a.collection.as_deref())?;
         let project = authoring::project_root(&root);
-        if self.inner.cfg.trust_for(&root) != Trust::Full {
+        if self.inner.cfg.trust_for(&root) != Trust::Full
+            || self.inner.cfg.trust_for(&project) != Trust::Full
+        {
             call.decision = "deny: project not trusted".into();
             return Err(format!(
                 "protocol_status is only available in trusted projects: git reads the \
@@ -58,6 +60,8 @@ impl RigelMcp {
         call.redactor = red;
         Ok(json!({
             "frozen": s.is_frozen(),
+            "digest_mismatch": s.digest_mismatch,
+            "error": s.error,
             "summary": s.headline(),
             "head": s.head,
             "frozen_tag": s.frozen_tag,

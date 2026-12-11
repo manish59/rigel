@@ -215,7 +215,17 @@ pub struct Evidence {
     /// commit is not frozen.
     #[serde(default)]
     pub frozen_tag: Option<String>,
-    /// The newest freeze tag of the repository, even when it is not this commit.
+    /// The tag object id of that freeze tag (it changes if the tag is moved).
+    #[serde(default)]
+    pub frozen_tag_object: Option<String>,
+    /// The protocol digest stored in that freeze tag.
+    #[serde(default)]
+    pub frozen_sha256: Option<String>,
+    /// The protocol on disk does not match the digest stored in the freeze tag.
+    #[serde(default)]
+    pub frozen_digest_mismatch: bool,
+    /// The freeze tag this run is compared with: the one on this commit, else the newest
+    /// that is an ancestor of it.
     #[serde(default)]
     pub latest_freeze_tag: Option<String>,
     /// Requirement and test files changed since the newest freeze tag (committed or not).
@@ -252,6 +262,47 @@ pub struct Evidence {
 }
 
 impl Evidence {
+    /// Whether the run is on a frozen protocol, and one plain line saying so: `Frozen
+    /// protocol: <tag>`, the same with what changed since, or `Not frozen`.
+    pub fn freeze_line(&self) -> (bool, String) {
+        let Some(t) = &self.frozen_tag else {
+            return (
+                false,
+                "Not frozen: this commit has no freeze tag".to_owned(),
+            );
+        };
+        let mut problems = Vec::new();
+        if !self.changed_since_freeze.is_empty() {
+            let shown: Vec<&str> = self
+                .changed_since_freeze
+                .iter()
+                .take(5)
+                .map(String::as_str)
+                .collect();
+            let more = self.changed_since_freeze.len() - shown.len();
+            problems.push(format!(
+                "files changed since: {}{}",
+                shown.join(", "),
+                if more > 0 {
+                    format!(" and {more} more")
+                } else {
+                    String::new()
+                }
+            ));
+        }
+        if self.frozen_digest_mismatch {
+            problems.push("the protocol does not match the digest stored in the tag".to_owned());
+        }
+        if problems.is_empty() {
+            (true, format!("Frozen protocol: {t}"))
+        } else {
+            (
+                false,
+                format!("Frozen protocol: {t}, but {}", problems.join("; ")),
+            )
+        }
+    }
+
     /// Recompute `deviations` and `traceability` from `steps` and `setup`.
     pub fn refresh(&mut self) {
         let mut devs: Vec<Deviation> = self
@@ -785,17 +836,38 @@ fn plan(o: &ProtocolOptions) -> Result<Plan, String> {
 
     let git = git_state(&o.root);
     let freeze = crate::freeze::status(&o.root);
-    if o.require_frozen && freeze.frozen_tag.is_none() {
-        return Err(match &freeze.latest {
-            Some(l) => format!(
-                "this commit has no freeze tag (the latest is `{}`): freeze it with \
+    if o.require_frozen {
+        let mut why = Vec::new();
+        if let Some(e) = freeze.git_error.as_ref().or(freeze.error.as_ref()) {
+            why.push(format!("git could not tell: {e}"));
+        } else if freeze.frozen_tag.is_none() {
+            why.push(match &freeze.latest {
+                Some(l) => format!(
+                    "this commit has no freeze tag (the latest before it is `{}`)",
+                    l.name
+                ),
+                None => "this commit has no freeze tag".to_owned(),
+            });
+        }
+        if !git.clean_tree && freeze.git_error.is_none() {
+            why.push("the tree has uncommitted changes".to_owned());
+        }
+        if freeze.frozen_tag.is_some() && !freeze.changed.is_empty() {
+            why.push(format!(
+                "protocol files changed since the freeze: {}",
+                freeze.changed.join(", ")
+            ));
+        }
+        if freeze.digest_mismatch {
+            why.push("the protocol does not match the digest stored in the tag".to_owned());
+        }
+        if !why.is_empty() {
+            return Err(format!(
+                "--require-frozen: {}. Freeze the approved commit with \
                  `rigel protocol freeze <project> --tag <name>`, or run without --require-frozen",
-                l.name
-            ),
-            None => "this commit has no freeze tag: freeze it with \
-                     `rigel protocol freeze <project> --tag <name>`, or run without --require-frozen"
-                .to_owned(),
-        });
+                why.join("; ")
+            ));
+        }
     }
     let policy_path = o.root.join(".rigel").join("policy.toml");
     let policy_file = std::fs::read(&policy_path).ok().map(|b| PolicyFile {
@@ -1026,6 +1098,9 @@ pub async fn run_protocol(o: ProtocolOptions) -> Result<ProtocolRun, String> {
         dry_run_reason,
         personal_overlay: p.overlay,
         frozen_tag: p.freeze.frozen_tag.clone(),
+        frozen_tag_object: p.freeze.frozen_object.clone(),
+        frozen_sha256: p.freeze.frozen_sha256.clone(),
+        frozen_digest_mismatch: p.freeze.digest_mismatch,
         latest_freeze_tag: p.freeze.latest.as_ref().map(|l| l.name.clone()),
         changed_since_freeze: p.freeze.changed.clone(),
         policy_file: p.policy_file.clone(),
@@ -1313,6 +1388,9 @@ pub struct VerifyReport {
     pub fingerprint: String,
     /// The freeze tag recorded in `evidence.json` (`None`: not frozen, or unreadable).
     pub frozen_tag: Option<String>,
+    /// One plain line about the freeze of the run (see [`Evidence::freeze_line`]); `None`
+    /// when `evidence.json` cannot be read as evidence.
+    pub freeze_line: Option<String>,
 }
 
 impl VerifyReport {
@@ -1347,13 +1425,8 @@ impl VerifyReport {
             let _ = writeln!(out, "ERROR    {f}");
         }
         let _ = writeln!(out, "fingerprint: {}", self.fingerprint);
-        match &self.frozen_tag {
-            Some(t) => {
-                let _ = writeln!(out, "frozen protocol: {t}");
-            }
-            None => {
-                let _ = writeln!(out, "frozen protocol: no (this commit has no freeze tag)");
-            }
+        if let Some(l) = &self.freeze_line {
+            let _ = writeln!(out, "{}", lower_first(l));
         }
         out
     }
@@ -1427,10 +1500,11 @@ pub fn verify(dir: &Path) -> Result<VerifyReport, String> {
         }
     }
     report.unsafe_entries.extend(bad);
-    report.frozen_tag = std::fs::read(dir.join(EVIDENCE_FILE))
+    let ev = std::fs::read(dir.join(EVIDENCE_FILE))
         .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|v| v.get("frozen_tag")?.as_str().map(str::to_owned));
+        .and_then(|b| serde_json::from_slice::<Evidence>(&b).ok());
+    report.frozen_tag = ev.as_ref().and_then(|e| e.frozen_tag.clone());
+    report.freeze_line = ev.map(|e| e.freeze_line().1);
     Ok(report)
 }
 
@@ -1675,6 +1749,14 @@ pub fn utc_rfc3339(t: SystemTime) -> String {
 fn utc_stamp(t: SystemTime) -> String {
     let (y, mo, d, h, mi, s) = civil(t);
     format!("{y:04}{mo:02}{d:02}T{h:02}{mi:02}{s:02}Z")
+}
+
+/// `Frozen protocol: x` -> `frozen protocol: x` (the verify output is lower-case).
+fn lower_first(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_lowercase().collect::<String>() + c.as_str())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

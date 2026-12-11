@@ -91,7 +91,9 @@ impl RequirementsView {
             self.form = None;
             self.confirm_delete = None;
             self.screen = protocol_ui::Screen::Main;
-            self.freeze = freeze_ui::FreezeUi::default();
+            // Trust belongs to the project: the host pushes the new project's after this.
+            self.ctx = ProtocolCtx::default();
+            self.freeze.reset();
         }
         self.project = root;
         self.error = None;

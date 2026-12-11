@@ -889,14 +889,12 @@ impl RequirementsView {
         col = col.child(
             crate::qa::idiv("ev-frozen")
                 .text_size(s(font::S))
-                .text_color(match &ev.frozen_tag {
-                    Some(_) => p.c(p.ok),
-                    None => p.c(p.warn),
+                .text_color(if ev.freeze_line().0 {
+                    p.c(p.ok)
+                } else {
+                    p.c(p.warn)
                 })
-                .child(match &ev.frozen_tag {
-                    Some(t) => format!("Frozen protocol: {t}"),
-                    None => "Not frozen: this commit has no freeze tag".to_owned(),
-                }),
+                .child(ev.freeze_line().1),
         );
         let dir = v.dir.clone();
         let fp = v.fingerprint.clone();

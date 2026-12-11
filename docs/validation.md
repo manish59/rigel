@@ -76,7 +76,7 @@ rigel protocol status <project>
 `freeze` refuses (and lists every reason) unless the working tree is clean (`.rigel/` aside, as
 for a dry run), the tag does not exist yet, the project validates and every requirement has a
 test (an unknown requirement id in a test also blocks it). The tag name follows
-`git check-ref-format` and may not start with `-`. Then it creates the annotated tag on `HEAD`.
+`git check-ref-format`, uses only letters, digits and `. _ - /`, and may not start with `-` or be `HEAD`. Then it creates the annotated tag on `HEAD`.
 The tag message carries a marker line and the facts of the freeze:
 
 ```
@@ -85,10 +85,10 @@ approved by QA, ticket 123
 Rigel-Protocol-Freeze: 1
 Requirements: 12
 Tests: 30
-Protocol-SHA256: <sha256 over requirements.toml and the test files>
+Protocol-SHA256: <sha256 over the git blob ids of requirements.toml, the collection files and the test files>
 ```
 
-It prints `git push origin protocol-v1`; publish the tag yourself. On GitHub, add a tag
+It prints `git push origin refs/tags/protocol-v1`; publish the tag yourself. On GitHub, add a tag
 protection rule (or a ruleset) for the tag names you use and publish a release from the tag:
 that makes the freeze tamper-resistant, because a local tag can be moved.
 
@@ -96,9 +96,11 @@ The flow: the AI drafts (a branch) -> people review the pull request -> merge ->
 `rigel protocol freeze --tag protocol-v1` on the merge commit -> push the tag -> protected
 tags on GitHub -> every run records the tag.
 
-`status` shows the newest freeze tag (by tag date, only annotated tags with the marker count),
-whether `HEAD` is that tag and the requirement and test files changed since it, committed or
-not, or `Never frozen`. Freezing and `status` run `git` in the project, which reads the
+`status` compares `HEAD` with the freeze tag on it, or else the newest freeze tag (by tagger
+date) that is an ancestor of `HEAD`. Only annotated tags with the marker line count. It shows
+whether `HEAD` is that tag and the requirement and test files changed since it (committed,
+uncommitted, deleted), or `Never frozen`. A tag whose stored digest no longer matches the
+protocol is reported as not frozen. Freezing and `status` run `git` in the project, which reads the
 repository's configuration, so the project must be trusted (`rigel trust`, or `--trust`).
 
 In the evidence:
@@ -108,7 +110,8 @@ In the evidence:
 * `report.html` shows **Frozen protocol: <tag>**, or **Not frozen: this commit has no freeze
   tag** with the latest tag and the changed files.
 * `rigel protocol verify` prints `frozen protocol: <tag>`.
-* `rigel protocol run --require-frozen` refuses to run when the commit has no freeze tag.
+* `evidence.json` also records `frozen_tag_object` (the tag object id) and `frozen_sha256` (the stored digest); a mismatch with the protocol at run time is flagged.
+* `rigel protocol run --require-frozen` refuses to run when the commit has no freeze tag, the tree is not clean, protocol files changed since the tag or the digest does not match.
 
 The desktop Requirements screen shows the same status (`Frozen: <tag>`, `Changed since <tag>:
 N files`, `Never frozen`) with a **Freeze...** button, and the evidence screen shows the tag.

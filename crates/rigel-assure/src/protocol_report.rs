@@ -72,40 +72,31 @@ pre{white-space:pre-wrap;margin:.2rem 0}\
 /// The freeze banner: the tag this commit carries, or that it carries none (with the latest
 /// tag and the protocol files changed since it).
 fn freeze_banner(h: &mut String, ev: &Evidence) {
-    match (&ev.frozen_tag, &ev.latest_freeze_tag) {
-        (Some(t), _) if ev.changed_since_freeze.is_empty() => {
-            let _ = writeln!(
+    if ev.frozen_tag.is_some() {
+        let (ok, line) = ev.freeze_line();
+        let class = if ok {
+            "banner frozen"
+        } else {
+            "banner notfrozen"
+        };
+        let _ = writeln!(h, "<div class=\"{class}\">{}</div>", esc(&line));
+        return;
+    }
+    let _ = write!(
+        h,
+        "<div class=\"banner notfrozen\">Not frozen: this commit has no freeze tag"
+    );
+    if let Some(l) = &ev.latest_freeze_tag {
+        let _ = write!(h, "<br>Latest freeze tag before it: {}", esc(l));
+        if !ev.changed_since_freeze.is_empty() {
+            let _ = write!(
                 h,
-                "<div class=\"banner frozen\">Frozen protocol: {}</div>",
-                esc(t)
-            );
-        }
-        (Some(t), _) => {
-            let _ = writeln!(
-                h,
-                "<div class=\"banner notfrozen\">Frozen protocol: {} (uncommitted changes since: {})</div>",
-                esc(t),
+                "<br>Changed since then: {}",
                 esc(&ev.changed_since_freeze.join(", "))
             );
         }
-        (None, latest) => {
-            let _ = write!(
-                h,
-                "<div class=\"banner notfrozen\">Not frozen: this commit has no freeze tag"
-            );
-            if let Some(l) = latest {
-                let _ = write!(h, "<br>Latest freeze tag: {}", esc(l));
-                if !ev.changed_since_freeze.is_empty() {
-                    let _ = write!(
-                        h,
-                        "<br>Changed since then: {}",
-                        esc(&ev.changed_since_freeze.join(", "))
-                    );
-                }
-            }
-            let _ = writeln!(h, "</div>");
-        }
     }
+    let _ = writeln!(h, "</div>");
 }
 
 /// Render the report for `ev`; `evidence_sha` is the SHA-256 of `evidence.json`.

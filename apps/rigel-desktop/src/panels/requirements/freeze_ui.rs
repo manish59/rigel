@@ -47,6 +47,16 @@ pub(crate) struct FreezeUi {
     generation: u64,
 }
 
+impl FreezeUi {
+    /// Forget everything about the previous project. The counter keeps growing, so an answer
+    /// still on its way for the old project is dropped.
+    pub(crate) fn reset(&mut self) {
+        let generation = self.generation + 1;
+        *self = Self::default();
+        self.generation = generation;
+    }
+}
+
 impl RequirementsView {
     /// Ask git for the freeze status, off the UI thread. Only for a trusted project: git
     /// reads the repository's configuration.
@@ -60,11 +70,14 @@ impl RequirementsView {
         if matches!(self.freeze.info, FreezeInfo::Unknown) {
             self.freeze.info = FreezeInfo::Checking;
         }
+        let asked = root.clone();
         let job = runtime().spawn_blocking(move || status(&root));
         cx.spawn(async move |this, cx| {
             let st = job.await.ok();
             this.update(cx, |t, cx| {
                 if t.freeze.generation == gen_
+                    && t.project.as_ref() == Some(&asked)
+                    && t.ctx.trusted
                     && let Some(st) = st
                 {
                     t.freeze.info = FreezeInfo::Known(Box::new(st));
@@ -109,10 +122,17 @@ impl RequirementsView {
         let Some(root) = self.project.clone() else {
             return;
         };
+        let trusted = self.ctx.trusted;
         let Some(f) = &mut self.freeze.form else {
             return;
         };
         if f.busy {
+            return;
+        }
+        if !trusted {
+            f.reasons =
+                vec!["Trust this project first: git reads the project's configuration.".into()];
+            cx.notify();
             return;
         }
         let tag = f.tag.read(cx).value().trim().to_owned();
@@ -124,6 +144,7 @@ impl RequirementsView {
         }
         f.reasons.clear();
         f.busy = true;
+        let asked = root.clone();
         let job = runtime().spawn_blocking(move || {
             freeze(
                 &root,
@@ -134,6 +155,9 @@ impl RequirementsView {
         cx.spawn(async move |this, cx| {
             let res = job.await;
             this.update(cx, |t, cx| {
+                if t.project.as_ref() != Some(&asked) {
+                    return;
+                }
                 match res {
                     Ok(Ok(out)) => {
                         t.freeze.form = None;

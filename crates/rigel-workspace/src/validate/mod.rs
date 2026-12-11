@@ -951,9 +951,16 @@ impl Validator {
         };
         // A bad `lang` is reported; the rest of the file is still checked.
         let patched = self.check_langs(file, text, &t);
-        let Some(r) = self.typed_as::<Request>(file, text, patched.as_deref(), &t) else {
+        let Some(mut r) = self.typed_as::<Request>(file, text, patched.as_deref(), &t) else {
             return;
         };
+        // The loader treats a `*.manual.toml` as a manual step even without `kind`.
+        if file
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().ends_with(rigel_model::fs::MANUAL_EXT))
+        {
+            r.kind = RequestKind::Manual;
+        }
         checks::script_sets(text, &mut self.run_set);
         self.run_set
             .extend(r.extract.iter().map(|x| x.name.clone()));
