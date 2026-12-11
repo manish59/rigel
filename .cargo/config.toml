@@ -1,0 +1,6 @@
+# The "future version of Rust will reject" note names crates deep inside gpui's dependency
+# tree (proc-macro-error2 via stacksafe-macro, block via the macOS graphics stack), not
+# Rigel's code, and it printed on every build. `cargo report future-incompatibilities` still
+# shows it on request; check it when updating gpui.
+[future-incompat-report]
+frequency = "never"

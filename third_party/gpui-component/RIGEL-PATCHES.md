@@ -40,3 +40,7 @@ Vendored from crates.io (Apache-2.0) and wired in through `[patch.crates-io]` in
    was longer than the line, and gpui's text system sliced past the end of the line and
    panicked (Rigel crashed on macOS, 2026-12-10). `placeholder_lines` now gives each line
    only the runs over its own bytes (test `test_placeholder_lines_give_each_line_only_its_runs`).
+
+7. `src/highlighter/highlighter.rs`, `src/highlighter/diagnostics.rs`: dropped `usize` from
+   the `use std::{...}` lists. It imported the deprecated `std::usize` module, so every
+   `usize::MAX` there warned "use of deprecated constant" when building Rigel.
