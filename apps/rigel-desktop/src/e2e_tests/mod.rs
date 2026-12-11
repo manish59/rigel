@@ -8,6 +8,7 @@
 
 mod autocomplete;
 mod autosave;
+mod compose_import;
 mod connections;
 mod database;
 mod disk_conflict;

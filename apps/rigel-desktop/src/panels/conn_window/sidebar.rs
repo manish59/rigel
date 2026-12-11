@@ -121,6 +121,15 @@ impl ConnWindow {
             )
             .on_click(cx.listener(|this, _, _, cx| this.test_all(cx)))
             .into_any_element(),
+            tool_btn(
+                "conn-import",
+                "import",
+                "Import from Docker Compose…",
+                false,
+                p,
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.start_compose(window, cx)))
+            .into_any_element(),
             tool_btn("conn-new", "plus", "New connection", false, p)
                 .on_click(cx.listener(|this, _, _, cx| this.show_picker(cx)))
                 .into_any_element(),
