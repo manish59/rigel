@@ -421,7 +421,7 @@ fn checks_py(step: &Step, base: &str, whole: &str, message: bool, out: &mut Stri
                 .join(", ");
             (
                 format!(
-                    "got is not None and all(pm.variables.get(v) is not None and str(got) != str(pm.variables.get(v)) for v in {})",
+                    "got is not None and str(got) != \"\" and all(pm.variables.get(v) not in (None, \"\") and str(got) != str(pm.variables.get(v)) for v in {})",
                     py_list(vars)
                 ),
                 format!("{label} differs from {shown}"),
@@ -472,6 +472,31 @@ fn step_item(n: usize, step: &Step, listen: &[String]) -> Result<Request, String
         return Err(format!("step {n}: `name` is required"));
     }
     for e in step.expect.iter().flatten() {
+        let conditions = [
+            e.equals.is_some(),
+            e.equals_var.is_some(),
+            e.not_equals.is_some(),
+            e.not_equals_var.is_some(),
+            e.distinct_from_vars.is_some(),
+            e.all_distinct_vars.is_some(),
+            e.contains.is_some(),
+            e.exists.is_some(),
+        ]
+        .into_iter()
+        .filter(|b| *b)
+        .count();
+        if conditions > 1 {
+            return Err(at(
+                "an `expect` entry takes one condition (equals, equals_var, not_equals, \
+                 not_equals_var, distinct_from_vars, all_distinct_vars, contains or exists); \
+                 use one entry per condition",
+            ));
+        }
+        if e.all_distinct_vars.is_some() && e.path.is_some() {
+            return Err(at(
+                "`all_distinct_vars` compares saved variables and takes no `path`",
+            ));
+        }
         if let Some(v) = &e.all_distinct_vars
             && (v.len() < 2 || v.iter().any(|x| x.trim().is_empty()))
         {
@@ -943,10 +968,37 @@ mod tests {
         checks_py(&step, "body", "pm.response.text()", false, &mut out);
         // Names are escaped by py_str; an unset variable or missing field fails.
         assert!(out.contains(r#"["a", "b\"x"]"#), "{out}");
-        assert!(out.contains("got is not None and all(pm.variables.get(v) is not None"));
+        assert!(
+            out.contains("pm.variables.get(v) not in (None, \"\")"),
+            "{out}"
+        );
         assert!(out.contains(r#"names = ["a", "b", "c"]"#), "{out}");
         assert!(out.contains("not set: "), "{out}");
         assert!(out.contains("same value as an earlier one"), "{out}");
+    }
+
+    #[test]
+    fn an_expect_takes_one_condition() {
+        let step = |e: Expect| Step {
+            kind: "http".into(),
+            name: "s".into(),
+            url: Some("http://x".into()),
+            expect: Some(vec![e]),
+            ..Default::default()
+        };
+        let two = Expect {
+            path: Some("id".into()),
+            equals: Some(json!(1)),
+            exists: Some(true),
+            ..Default::default()
+        };
+        assert!(step_item(1, &step(two), &[]).is_err());
+        let with_path = Expect {
+            path: Some("id".into()),
+            all_distinct_vars: Some(vec!["a".into(), "b".into()]),
+            ..Default::default()
+        };
+        assert!(step_item(1, &step(with_path), &[]).is_err());
     }
 
     #[test]

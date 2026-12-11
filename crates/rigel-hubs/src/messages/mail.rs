@@ -190,7 +190,7 @@ impl MessageHub {
         self.check_production(&conn)?;
         if let Some(g) = self.guard.get() {
             let url = format!("smtp://{}:{}/", cfg.host, cfg.port);
-            g.check("PUBLISH", &url)
+            g.check_op("publish", &url)
                 .map_err(|e| anyhow!("sending mail refused by policy: {e}"))?;
         }
         let receipt = tokio::time::timeout(remaining, smtp::send(&cfg, &email))

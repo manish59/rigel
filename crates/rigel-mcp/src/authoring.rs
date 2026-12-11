@@ -518,6 +518,24 @@ fn plan_folder_delete(
     Ok(())
 }
 
+/// Remove one file after checking, right before, that it is still a plain file (not a
+/// symlink) inside `collection`.
+fn remove_checked(collection: &Path, project: &Path, f: &Path) -> Result<(), String> {
+    let shown = rel(project, f);
+    let meta = std::fs::symlink_metadata(f).map_err(|e| format!("cannot delete `{shown}`: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!(
+            "`{shown}` is no longer a plain file (a symbolic link?); refusing to delete"
+        ));
+    }
+    if !rigel_model::portable::is_within(f, collection) {
+        return Err(format!(
+            "`{shown}` is outside the collection; refusing to delete"
+        ));
+    }
+    std::fs::remove_file(f).map_err(|e| format!("cannot delete `{shown}`: {e}"))
+}
+
 /// Requirement ids an item file lists in `[validation].verifies` (empty when unreadable).
 fn verified_by(path: &Path) -> Vec<String> {
     let Ok(text) = std::fs::read_to_string(path) else {
@@ -571,7 +589,7 @@ pub fn delete_item(collection: &Path, project: &Path, rel_path: &str) -> Result<
             ));
         }
         let verified = verified_by(&path);
-        std::fs::remove_file(&path).map_err(|e| format!("cannot delete `{cleaned}`: {e}"))?;
+        remove_checked(collection, project, &path)?;
         return Ok(Deleted {
             kind: "file",
             files: vec![rel(project, &path)],
@@ -590,7 +608,7 @@ pub fn delete_item(collection: &Path, project: &Path, rel_path: &str) -> Result<
         verified.extend(verified_by(f));
     }
     for f in &files {
-        std::fs::remove_file(f).map_err(|e| format!("cannot delete `{}`: {e}", rel(project, f)))?;
+        remove_checked(collection, project, f)?;
     }
     // Children come first; `remove_dir` only removes empty folders, so anything unexpected
     // that appeared meanwhile survives.

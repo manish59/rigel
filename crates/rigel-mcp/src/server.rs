@@ -33,7 +33,7 @@ use crate::protocol::{AgentProtocolPolicy, load_governance};
 use crate::redact::{Redactor, is_sensitive_header};
 use crate::shape;
 use crate::validation;
-use crate::writes::{self, WriteAction};
+use crate::writes::{self, ScriptWrites, WriteAction, WriteScope};
 
 #[path = "freeze.rs"]
 mod freeze;
@@ -161,6 +161,9 @@ struct Inner {
     audit: Audit,
     /// Random id of this MCP session (one `RigelMcp` per session).
     session: String,
+    /// Origins each served collection used when the session started (saved request URLs and
+    /// environment URL values), the hosts a one-off request may go to besides `allowed_hosts`.
+    baseline: BTreeMap<PathBuf, Vec<Origin>>,
 }
 
 /// The Rigel MCP server (cheap to clone; one per session).
@@ -544,6 +547,12 @@ fn note_decision(call: &mut Call, step: &str) {
     } else {
         call.decision = format!("{}; {step}", call.decision);
     }
+}
+
+/// Extra checks on every redirect hop of a send.
+struct HopRules<'a> {
+    /// One-off request: the origins the project used when the session started.
+    baseline: Option<&'a [Origin]>,
 }
 
 /// Everything `send_one` needs to send one request.
@@ -939,6 +948,43 @@ fn env_for(root: &Path, named: Option<&str>) -> Option<String> {
     })
 }
 
+/// The origins a collection uses on disk now: every saved HTTP request's URL resolved in each
+/// environment (secrets excluded), and every environment value that is an absolute URL.
+fn baseline_origins(root: &Path) -> Vec<Origin> {
+    let Ok(c) = load_collection(root) else {
+        return Vec::new();
+    };
+    let mut out: Vec<Origin> = Vec::new();
+    let mut add = |o: Option<Origin>| {
+        if let Some(o) = o
+            && !out.iter().any(|x| x.same_origin(&o))
+        {
+            out.push(o);
+        }
+    };
+    let mut scopes: Vec<VariableScopes> = vec![VariableScopes::default()];
+    for e in &c.environments {
+        let mut v = VariableScopes::default();
+        for var in e.variables.iter().filter(|v| v.enabled && !v.secret) {
+            v.environment.insert(var.key.clone(), var.value.clone());
+            add(Origin::of_url(&var.value));
+        }
+        scopes.push(v);
+    }
+    for (_, item) in c.flatten() {
+        if !item.request.kind.is_http_like() {
+            continue;
+        }
+        for sc in &scopes {
+            add(Origin::of_url(&resolve_url(
+                &script_view(&item.request).url,
+                sc,
+            )));
+        }
+    }
+    out
+}
+
 fn build_scopes(
     root: &Path,
     c: &Collection,
@@ -1160,7 +1206,13 @@ impl RigelMcp {
     /// Build a server sharing a rate limiter (one limiter per process, not
     /// per HTTP session).
     pub fn with_limiter(cfg: McpConfig, limiter: Arc<Mutex<RateLimiter>>) -> Self {
+        let baseline = cfg
+            .collections
+            .iter()
+            .map(|r| (r.clone(), baseline_origins(r)))
+            .collect();
         let inner = Inner {
+            baseline,
             collections: std::sync::RwLock::new(cfg.collections.clone()),
             http: HttpClient::new(Some(cfg.request_timeout)),
             tokens: TokenCache::default(),
@@ -1565,7 +1617,8 @@ impl RigelMcp {
         let r = async {
             let root = self.resolve_root(a.collection.as_deref())?;
             let c = self.load(&root).await?;
-            let scopes = build_scopes(&root, &c, env_for(&root, a.env.as_deref()).as_deref(), &BTreeMap::new())?;
+            let env_name = env_for(&root, a.env.as_deref());
+            let scopes = build_scopes(&root, &c, env_name.as_deref(), &BTreeMap::new())?;
             call.redactor = scopes.redactor;
             let (anc, item) = Self::find_request(&c, a.path.as_deref(), a.name.as_deref())?;
             let auth = Collection::effective_auth(&anc, &item.request);
@@ -1573,14 +1626,14 @@ impl RigelMcp {
             let policy = self.policy(&root).await?;
             let method = item.request.method.to_uppercase();
             let url = resolve_url(&item.request.url, &scopes.vars);
-            let decision = policy.decide_url(a.env.as_deref(), &method, &url);
+            let decision = policy.decide_url(env_name.as_deref(), &method, &url);
             v["policy"] = json!({
                 "decision": match &decision {
                     Decision::Allow => "allow".to_owned(),
                     Decision::Deny(r) => format!("deny: {r}"),
                     Decision::Confirm(_) => "needs human confirmation".to_owned(),
                 },
-                "advisory": if policy.sources.is_empty() { default_advisory(a.env.as_deref(), &method) } else { None },
+                "advisory": if policy.sources.is_empty() { default_advisory(env_name.as_deref(), &method) } else { None },
             });
             Ok(v)
         }
@@ -1641,7 +1694,7 @@ impl RigelMcp {
 
     /// Send one request that is not saved.
     #[tool(
-        description = "Send ONE request that is not saved (nothing is written to the project): `method`, `url` (may use {{vars}}), `headers`, `body`, `env`. Variables and the collection's auth are applied the way saved requests get them; the answer is the same compact, redacted result as run_request (use get_response for details). An undefined {{variable}} is refused and named. The target must be a host the project already uses (a saved request or an environment URL) or one an allowed_hosts policy lists, because credentials could travel with it. Anything but GET, HEAD and OPTIONS changes data: the user is asked first (or the server was started with --allow-agent-writes)."
+        description = "Send ONE request that is not saved (nothing is written to the project): `method`, `url` (may use {{vars}}), `headers`, `body`, `env`. Variables and the collection's auth are applied the way saved requests get them; the answer is the same compact, redacted result as run_request (use get_response for details). An undefined {{variable}} is refused and named. The target must be a host the project used when this session started (a saved request or an environment URL; files written during the session do not count) or one an allowed_hosts policy lists: a guard against sending credentials to a host you just chose. A write does not follow a redirect to another origin. Anything but GET, HEAD and OPTIONS changes data: the user is asked first (or the server was started with --allow-agent-writes)."
     )]
     async fn send_request(
         &self,
@@ -2510,12 +2563,13 @@ impl RigelMcp {
         Ok(())
     }
 
-    /// A one-off request may only go where the project already goes (a saved request, or a
-    /// URL in the environment) or where an `allowed_hosts` policy says: variables and the
-    /// collection's auth travel with it, so an agent must not aim them at a new host.
-    fn check_one_off_origin(
-        c: &Collection,
-        scopes: &Scopes,
+    /// A one-off request may only go where the project already went when this session
+    /// started (a saved request or an environment URL) or where an `allowed_hosts` policy says:
+    /// variables and the collection's auth travel with it, so an agent must not aim them at a
+    /// new host. Files the session itself wrote do not count. This keeps credentials from a
+    /// host the agent just invented; it is not a boundary against a person's own edits.
+    fn origin_known(
+        baseline: &[Origin],
         policy: &EffectivePolicy,
         url: &str,
     ) -> Result<(), String> {
@@ -2528,37 +2582,17 @@ impl RigelMcp {
         if policy.restricts_hosts() && policy.origin_allowed(&target) {
             return Ok(());
         }
-        let known = c
-            .flatten()
-            .into_iter()
-            .filter(|(_, i)| i.request.kind.is_http_like())
-            .filter_map(|(_, i)| {
-                Origin::of_url(&resolve_url(
-                    &script_view(&i.request).url,
-                    &scopes.saved_vars,
-                ))
-            })
-            .chain(
-                scopes
-                    .env
-                    .iter()
-                    .flat_map(|e| &e.variables)
-                    .filter(|v| v.enabled && !v.secret)
-                    .filter_map(|v| Origin::of_url(&v.value)),
-            )
-            .any(|o| o.same_origin(&target));
-        if known {
-            Ok(())
-        } else {
-            Err(format!(
-                "{}:{} is not a host this project uses (no saved request or environment URL \
-                 points there). Save a request for it, or have the user list it in an \
-                 `allowed_hosts` agent policy; this stops credentials from being sent to a new \
-                 host",
-                target.host,
-                target.port.unwrap_or(0)
-            ))
+        if baseline.iter().any(|o| o.same_origin(&target)) {
+            return Ok(());
         }
+        Err(format!(
+            "{}:{} is not a host this project used when the session started (no saved request \
+             or environment URL pointed there; files written during the session do not count). \
+             Ask the user to list it in an `allowed_hosts` agent policy; this stops credentials \
+             from being sent to a host the agent just chose",
+            target.host,
+            target.port.unwrap_or(0)
+        ))
     }
 
     /// Send, following redirects by hand so every hop passes the policy and
@@ -2573,6 +2607,7 @@ impl RigelMcp {
         first: PreparedRequest,
         settings: &RequestSettings,
         wire: &mut Vec<PreparedRequest>,
+        rules: &HopRules<'_>,
     ) -> Result<(HttpResponse, PreparedRequest), String> {
         let follow = settings.follow_redirects;
         let mut st = settings.clone();
@@ -2614,11 +2649,26 @@ impl RigelMcp {
             };
             let d = policy.decide_url(env, &method, next_url.as_str());
             self.enforce(peer, call, d).await?;
-            let mut next = cur.clone();
             let crossing = match (Origin::of_url(&cur.url), Origin::of_url(next_url.as_str())) {
                 (Some(a), Some(b)) => !a.same_origin(&b),
                 _ => true,
             };
+            // A data-changing request must not follow a redirect to another origin (the body
+            // and the approval were for the first one).
+            if crossing && writes::http_is_write(&method) {
+                let why = format!(
+                    "redirect to another origin would repeat {method}; refused (nothing was sent \
+                     there)"
+                );
+                call.decision = format!("deny: {why}");
+                return Err(why);
+            }
+            if let Some(b) = rules.baseline {
+                Self::origin_known(b, policy, next_url.as_str()).inspect_err(|e| {
+                    call.decision = format!("deny: {e}");
+                })?;
+            }
+            let mut next = cur.clone();
             next.url = next_url.to_string();
             next.method = method;
             if to_get {
@@ -2682,7 +2732,17 @@ impl RigelMcp {
             one_off,
         } = s;
         check_agent_vars(&agent_vars)?;
-        let mut scopes = build_scopes(root, c, env_for(root, env_arg).as_deref(), &agent_vars)?;
+        // The environment the request really uses (the project's selected one when none is
+        // named): policy, the prompt and the advisory all see this one.
+        let baseline: Vec<Origin> = if one_off {
+            self.inner.baseline.get(root).cloned().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let env_owned = env_for(root, env_arg);
+        let env_arg = env_owned.as_deref();
+        call.env = env_owned.clone();
+        let mut scopes = build_scopes(root, c, env_arg, &agent_vars)?;
         let _resolver = resolve_refs(&mut scopes, self.inner.cfg.trust_for(root)).await?;
         call.redactor = scopes.redactor.clone();
         let eff_auth = Collection::effective_auth(anc, req);
@@ -2721,21 +2781,20 @@ impl RigelMcp {
         })?;
         if one_off {
             unresolved_variables(&prepared, env_arg)?;
-            Self::check_one_off_origin(c, &scopes, &policy, &prepared.url).inspect_err(|e| {
+            Self::origin_known(&baseline, &policy, &prepared.url).inspect_err(|e| {
                 call.decision = format!("deny: {e}");
             })?;
         }
         let decision = policy.decide_url(env_arg, &prepared.method, &prepared.url);
         self.enforce(peer, call, decision).await?;
-        if let Some(w) = writes::write_of(req, &prepared.method, &prepared.url) {
-            let scope = if one_off {
-                "This one-off request"
-            } else {
-                "This request"
-            };
-            self.approve_writes(peer, call, &[w], env_arg, scope)
-                .await?;
-        }
+        let headers: Vec<(String, String)> = prepared
+            .headers
+            .iter()
+            .map(|h| (h.key.clone(), h.value.clone()))
+            .collect();
+        let flags = ScriptWrites::default();
+        let write_actions =
+            writes::writes_of(req, &prepared.method, &headers, &prepared.url, flags);
         let resolved = auth::resolve(eff_auth, &scopes.vars);
         for u in auth_urls(&resolved) {
             let d = policy.decide_url(env_arg, "POST", &u);
@@ -2758,6 +2817,16 @@ impl RigelMcp {
         if let Some(t) = timeout {
             settings.timeout_ms = Some(t.clamp(1, MAX_AGENT_TIMEOUT_MS));
         }
+        // Ask last: after the rate limit and the trust checks have passed.
+        if !write_actions.is_empty() {
+            let what = if one_off {
+                "This one-off request"
+            } else {
+                "This request"
+            };
+            self.approve_writes(peer, call, &write_actions, env_arg, what)
+                .await?;
+        }
         let token_scope = auth::token_scope(root);
         let first_origin = Origin::of_url(&prepared.url);
         let prepared = {
@@ -2779,9 +2848,14 @@ impl RigelMcp {
             .await??
         };
         let mut wire = vec![prepared.clone()];
+        let hops = HopRules {
+            baseline: one_off.then_some(baseline.as_slice()),
+        };
         let env = env_arg;
         let (mut resp, last) = self
-            .send_following(peer, call, &policy, env, prepared, &settings, &mut wire)
+            .send_following(
+                peer, call, &policy, env, prepared, &settings, &mut wire, &hops,
+            )
             .await?;
         let same_origin = matches!((&first_origin, Origin::of_url(&last.url)),
             (Some(a), Some(b)) if a.same_origin(&b));
@@ -2808,7 +2882,7 @@ impl RigelMcp {
             if let Ok(Some(retry)) = retry {
                 wire.push(retry.clone());
                 resp = self
-                    .send_following(peer, call, &policy, env, retry, &settings, &mut wire)
+                    .send_following(peer, call, &policy, env, retry, &settings, &mut wire, &hops)
                     .await?
                     .0;
             }
@@ -3177,8 +3251,9 @@ impl RigelMcp {
         let (name, version, _) = client_identity(peer);
         let prompt = format!(
             "Run the validation protocol of {} in environment `{}` as tester \"{}\"? Rigel will \
-             send the project's test requests (production stays read-only), run the test scripts \
-             and write an evidence folder under .rigel/evidence. Requested by the MCP client {}.",
+             send the project's test requests, including data-changing requests (POST, PUT, \
+             PATCH, DELETE), database writes and message publishes (production stays \
+             read-only), run the test scripts and write an evidence folder under .rigel/evidence. Requested by the MCP client {}.",
             project.display(),
             a.env,
             tester,
@@ -3370,12 +3445,22 @@ impl RigelMcp {
             iterations: Some(1),
             vars: None,
         };
-        let base = self.execute(peer, call, &args).await?;
+        let max = a.max_faults.unwrap_or(40).clamp(1, 100);
+        let base = self
+            .execute_with(
+                peer,
+                call,
+                &args,
+                ExecExtra {
+                    replays: max + 1,
+                    ..ExecExtra::default()
+                },
+            )
+            .await?;
         if let Err(report) = rigel_assure::prove::check_baseline(&base.summary) {
             return serde_json::to_value(&report).map_err(|e| e.to_string());
         }
         let mutants = rigel_assure::prove::plan(&c, &scope);
-        let max = a.max_faults.unwrap_or(40).clamp(1, 100);
         let not_tried = mutants.len().saturating_sub(max);
         let mut judge = rigel_assure::prove::Judge::default();
         judge.unchecked(&c, &scope);
@@ -3385,8 +3470,12 @@ impl RigelMcp {
                     peer,
                     call,
                     &args,
-                    Some((m.collection, m.response_fault)),
-                    true,
+                    ExecExtra {
+                        over: Some((m.collection, m.response_fault)),
+                        confirmed: true,
+                        writes_given: Some(base.scope.clone()),
+                        replays: 0,
+                    },
                 )
                 .await?;
             judge.record(m.info, &ex.summary);
@@ -3422,32 +3511,36 @@ impl RigelMcp {
         call: &mut Call,
         a: &RunCollectionArgs,
     ) -> Result<Executed, String> {
-        self.execute_with(peer, call, a, None, false).await
+        self.execute_with(peer, call, a, ExecExtra::default()).await
     }
 
     /// [`Self::execute`] with a collection given in memory and a response hook (`prove`'s
-    /// faults); `confirmed`: a human already approved this run's confirmation prompt.
+    /// faults), a confirmation a human already gave and the writes they approved.
     async fn execute_with(
         &self,
         peer: &Peer<RoleServer>,
         call: &mut Call,
         a: &RunCollectionArgs,
-        over: Option<(Collection, Option<Arc<dyn rigel_engine::ResponseFault>>)>,
-        confirmed: bool,
+        x: ExecExtra,
     ) -> Result<Executed, String> {
+        let ExecExtra {
+            over,
+            confirmed,
+            writes_given,
+            replays,
+        } = x;
         let root = self.resolve_root(a.collection.as_deref())?;
+        // The environment the run really uses (the project's selected one when none is
+        // named): policy, the prompt and the guard all see this one.
+        let env_name = env_for(&root, a.env.as_deref());
+        call.env = env_name.clone();
         let (c, response_fault) = match over {
             Some((c, f)) => (c, f),
             None => (self.load(&root).await?, None),
         };
         let agent_vars = a.vars.clone().unwrap_or_default();
         check_agent_vars(&agent_vars)?;
-        let mut scopes = build_scopes(
-            &root,
-            &c,
-            env_for(&root, a.env.as_deref()).as_deref(),
-            &agent_vars,
-        )?;
+        let mut scopes = build_scopes(&root, &c, env_name.as_deref(), &agent_vars)?;
         let resolver = resolve_refs(&mut scopes, self.inner.cfg.trust_for(&root)).await?;
         call.redactor = scopes.redactor.clone();
         let policy = self.policy(&root).await?;
@@ -3480,6 +3573,7 @@ impl RigelMcp {
         let mut approved: BTreeSet<String> = BTreeSet::new();
         // Data-changing items of this run (HTTP writes, database writes, publishes, ...).
         let mut write_actions: Vec<WriteAction> = Vec::new();
+        let mut script_flags = ScriptWrites::default();
         for (anc, item) in &selected {
             let url = resolve_url(&script_view(&item.request).url, &scopes.vars);
             let saved_url = resolve_url(&script_view(&item.request).url, &scopes.saved_vars);
@@ -3490,10 +3584,26 @@ impl RigelMcp {
                 },
             )?;
             let method = interpolate(&item.request.method, &scopes.vars).to_uppercase();
-            if let Some(w) = writes::write_of(&item.request, &method, &url) {
+            let headers: Vec<(String, String)> = item
+                .request
+                .headers
+                .iter()
+                .filter(|h| h.enabled)
+                .map(|h| {
+                    (
+                        interpolate(&h.key, &scopes.vars),
+                        interpolate(&h.value, &scopes.vars),
+                    )
+                })
+                .collect();
+            let flags = ScriptWrites::of_scripts(&item.request.scripts).with_folders(anc);
+            script_flags.send |= flags.send;
+            script_flags.db |= flags.db;
+            script_flags.publish |= flags.publish;
+            for w in writes::writes_of(&item.request, &method, &headers, &url, flags) {
                 write_actions.extend(std::iter::repeat_n(w, iterations as usize));
             }
-            match policy.decide_url(a.env.as_deref(), &method, &url) {
+            match policy.decide_url(env_name.as_deref(), &method, &url) {
                 Decision::Allow => {}
                 d @ Decision::Deny(_) => {
                     self.enforce(peer, call, d).await?;
@@ -3507,7 +3617,7 @@ impl RigelMcp {
             let resolved =
                 auth::resolve(Collection::effective_auth(anc, &item.request), &scopes.vars);
             for u in auth_urls(&resolved) {
-                let d = policy.decide_url(a.env.as_deref(), "POST", &u);
+                let d = policy.decide_url(env_name.as_deref(), "POST", &u);
                 if let d @ Decision::Deny(_) = d {
                     self.enforce(peer, call, d).await?;
                     return Err("blocked by agent policy".into());
@@ -3525,30 +3635,46 @@ impl RigelMcp {
             )
             .await?;
         }
+        self.take_rate(&policy, selected.len() * iterations as usize)
+            .inspect_err(|e| call.decision = format!("deny: {e}"))?;
         // One question for the whole run, with how many writes it contains.
-        let writes_ok = if confirmed || write_actions.is_empty() {
-            confirmed || self.inner.cfg.allow_agent_writes
+        let flag = self.inner.cfg.allow_agent_writes;
+        let scope = if let Some(given) = writes_given {
+            given
+        } else if flag || write_actions.is_empty() {
+            WriteScope::of(&write_actions, flag).with_script_flags(&script_flags)
         } else {
-            let scope = if selected.len() == 1 {
+            let what = if selected.len() == 1 {
                 "This run".to_owned()
             } else {
                 format!("This run of {} request(s)", selected.len())
             };
-            self.approve_writes(peer, call, &write_actions, a.env.as_deref(), &scope)
+            let what = match replays {
+                0 | 1 => what,
+                n => format!(
+                    "{what} (prove may send these writes up to {n} times, once per fault run)"
+                ),
+            };
+            self.approve_writes(peer, call, &write_actions, env_name.as_deref(), &what)
                 .await?;
-            true
+            WriteScope::of(&write_actions, false).with_script_flags(&script_flags)
         };
-        self.take_rate(&policy, selected.len() * iterations as usize)
-            .inspect_err(|e| call.decision = format!("deny: {e}"))?;
+        // A prove baseline is approved for its replays: every fault run gets a fresh budget.
+        let scope = if replays > 1 {
+            scale_scope(scope, replays)
+        } else {
+            scope
+        };
+        let initial_scope = scope.clone();
 
         // Scripts run, but every network send they cause (the request itself
         // after script edits, redirect hops, `pm.sendRequest`) is checked
         // against the policy at send time.
         let guard = Arc::new(McpGuard {
             policy: policy.clone(),
-            env: a.env.clone(),
+            env: env_name.clone(),
             approved,
-            writes_ok,
+            scope: Mutex::new(scope),
             denials: Mutex::new(Vec::new()),
         });
         let opts = RunOptions {
@@ -3652,6 +3778,7 @@ impl RigelMcp {
                 .await
                 .ok();
         Ok(Executed {
+            scope: initial_scope,
             summary,
             denials,
             warnings: runtime.warnings,
@@ -3668,6 +3795,7 @@ impl RigelMcp {
             summary,
             denials,
             warnings,
+            ..
         } = self.execute(peer, call, a).await?;
         let all_failed: Vec<_> = summary.results.iter().filter(|r| r.failed()).collect();
         let failures: Vec<Value> = all_failed
@@ -3819,7 +3947,31 @@ fn run_view(ex: &Executed) -> Value {
 }
 
 /// What [`RigelMcp::execute`] returns.
+/// What a caller of `execute_with` can add to a plain run.
+#[derive(Default)]
+struct ExecExtra {
+    /// A collection given in memory and a response hook (`prove`'s faults).
+    over: Option<(Collection, Option<Arc<dyn rigel_engine::ResponseFault>>)>,
+    /// A human already approved this run's confirmation prompt.
+    confirmed: bool,
+    /// The writes a human already approved (no new question).
+    writes_given: Option<WriteScope>,
+    /// How many times `prove` may replay the approved writes (0: not a prove baseline).
+    replays: usize,
+}
+
+/// `scope` with every HTTP budget multiplied by `n` (a prove baseline's replays).
+fn scale_scope(mut s: WriteScope, n: usize) -> WriteScope {
+    for v in s.http.values_mut() {
+        *v = v.saturating_mul(n);
+    }
+    s.publish = s.publish.saturating_mul(n);
+    s
+}
+
 struct Executed {
+    /// What this run was approved to write, as it was before the run (a fresh budget).
+    scope: WriteScope,
     summary: rigel_engine::RunSummary,
     denials: Vec<String>,
     warnings: Vec<String>,
@@ -3832,21 +3984,24 @@ pub(crate) struct McpGuard {
     pub(crate) policy: EffectivePolicy,
     pub(crate) env: Option<String>,
     pub(crate) approved: BTreeSet<String>,
-    /// A person allowed this run's data-changing actions (approval or `--allow-agent-writes`).
-    pub(crate) writes_ok: bool,
+    /// What the person approved this run to write; every write send takes from it.
+    pub(crate) scope: Mutex<WriteScope>,
     pub(crate) denials: Mutex<Vec<String>>,
 }
 
-impl SendGuard for McpGuard {
-    fn check(&self, method: &str, url: &str) -> Result<(), String> {
-        if !self.writes_ok && writes::guard_send_is_write(method) {
-            let why = "a data-changing send needs the user's approval (agent writes), and this \
-                       run was not approved for writes"
-                .to_owned();
-            let mut d = self.denials.lock().unwrap_or_else(|e| e.into_inner());
-            d.push(format!("{method} {}: {why}", redact_url(url)));
-            return Err(why);
-        }
+impl McpGuard {
+    fn deny(&self, what: &str, url: &str, why: String) -> String {
+        let mut d = self.denials.lock().unwrap_or_else(|e| e.into_inner());
+        d.push(format!("{what} {}: {why}", redact_url(url)));
+        why
+    }
+
+    fn scope(&self) -> std::sync::MutexGuard<'_, WriteScope> {
+        self.scope.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The agent policy for one send (`method` is an HTTP method or a legacy operation name).
+    fn policy_check(&self, method: &str, url: &str) -> Result<(), String> {
         let why = match self.policy.decide_url(self.env.as_deref(), method, url) {
             Decision::Allow => return Ok(()),
             Decision::Deny(r) => r,
@@ -3855,9 +4010,51 @@ impl SendGuard for McpGuard {
                 "needs human confirmation that was not granted for this run".to_owned()
             }
         };
-        let mut d = self.denials.lock().unwrap_or_else(|e| e.into_inner());
-        d.push(format!("{method} {}: {why}", redact_url(url)));
-        Err(why)
+        Err(self.deny(method, url, why))
+    }
+}
+
+impl SendGuard for McpGuard {
+    fn check(&self, method: &str, url: &str) -> Result<(), String> {
+        // A real HTTP send: a data-changing one must be inside what was approved.
+        if writes::http_is_write(method) && !self.scope().take_http(method, url) {
+            return Err(self.deny(
+                method,
+                url,
+                "this data-changing send was not approved for this run (another method or \
+                 host than the prompt named, or more sends than it listed)"
+                    .to_owned(),
+            ));
+        }
+        self.policy_check(method, url)
+    }
+
+    fn check_op(&self, op: &str, target: &str) -> Result<(), String> {
+        match op {
+            "publish" => {
+                if !self.scope().take_publish() {
+                    return Err(self.deny(
+                        "PUBLISH",
+                        target,
+                        "publishing was not approved for this run".to_owned(),
+                    ));
+                }
+                self.policy_check("PUBLISH", target)
+            }
+            "db-write" => {
+                if self.scope().db_ok() {
+                    Ok(())
+                } else {
+                    Err(self.deny(
+                        "DB-WRITE",
+                        target,
+                        "database writes were not approved for this run".to_owned(),
+                    ))
+                }
+            }
+            // A non-HTTP item: classified and approved up front.
+            other => self.policy_check(&rigel_engine::single::legacy_op_name(other), target),
+        }
     }
 }
 

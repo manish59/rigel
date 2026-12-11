@@ -109,7 +109,7 @@ Good to know:
 * **The assistant asks before it changes data.** A `POST`, `PUT`, `PATCH` or `DELETE`, a
   database write or a message publish it starts outside the protocol run appears as a question
   in your chat, naming the method, host, path and environment (never the body or a secret).
-  A folder run asks once and says how many writes it contains. Decline and nothing is sent. If
+  A folder run asks once and says how many writes it contains; what you approve is all it may write. Decline and nothing is sent. If
   your client cannot ask, the assistant is told you can allow writes for this server with
   `--allow-agent-writes` (`rigel mcp install --client <x> --allow-agent-writes --write`); it is
   never on by default, and production stays read-only.

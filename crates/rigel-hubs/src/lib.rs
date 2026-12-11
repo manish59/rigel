@@ -155,6 +155,9 @@ pub fn build_hubs_with_vars(
         });
     if let Some(db) = &db {
         db.set_host_aliases(i.environment.map(|e| e.host_aliases()).unwrap_or_default());
+        if let Some(g) = &i.guard {
+            db.set_guard(g.clone());
+        }
     }
     // Always available: items can carry their own connection (address, brokers, ...)
     // without a `messaging/` profile; connections open lazily on first use.

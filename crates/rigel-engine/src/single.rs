@@ -216,11 +216,26 @@ pub trait SendGuard: Send + Sync + std::fmt::Debug {
     /// Allow (`Ok`) or refuse (`Err(reason)`) one send of `method` to `url`.
     fn check(&self, method: &str, url: &str) -> Result<(), String>;
 
+    /// Allow or refuse a send that is not an HTTP request: `op` is `publish` (message or mail),
+    /// `db-write`, or `item:<kind>` (`item:db`, `item:grpc`, ... for a non-HTTP item), and
+    /// `target` its URL or connection name. Keeping these apart from [`Self::check`] means an
+    /// HTTP request with a custom method such as `KAFKA` is never mistaken for an item kind.
+    /// The default asks [`Self::check`] with the older upper-case name (`PUBLISH`,
+    /// `DB-WRITE`, `DB`), so guards that only know `check` behave as before.
+    fn check_op(&self, op: &str, target: &str) -> Result<(), String> {
+        self.check(&legacy_op_name(op), target)
+    }
+
     /// Resolve-time filter for `method` sends: it sees the addresses a host
     /// really resolves to (see [`crate::net::AddressFilter`]). Default: none.
     fn address_filter(&self, _method: &str) -> Option<Arc<dyn crate::net::AddressFilter>> {
         None
     }
+}
+
+/// The upper-case method name older guards saw for a [`SendGuard::check_op`] operation.
+pub fn legacy_op_name(op: &str) -> String {
+    op.strip_prefix("item:").unwrap_or(op).to_ascii_uppercase()
 }
 
 /// What a send or run learned at run time that callers may need to mask.
@@ -961,7 +976,7 @@ async fn execute_request_inner(
                 Err(e) => return fail(result, next, e),
             };
             if let (Some(g), Some(url)) = (&p.guard, resolved.network_url())
-                && let Err(e) = g.check(&req.kind.as_str().to_uppercase(), &url)
+                && let Err(e) = g.check_op(&format!("item:{}", req.kind.as_str()), &url)
             {
                 return fail(result, next, e);
             }

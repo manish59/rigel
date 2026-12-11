@@ -335,6 +335,8 @@ pub struct DbHub {
     closed: AtomicBool,
     conns: Mutex<HashMap<String, Arc<Open>>>,
     aliases: std::sync::RwLock<rigel_model::hosts::HostAliases>,
+    /// Policy guard asked before a write (`("DB-WRITE", connection name)`).
+    guard: std::sync::OnceLock<Arc<dyn rigel_engine::single::SendGuard>>,
 }
 
 impl std::fmt::Debug for DbHub {
@@ -417,7 +419,23 @@ impl DbHub {
             recheck_after,
             conns: Mutex::default(),
             aliases: Default::default(),
+            guard: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Ask `guard` before every write: it is called with `("DB-WRITE", <connection name>)`
+    /// and a refusal stops the statement.
+    pub fn set_guard(&self, guard: Arc<dyn rigel_engine::single::SendGuard>) {
+        let _ = self.guard.set(guard);
+    }
+
+    fn guard_write(&self, conn: &str) -> Result<(), String> {
+        match self.guard.get() {
+            Some(g) => g
+                .check_op("db-write", conn)
+                .map_err(|e| format!("database write on `{conn}` refused by policy: {e}")),
+            None => Ok(()),
+        }
     }
 
     /// Reach connections whose host is aliased in the environment's `[hosts]` at the mapped
@@ -630,6 +648,11 @@ impl DbHub {
         match op.as_str() {
             "query" | "one" | "exec" => {
                 let sql = text("sql");
+                if op == "exec"
+                    || rigel_db::classify(&sql, rigel_db::Dialect::for_kind(&open.kind)).is_write()
+                {
+                    self.guard_write(&conn)?;
+                }
                 if changes_session(&sql) {
                     open.dirty.store(true, Ordering::Relaxed);
                 }
@@ -665,6 +688,9 @@ impl DbHub {
                     arg.get("args").cloned().unwrap_or(Value::Null),
                 )?;
                 let sql = rigel_db_nosql::statement(&open.kind, &q).map_err(|e| e.to_string())?;
+                if sql.trim_start().to_ascii_uppercase().starts_with("UPDATE") {
+                    self.guard_write(&conn)?;
+                }
                 let res = open
                     .db
                     .query(&sql, &[], Some(opts))
@@ -687,6 +713,9 @@ impl DbHub {
                 // `statement` marks writes, so the connection's read-only rule (production
                 // refuses writes unless the connection allows them) applies.
                 let sql = rigel_db_nosql::statement(&open.kind, &q).map_err(|e| e.to_string())?;
+                if sql.trim_start().to_ascii_uppercase().starts_with("UPDATE") {
+                    self.guard_write(&conn)?;
+                }
                 let res = open
                     .db
                     .query(&sql, &[], Some(opts))

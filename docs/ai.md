@@ -54,7 +54,7 @@ HTTP and the bearer token is the only protection (put TLS in front of it). Prefe
 | `describe_request` | One request with `{{var}}` references (never values), plus the policy decision it would get. |
 | `list_environments` | Environments and variable names; secrets are flagged, values never shown. |
 | `run_request` | Runs a saved request by `path` or `name` (`env`, `vars`, `timeout`). Returns a **compact result** and a `response_id`. |
-| `send_request` | Sends ONE request that is **not saved** (`method`, `url` with `{{vars}}`, `headers`, `body`, `env`, `vars`): variables and the collection's auth resolve as for saved requests, the answer is the same compact, redacted result, nothing is written to the project. An undefined `{{variable}}` is refused and named. The target must be a host the project already uses (a saved request or an environment URL) or one an `allowed_hosts` policy lists, so credentials never go to a new host. Data-changing methods ask the user first (see "Agent writes need a person's OK"). |
+| `send_request` | Sends ONE request that is **not saved** (`method`, `url` with `{{vars}}`, `headers`, `body`, `env`, `vars`): variables and the collection's auth resolve as for saved requests, the answer is the same compact, redacted result, nothing is written to the project. An undefined `{{variable}}` is refused and named. The target must be a host the project used when the session started (a saved request or an environment URL; files the session wrote do not count) or one an `allowed_hosts` policy lists. That stops credentials going to a host the agent just chose; it is not a boundary against a person's own edits. A write never follows a redirect to another origin. Data-changing methods ask the user first (see "Agent writes need a person's OK"). |
 | `delete_item` | Deletes a request, manual step or test file (`*.req.toml`, `*.manual.toml`) or a folder that holds only such files and `folder.toml`. Refuses paths outside the collection, symlinks, the collection root, `rigel.toml` and any other file. Reports what was removed and the short traceability summary (requirements the removed tests verified may be untested now). The files are under version control, so a person can restore them. |
 | `get_response` | Pulls only what is needed from a stored response: `jsonpath`, byte `range`, `headers`, or `grep`. |
 | `run_collection` | Runs a folder or the collection (test scripts included); returns counts and **failures only**. |
@@ -137,15 +137,28 @@ message and Kafka publishes, e-mail, gRPC calls and WebSocket sends. This covers
 - `rigel mcp --allow-agent-writes` (or `rigel mcp install --client <x> --allow-agent-writes
   --write`, which writes it into the config) lets the agent write without asking. A person
   sets it in the MCP config; it is never the default and no tool can set it.
-- A run that was not approved for writes also refuses data-changing sends its scripts make
-  (`pm.sendRequest`, publishes), so a script cannot do what the prompt did not say.
+- The approval is a scope the run guard enforces on every send, scripts included: only the
+  approved method and host pairs, at most the approved number of sends of each, publishes only
+  when approved, and database writes only when approved (the database hub asks the guard before
+  each write). Anything else is refused and listed in `policy_denials`. A method-override
+  header (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`) or a `_method` query
+  parameter counts as the method; a GraphQL request is a write only when its document has a
+  `mutation`.
+- The prompt also names items whose **scripts** can send requests, publish or write to databases
+  or Redis (`pm.sendRequest`, `pm.db`, `pm.redis`, `pm.messages`). Approving such an item lets
+  its scripts do that: script requests may then go to any host the agent policy allows. A
+  `prove` baseline says it may send the approved writes once per fault run, and approves them
+  for those runs.
+- The question is asked after the rate limit and trust checks, so a call that cannot run asks
+  nothing.
 - Production is read-only as before (database writes and publishes are refused there, and
   `denied_methods` rules apply); the approval does not lift that.
 - Each decision is audit-logged (`confirm: agent write approved|declined`,
   `deny: agent write needs approval (client cannot ask)`, `allow: agent writes
   (--allow-agent-writes)`).
-- Limit: a database write made inside a script (`pm.db`) is limited by the connection's
-  `allow_writes` setting (read-only by default), not by this prompt.
+- Limit: a text scan finds the script calls named above; code that hides them is still stopped
+  at send time (HTTP writes, publishes and database writes all pass the guard), and a database
+  connection still needs `allow_writes`.
 
 ### `rigel mcp install`
 

@@ -130,7 +130,7 @@ impl PolicyHook for AgentProtocolPolicy {
             env: env_name.clone(),
             approved: BTreeSet::new(),
             // The person approved this protocol run in the chat (run_protocol).
-            writes_ok: true,
+            scope: Mutex::new(crate::writes::WriteScope::unlimited()),
             denials: Mutex::default(),
         });
         if let Ok(mut g) = self.mcp_guards.lock() {
@@ -163,6 +163,18 @@ impl SendGuard for Both {
         self.mcp.check(method, url)?;
         match &self.gov {
             Some(g) => g.check(method, url),
+            None => Ok(()),
+        }
+    }
+
+    fn check_op(&self, op: &str, target: &str) -> Result<(), String> {
+        self.mcp.check_op(op, target)?;
+        // A database write names a connection, not a URL: only the agent guard judges it.
+        if op == "db-write" {
+            return Ok(());
+        }
+        match &self.gov {
+            Some(g) => g.check(&rigel_engine::single::legacy_op_name(op), target),
             None => Ok(()),
         }
     }

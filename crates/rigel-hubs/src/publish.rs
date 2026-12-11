@@ -173,7 +173,7 @@ pub(crate) async fn publish(
     }
     if let Some(g) = guard {
         for url in endpoints(kind, target, t, root, interp, env)? {
-            g.check("PUBLISH", &url)
+            g.check_op("publish", &url)
                 .map_err(|e| anyhow!("publish refused by policy: {e}"))?;
         }
     }

@@ -344,7 +344,7 @@ async fn send_request_will_not_aim_credentials_at_a_new_host() {
                    "headers": {"Authorization": "Bearer {{api_token}}"}, "env": "dev"}),
         )
         .await;
-    assert!(err && t.contains("not a host this project uses"), "{t}");
+    assert!(err && t.contains("not a host this project used"), "{t}");
     assert!(!t.contains(SECRET));
     assert_eq!(received(&other).await, 0);
     // Listed in an allowed_hosts policy: fine.

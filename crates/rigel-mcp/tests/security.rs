@@ -345,7 +345,7 @@ async fn h4_test_script_send_request_is_refused_under_allowlist() {
     });
     save_request(&f.root.join("zz/script.req.toml"), &r).unwrap();
     f.write_policy("allowed_hosts = [\"127.0.0.1\"]\n");
-    let mut s = f.connect(no()).await;
+    let mut s = f.connect_writes(no()).await;
     let v = s.call_json("run_collection", json!({"folder": "zz"})).await;
     assert_eq!(hits(&evil).await, 0);
     let d = v["policy_denials"].to_string();

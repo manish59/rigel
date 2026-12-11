@@ -58,7 +58,8 @@ order given.
 **Writes.** Anything an agent starts outside `run_protocol` that changes data (a `POST`, `PUT`,
 `PATCH` or `DELETE` request, a database write, a message publish) is put to you as a question in
 the chat first; a folder run asks once and says how many writes it contains, and declining sends
-nothing. A client that cannot ask is refused, and the message names `--allow-agent-writes`, which
+nothing. The approval covers those methods, hosts and counts only: a script cannot write anywhere
+else, and a write never follows a redirect to another origin. A client that cannot ask is refused, and the message names `--allow-agent-writes`, which
 you can set yourself in the MCP config (`rigel mcp install --client <x> --allow-agent-writes
 --write`) to let the agent write without asking. It is never the default. Production stays
 read-only. `send_request` sends one request that is not saved and `delete_item` removes a test
