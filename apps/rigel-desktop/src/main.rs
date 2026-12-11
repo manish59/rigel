@@ -225,10 +225,17 @@ fn initial_bounds(
             };
             (wb, display_id)
         }
-        None => (
-            WindowBounds::Windowed(Bounds::centered(None, size(px(1360.), px(860.)), cx)),
-            None,
-        ),
+        None => {
+            // First launch: fit the screen (a fixed size could start above its top edge).
+            let r = window_size::first_main(&primary);
+            (
+                WindowBounds::Windowed(Bounds::new(
+                    point(px(r.x), px(r.y)),
+                    size(px(r.w), px(r.h)),
+                )),
+                None,
+            )
+        }
     }
 }
 
@@ -344,6 +351,13 @@ fn main() {
                     appears_transparent: cfg!(any(target_os = "macos", windows)),
                     traffic_light_position: Some(point(px(16.), px(13.))),
                 }),
+                // Linux: Rigel draws its own title bar and window buttons. gpui otherwise
+                // asks for server-side decorations, and GNOME on Wayland (Ubuntu's default)
+                // draws none, so the window had no minimize, maximize or close at all.
+                // Where the compositor insists on drawing its own, gpui reports server-side
+                // and Rigel hides its buttons (chrome.rs).
+                window_decorations: cfg!(all(unix, not(target_os = "macos")))
+                    .then_some(gpui::WindowDecorations::Client),
                 window_bounds: Some(start_bounds),
                 display_id: start_display,
                 window_min_size: Some(size(px(760.), px(520.))),

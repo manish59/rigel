@@ -3,8 +3,8 @@
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Decorations, FontWeight, IntoElement, MouseButton, Window,
-    WindowControlArea, div, px,
+    AnyElement, Context, CursorStyle, Decorations, FontWeight, IntoElement, MouseButton,
+    ResizeEdge, Window, WindowControlArea, div, px,
 };
 use gpui_component::layer::deferred;
 
@@ -373,6 +373,122 @@ impl AppView {
                 })),
             )
             .children(self.window_buttons(window, p))
+    }
+
+    /// Invisible grips along the window's edges and corners that resize it, drawn only
+    /// when the app draws its own frame (Linux client-side decorations: GNOME on Wayland
+    /// draws none). Not on edges the window manager has tiled, nor when maximized.
+    pub fn render_resize_edges(&self, window: &Window) -> Option<AnyElement> {
+        let Decorations::Client { tiling } = window.window_decorations() else {
+            return None;
+        };
+        if cfg!(any(target_os = "macos", windows))
+            || window.is_maximized()
+            || window.is_fullscreen()
+        {
+            return None;
+        }
+        const EDGE: f32 = 5.0;
+        const CORNER: f32 = 10.0;
+        let grip = |edge: ResizeEdge, cursor: CursorStyle| {
+            div().absolute().occlude().cursor(cursor).on_mouse_down(
+                MouseButton::Left,
+                move |_, window, cx| {
+                    cx.stop_propagation();
+                    window.start_window_resize(edge);
+                },
+            )
+        };
+        let (t, b, l, r) = (!tiling.top, !tiling.bottom, !tiling.left, !tiling.right);
+        let mut grips: Vec<AnyElement> = Vec::new();
+        if t {
+            grips.push(
+                grip(ResizeEdge::Top, CursorStyle::ResizeUpDown)
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(EDGE))
+                    .into_any_element(),
+            );
+        }
+        if b {
+            grips.push(
+                grip(ResizeEdge::Bottom, CursorStyle::ResizeUpDown)
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(EDGE))
+                    .into_any_element(),
+            );
+        }
+        if l {
+            grips.push(
+                grip(ResizeEdge::Left, CursorStyle::ResizeLeftRight)
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(EDGE))
+                    .into_any_element(),
+            );
+        }
+        if r {
+            grips.push(
+                grip(ResizeEdge::Right, CursorStyle::ResizeLeftRight)
+                    .right_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(EDGE))
+                    .into_any_element(),
+            );
+        }
+        if t && l {
+            grips.push(
+                grip(ResizeEdge::TopLeft, CursorStyle::ResizeUpLeftDownRight)
+                    .top_0()
+                    .left_0()
+                    .size(px(CORNER))
+                    .into_any_element(),
+            );
+        }
+        if t && r {
+            grips.push(
+                grip(ResizeEdge::TopRight, CursorStyle::ResizeUpRightDownLeft)
+                    .top_0()
+                    .right_0()
+                    .size(px(CORNER))
+                    .into_any_element(),
+            );
+        }
+        if b && l {
+            grips.push(
+                grip(ResizeEdge::BottomLeft, CursorStyle::ResizeUpRightDownLeft)
+                    .bottom_0()
+                    .left_0()
+                    .size(px(CORNER))
+                    .into_any_element(),
+            );
+        }
+        if b && r {
+            grips.push(
+                grip(ResizeEdge::BottomRight, CursorStyle::ResizeUpLeftDownRight)
+                    .bottom_0()
+                    .right_0()
+                    .size(px(CORNER))
+                    .into_any_element(),
+            );
+        }
+        Some(
+            deferred(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .children(grips),
+            )
+            .with_priority(100)
+            .into_any_element(),
+        )
     }
 
     /// Minimize / maximize-restore / close, drawn only where the app owns the

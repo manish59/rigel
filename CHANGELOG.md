@@ -38,8 +38,20 @@ All notable changes to this project are documented here. The format follows
 - Desktop: errors in editors are underlined in red. The Python prelude is compiled once per
   process, so Python scripts start faster.
 - User guide site (mdBook) published with GitHub Pages.
+- Windows: `rigel.exe` and `rigel-desktop.exe` carry version information (product, version,
+  publisher) and the desktop program shows the Rigel icon in Explorer.
+- Release: Windows builds are signed through SignPath (free for open source) once the project
+  is approved and `SIGNPATH_API_TOKEN` is set; until then they stay unsigned. Code signing
+  policy: `docs/code-signing-policy.md`.
 
 ### Fixed
+- Windows and Linux: on first launch the window fits the screen (at most 90% of it, centered).
+  A fixed 1360x860 window started above the top of smaller screens (a laptop at 150%
+  scaling), which hid the title bar and the minimize, maximize and close buttons.
+- Linux: Rigel draws its own title bar and window buttons, and the window edges resize it.
+  GNOME on Wayland (Ubuntu, Red Hat) draws no frame for apps, so the window had none.
+- Light theme: control borders at 3:1 contrast and a sidebar, tab strip and hover color that
+  stand apart from the white content; inputs and cards no longer blend into one white sheet.
 - Windows: the desktop app is a GUI program, so starting it from the Start menu no longer opens
   a terminal window next to it (closing that terminal also closed Rigel).
 - Desktop: no longer crashes when it draws an empty field whose placeholder has more than one

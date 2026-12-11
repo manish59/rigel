@@ -605,6 +605,7 @@ impl Render for AppView {
             .children(self.render_tool_window(window, cx))
             .children(env_overlays)
             .child(var_complete)
+            .children(self.render_resize_edges(window))
             .children(self.toast.clone().map(|msg| {
                 let p = crate::theme::pal(cx);
                 let err = self.toast_err.is_some() || crate::ui::is_error_msg(&msg);

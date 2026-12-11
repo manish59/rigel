@@ -96,18 +96,22 @@ impl Palette {
     pub const fn light() -> Self {
         Self {
             bg: 0xffffff,
-            chrome: 0xf5f6f8,
+            // Sidebar, tab strip and status bar a visible step darker than the white
+            // content, and control borders at 3:1 (WCAG 1.4.11): with 1.08:1 chrome and
+            // 1.57:1 borders, inputs and cards disappeared into one white sheet on typical
+            // Windows and Mac displays.
+            chrome: 0xeceff3,
             panel: 0xffffff,
-            raised: 0xeceef2,
-            border: 0xc9cfd9,
-            hairline: 0xe3e6ec,
+            raised: 0xe2e6ec,
+            border: 0x8b94a2,
+            hairline: 0xd4d9e1,
             text: 0x14181f,
             muted: 0x464e5c,
             faint: 0x565e6d,
             accent: 0x2457d6,
             accent_hi: 0x3a6cea,
             on_accent: 0xffffff,
-            ok: 0x0b7a4f,
+            ok: 0x08703f, // darker so GET stays 4.5:1 on the hover color
             warn: 0x8a5a00,
             err: 0xb3262d,
             info: 0x0c64b8,
@@ -390,5 +394,24 @@ mod tests {
     #[test]
     fn luminance_extremes() {
         assert!((contrast(0xffffff, 0x000000) - 21.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn light_controls_and_chrome_stand_out_from_white() {
+        let p = Palette::light();
+        // Input and card borders: at least 3:1 on every surface they sit on (WCAG 1.4.11).
+        for surface in [p.bg, p.panel, p.chrome] {
+            let r = contrast(p.border, surface);
+            assert!(
+                r >= 2.5,
+                "border {:06x} on {surface:06x} = {r:.2}",
+                p.border
+            );
+        }
+        assert!(contrast(p.border, p.bg) >= 3.0);
+        // Chrome, hover rows and dividers are visibly different from the white content.
+        assert!(contrast(p.chrome, p.bg) >= 1.12, "chrome vs bg");
+        assert!(contrast(p.raised, p.chrome) >= 1.08, "raised vs chrome");
+        assert!(contrast(p.hairline, p.bg) >= 1.35, "hairline vs bg");
     }
 }

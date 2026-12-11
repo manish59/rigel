@@ -54,6 +54,25 @@ pub fn fit_main(saved: Option<WinRect>, screen: &WinRect) -> Option<WinRect> {
     Some(WinRect { x, y, w, h })
 }
 
+/// The main window's preferred first-launch size (unscaled px).
+pub const FIRST_MAIN: (f32, f32) = (1360.0, 860.0);
+
+/// The main window on first launch (nothing saved): [`FIRST_MAIN`], but at most 90% of the
+/// screen's usable area, and centered in it. A fixed 1360x860 centered on a smaller screen
+/// (a laptop at 150% scaling has about 1280x720) put the title bar, and with it the window
+/// buttons, above the top of the screen on Windows and Linux.
+pub fn first_main(screen: &WinRect) -> WinRect {
+    let fit = |pref: f32, min: f32, avail: f32| pref.min(avail * 0.9).max(min.min(avail));
+    let w = fit(FIRST_MAIN.0, MIN_MAIN.0, screen.w);
+    let h = fit(FIRST_MAIN.1, MIN_MAIN.1, screen.h);
+    WinRect {
+        x: screen.x + ((screen.w - w) / 2.0).max(0.0),
+        y: screen.y + ((screen.h - h) / 2.0).max(0.0),
+        w,
+        h,
+    }
+}
+
 /// The screen the main window opens on: the saved display when it is still connected (its index
 /// in `screens`, each `(stable id, bounds)`), else the primary screen with no display request.
 pub fn choose_screen(
@@ -198,6 +217,49 @@ impl AppView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_launch_fits_small_screens_and_keeps_the_title_bar_visible() {
+        // 1920x1080 at 150% minus a 48 px taskbar: the old fixed 1360x860 started at y < 0.
+        let laptop = WinRect {
+            x: 0.0,
+            y: 0.0,
+            w: 1280.0,
+            h: 672.0,
+        };
+        let r = first_main(&laptop);
+        assert!(r.y >= laptop.y && r.x >= laptop.x);
+        assert!(r.x + r.w <= laptop.x + laptop.w && r.y + r.h <= laptop.y + laptop.h);
+        assert!((r.w - 1152.0).abs() < 0.01 && (r.h - 604.8).abs() < 0.01);
+        // A large screen gets the preferred size, centered.
+        let big = WinRect {
+            x: 0.0,
+            y: 0.0,
+            w: 2560.0,
+            h: 1392.0,
+        };
+        let r = first_main(&big);
+        assert_eq!((r.w, r.h), FIRST_MAIN);
+        assert_eq!((r.x, r.y), (600.0, 266.0));
+        // A second monitor to the left: stays on it.
+        let left = WinRect {
+            x: -1024.0,
+            y: 0.0,
+            w: 1024.0,
+            h: 720.0,
+        };
+        let r = first_main(&left);
+        assert!(r.x >= -1024.0 && r.x + r.w <= 0.0 && r.y >= 0.0);
+        // Smaller than the minimum window: the screen wins, nothing off-screen.
+        let tiny = WinRect {
+            x: 0.0,
+            y: 0.0,
+            w: 700.0,
+            h: 500.0,
+        };
+        let r = first_main(&tiny);
+        assert!(r.x >= 0.0 && r.y >= 0.0 && r.w <= 700.0 && r.h <= 500.0);
+    }
 
     const SCREEN: WinRect = WinRect {
         x: 0.0,
