@@ -559,7 +559,12 @@ async fn history_tool_and_audit_log() {
     let v = s.call_json("history", json!({"limit": 5})).await;
     let calls = v["calls"].as_array().unwrap();
     assert_eq!(calls.len(), 2, "{v}");
-    assert_eq!(calls[0]["agent"], "test-agent");
+    assert_eq!(calls[0]["client"], "test-agent");
+    assert!(calls[0]["client_version"].is_string(), "{v}");
+    let sid = calls[0]["session"].as_str().unwrap();
+    assert_eq!(sid.len(), 32, "{v}");
+    assert_eq!(calls[1]["session"], sid);
+    assert!(calls[0].get("agent").is_none(), "{v}");
     assert_eq!(calls[0]["tool"], "run_request");
     assert_eq!(calls[0]["status"], 200);
     assert_eq!(calls[0]["env"], "dev");
@@ -687,4 +692,21 @@ async fn untrusted_collection_refuses_secret_references() {
         "{text}"
     );
     assert_eq!(received(&f).await, 0, "nothing may be sent");
+}
+
+#[tokio::test]
+async fn sessions_get_distinct_ids_and_history_scopes_to_the_session() {
+    let f = Fixture::new().await;
+    let mut a = f.connect(no()).await;
+    let mut b = f.connect(no()).await;
+    a.call_json("list_requests", json!({})).await;
+    b.call_json("list_requests", json!({})).await;
+    let mine = a.call_json("history", json!({})).await;
+    let mine = mine["calls"].as_array().unwrap();
+    assert_eq!(mine.len(), 1, "own session only: {mine:?}");
+    let all = a.call_json("history", json!({"all_agents": true})).await;
+    let all = all["calls"].as_array().unwrap();
+    let sessions: std::collections::BTreeSet<_> =
+        all.iter().map(|c| c["session"].as_str().unwrap()).collect();
+    assert_eq!(sessions.len(), 2, "{all:?}");
 }

@@ -37,8 +37,11 @@ collection:
 ```
 
 For `--http`, send `Authorization: Bearer <token>` (printed to stderr if you do
-not pass `--token` / `RIGEL_MCP_TOKEN`). Bind to loopback unless you front it
-with TLS.
+not pass `--token` / `RIGEL_MCP_TOKEN`). `--http` only listens on a loopback address
+(`127.0.0.1`, `::1`, `localhost`); `0.0.0.0`, `::` and LAN addresses are refused. To listen
+elsewhere pass `--allow-remote`: Rigel then prints a warning, because the transport is plain
+HTTP and the bearer token is the only protection (put TLS in front of it). Prefer
+`RIGEL_MCP_TOKEN` over `--token`, which shows in `ps`.
 
 ## Tools
 
@@ -51,7 +54,7 @@ with TLS.
 | `run_request` | Runs a saved request by `path` or `name` (`env`, `vars`, `timeout`). Returns a **compact result** and a `response_id`. |
 | `get_response` | Pulls only what is needed from a stored response: `jsonpath`, byte `range`, `headers`, or `grep`. |
 | `run_collection` | Runs a folder or the collection (test scripts included); returns counts and **failures only**. |
-| `history` | The agent's last N calls. |
+| `history` | This session's last N calls (`all_agents=true`: every session). |
 | `project_overview` | Authoring: environments (variable **names** only, secret ones flagged), connections (name, kind, family), collections with folders and items. |
 | `create_item` | Write one item file (TOML text or a JSON object) into a collection folder, **validated first**. |
 | `update_item` | Replace an existing item file, validated the same way. |
@@ -210,10 +213,10 @@ Every tool call is appended to `agent-history.jsonl` in the Rigel app-data
 directory (macOS: `~/Library/Application Support/dev.rigel.Rigel/`):
 
 ```json
-{"ts_ms":1764700000000,"agent":"claude-code","tool":"run_request","request":"items/list.req.toml","env":"dev","status":200,"duration_ms":41,"bytes_returned":611,"decision":"allow"}
+{"ts_ms":1764700000000,"client":"claude-code","client_version":"1.4.0","session":"9f2c1a7e5b3d4c08a1e6f7d2b4c9a0e3","label":"Claude Code","tool":"run_request","request":"items/list.req.toml","env":"dev","status":200,"duration_ms":41,"bytes_returned":611,"decision":"allow"}
 ```
 
-`agent` is the client name from MCP `initialize` (self-reported, not authenticated; `history` with `all_agents` shows other agents' calls); `decision` is `allow`,
+`client` and `client_version` are recorded from the MCP `initialize` handshake (`clientInfo`); `session` is a random id Rigel generates for each connection, so two sessions of the same client are told apart. These come from the client program, not from the model, but they are still not authenticated: any client can claim any name. `label` is the optional display name the client reported (`clientInfo.title`); it is self-reported, shown for convenience only, and never used to filter or decide anything. `history` returns only the calling session's entries unless `all_agents` is true. `decision` is `allow`,
 `deny: <reason>` or `confirm: approved|declined|unavailable`. The file never
 contains secrets (tool output is masked before it is measured and logged). It is created mode 0600 and rotated to `.1` at 10 MB.
 

@@ -28,8 +28,19 @@ fn clip_field(s: &str) -> String {
 pub struct AuditEntry {
     /// Unix time in milliseconds.
     pub ts_ms: u64,
-    /// MCP client name from `initialize`.
-    pub agent: String,
+    /// MCP client name from the `initialize` handshake (`clientInfo.name`).
+    #[serde(default)]
+    pub client: String,
+    /// MCP client version from the handshake (`clientInfo.version`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub client_version: String,
+    /// Random id of the MCP session that made the call (new per connection).
+    #[serde(default)]
+    pub session: String,
+    /// Display name the client reported about itself (`clientInfo.title`).
+    /// Self-reported and unauthenticated; never used to filter or trust.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     /// Tool name.
     pub tool: String,
     /// Request path or name, when the tool concerns one.
@@ -82,7 +93,10 @@ impl Audit {
     /// a failure is reported on stderr.
     pub async fn append(&self, entry: &AuditEntry) {
         let mut entry = entry.clone();
-        entry.agent = clip_field(&entry.agent);
+        entry.client = clip_field(&entry.client);
+        entry.client_version = clip_field(&entry.client_version);
+        entry.session = clip_field(&entry.session);
+        entry.label = entry.label.as_deref().map(clip_field);
         entry.request = entry.request.as_deref().map(clip_field);
         entry.env = entry.env.as_deref().map(clip_field);
         entry.decision = clip_field(&entry.decision);
@@ -120,8 +134,8 @@ impl Audit {
         }
     }
 
-    /// The last `n` entries, optionally only those of one agent.
-    pub async fn tail(&self, n: usize, agent: Option<&str>) -> Vec<AuditEntry> {
+    /// The last `n` entries, optionally only those of one session.
+    pub async fn tail(&self, n: usize, session: Option<&str>) -> Vec<AuditEntry> {
         let Ok(mut f) = tokio::fs::File::open(&self.path).await else {
             return vec![];
         };
@@ -144,10 +158,53 @@ impl Audit {
         let mut out: Vec<AuditEntry> = text
             .lines()
             .filter_map(|l| serde_json::from_str::<AuditEntry>(l).ok())
-            .filter(|e| agent.is_none_or(|a| e.agent == a))
+            .filter(|e| session.is_none_or(|s| e.session == s))
             .collect();
         let skip = out.len().saturating_sub(n);
         out.drain(..skip);
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(client: &str, session: &str, label: Option<&str>) -> AuditEntry {
+        AuditEntry {
+            ts_ms: 1,
+            client: client.into(),
+            client_version: "1.2.3".into(),
+            session: session.into(),
+            label: label.map(Into::into),
+            tool: "list_requests".into(),
+            request: None,
+            env: None,
+            status: None,
+            duration_ms: 0,
+            bytes_returned: 0,
+            decision: "allow".into(),
+            error: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn records_client_session_and_label_separately() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = Audit::new(dir.path());
+        a.append(&entry("claude-code", "s1", Some("totally-trusted-admin")))
+            .await;
+        a.append(&entry("cursor", "s2", None)).await;
+        let all = a.tail(10, None).await;
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].client, "claude-code");
+        assert_eq!(all[0].client_version, "1.2.3");
+        assert_eq!(all[0].label.as_deref(), Some("totally-trusted-admin"));
+        let mine = a.tail(10, Some("s2")).await;
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0].client, "cursor");
+        assert!(mine[0].label.is_none());
+        let raw = std::fs::read_to_string(a.path()).unwrap();
+        assert!(!raw.lines().nth(1).unwrap().contains("label"));
     }
 }

@@ -366,7 +366,7 @@ Evidence is quoted from the audit inputs.
 - **Dependencies:** key-distribution ADR.
 
 #### SEC-14 `rigel mcp --http` accepts any bind address; `--token` on argv
-- **Severity:** Medium. **Status:** Open (Verified; documented as SECURITY.md open gap 4).
+- **Severity:** Medium. **Status:** Fixed (non-loopback binds refused without `--allow-remote`, with a plain-HTTP warning; `--token` on argv remains, prefer `RIGEL_MCP_TOKEN`).
   The MCP feature area is release 2.0 (ADR 0016), but the command ships today.
 - **Evidence:** `crates/rigel-cli/src/cmd_mcp.rs:16` (`http: Option<SocketAddr>`, no loopback
   check); `crates/rigel-mcp/src/lib.rs:79-84` (plain `axum::serve`).

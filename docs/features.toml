@@ -629,7 +629,7 @@ note = "22 codegen targets; snippets executed against echo server for curl/pytho
 [tasks.mcp]
 model = "sonnet-5.5"
 tokens = 215302
-note = "rigel mcp: 8 tools, policy, secret masking, audit; 96-100% token savings on large responses"
+note = "rigel mcp: 17 tools, policy, secret masking, audit; 96-100% token savings on large responses"
 
 [tasks.scripting-plus]
 model = "sonnet-5.5"

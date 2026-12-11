@@ -130,6 +130,8 @@ struct Inner {
     store: Mutex<Store>,
     limiter: Arc<Mutex<RateLimiter>>,
     audit: Audit,
+    /// Random id of this MCP session (one `RigelMcp` per session).
+    session: String,
 }
 
 /// The Rigel MCP server (cheap to clone; one per session).
@@ -215,7 +217,7 @@ pub struct RunCollectionArgs {
 pub struct HistoryArgs {
     /// How many calls to return (default 10, max 100).
     pub limit: Option<usize>,
-    /// Include calls from other agents (default: only this agent).
+    /// Include calls from other sessions (default: only this session).
     pub all_agents: Option<bool>,
 }
 
@@ -347,9 +349,18 @@ impl Call {
     }
 }
 
-fn agent_name(peer: &Peer<RoleServer>) -> String {
-    peer.peer_info()
-        .map_or_else(|| "unknown".into(), |i| i.client_info.name.clone())
+/// Client name, version and self-reported title from the `initialize` handshake.
+fn client_identity(peer: &Peer<RoleServer>) -> (String, String, Option<String>) {
+    peer.peer_info().map_or_else(
+        || ("unknown".into(), String::new(), None),
+        |i| {
+            (
+                i.client_info.name.clone(),
+                i.client_info.version.clone(),
+                i.client_info.title.clone(),
+            )
+        },
+    )
 }
 
 /// Error text for a collection load. TOML parse errors quote the offending
@@ -896,6 +907,7 @@ impl RigelMcp {
             store: Mutex::new(Store::default()),
             limiter,
             audit: Audit::new(&cfg.data_dir),
+            session: uuid::Uuid::new_v4().simple().to_string(),
             cfg,
         };
         Self {
@@ -1031,11 +1043,15 @@ impl RigelMcp {
             text
         };
         let error = is_err.then(|| text.chars().take(300).collect::<String>());
+        let (client, client_version, label) = client_identity(peer);
         self.inner
             .audit
             .append(&AuditEntry {
                 ts_ms: now_ms(),
-                agent: agent_name(peer),
+                client,
+                client_version,
+                session: self.inner.session.clone(),
+                label,
                 tool: call.tool.into(),
                 request: call.request,
                 env: call.env,
@@ -1607,7 +1623,7 @@ impl RigelMcp {
 
     /// The agent's recent calls.
     #[tool(
-        description = "Show your last N tool calls (all_agents=true also shows other agents' calls; agent names are self-reported) (tool, request, status, duration, bytes returned, policy decision)."
+        description = "Show your last N tool calls (all_agents=true also shows other sessions' calls). Each call records the MCP client name and version from the handshake and a per-session id; `label` is a self-reported display name and is not authenticated (tool, request, status, duration, bytes returned, policy decision)."
     )]
     async fn history(
         &self,
@@ -1616,10 +1632,9 @@ impl RigelMcp {
     ) -> CallToolResult {
         let started = Instant::now();
         let call = Call::new("history");
-        let me = agent_name(&peer);
         let n = a.limit.unwrap_or(10).clamp(1, 100);
-        let agent = (!a.all_agents.unwrap_or(false)).then_some(me.as_str());
-        let entries = self.inner.audit.tail(n, agent).await;
+        let session = (!a.all_agents.unwrap_or(false)).then_some(self.inner.session.as_str());
+        let entries = self.inner.audit.tail(n, session).await;
         self.finish(&peer, started, call, Ok(json!({"calls": entries})))
             .await
     }

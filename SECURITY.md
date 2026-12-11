@@ -90,8 +90,8 @@ The design is in [ARCHITECTURE.md](ARCHITECTURE.md), and the reasons behind it a
 | A hostile server exhausts memory | A response size cap (512 MiB default, configurable). MCP tool results are capped at about 64 KB. | `DEFAULT_MAX_RESPONSE_BYTES` in `crates/rigel-engine/src/http.rs`; [docs/ai.md](docs/ai.md) |
 | An agent reads secrets | Agents can run only saved requests, and auth is applied inside Rigel. Every output is masked (raw, JSON-escaped, percent-encoded, and `Bearer`-shaped text). Bodies are masked before slicing. | `crates/rigel-mcp/src/redact.rs`, `crates/rigel-mcp/src/server.rs`; [docs/ai.md](docs/ai.md#secrets-never-reach-the-model) |
 | An agent exceeds its mandate (wrong host, DELETE on production) | `agent-policy.toml` provides host allow-lists, checked on the fully resolved request, on every redirect hop and on every script send. It also has per-environment and per-host method denials, human confirmation through MCP elicitation, and rate limits. An invalid policy fails closed. Agent `vars` are literal and cannot retarget auth endpoints. | `crates/rigel-mcp/src/policy.rs`; [docs/ai.md](docs/ai.md#guardrails-agent-policytoml) |
-| Agent actions go unrecorded | Every tool call is appended to `agent-history.jsonl` with the agent's name and the policy decision. | `crates/rigel-mcp/src/audit.rs` |
-| Unauthenticated access to the MCP HTTP transport | `--http` requires a bearer token (one is generated when none is given). | `crates/rigel-cli/src/cmd_mcp.rs` |
+| Agent actions go unrecorded | Every tool call is appended to `agent-history.jsonl` with the MCP client name and version from the handshake, a random per-session id (a self-reported `label` is kept in a separate field) and the policy decision. | `crates/rigel-mcp/src/audit.rs` |
+| Unauthenticated access to the MCP HTTP transport | `--http` requires a bearer token (one is generated when none is given) and refuses a non-loopback bind address (every resolved address is checked) unless `--allow-remote` is passed, which prints a plain-HTTP warning. | `crates/rigel-cli/src/cmd_mcp.rs`, `crates/rigel-mcp/src/lib.rs` (`resolve_bind`) |
 | Capture servers become an open relay or are exposed to the network | They never relay. Non-loopback binds are refused unless `--allow-remote` is passed. Item count and size are capped. | `crates/rigel-capture/src/lib.rs`, `store.rs`; [docs/capture.md](docs/capture.md) |
 | The fake identity provider mints tokens an app trusts, or is used as an open redirect | Loopback binds only; one RSA key per project in the per-user config folder (never in the project); implicit flow and password grant off by default; PKCE required for public clients; exact redirect URIs (loopback-only when none are registered) and error pages instead of redirects for bad clients; the login page escapes everything and has a script-free CSP; the `rigel services` control endpoint needs a token from an owner-only file | `crates/rigel-capture/src/oidc/`, `services.rs`; `crates/rigel-capture/tests/oidc.rs`; [docs/test-services.md](docs/test-services.md#security) |
 | A captured mail's HTML runs code or loads trackers | The app never renders mail HTML; the preview page is allow-list sanitized with remote content blocked by default and a strict CSP | `crates/rigel-capture/src/html.rs` |
@@ -145,10 +145,12 @@ Known weaknesses, roughly by priority. Several match open review defects in
      reversed) are not detected;
    - `denied_methods` is keyed on an environment name the agent chooses (use
      `denied_methods_by_host` for rules that must hold);
-   - the agent name in the history is self-reported;
+   - the client name in the history comes from the handshake and is not authenticated (any
+     client can claim any name); the per-session id and the separate `label` field make
+     that visible;
    - with no policy file, the default is permissive;
-   - `--http` accepts any bind address and serves plain HTTP, so its bearer token is only
-     safe on loopback.
+   - `--http --allow-remote` serves plain HTTP, so its bearer token is only safe on
+     loopback or behind TLS you add (the default bind is refused unless loopback).
 5. **Engine and protocol defects.** `http.proxy` 1 (no PAC; HTTPS proxy untested),
    `script.send-request` 1, `proto.websocket` 1 (no custom CA, mTLS or proxy for WebSocket),
    `proto.kafka-auth` 1.
