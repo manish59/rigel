@@ -151,6 +151,24 @@ written; Save As still asks for a place. A failed autosave shows "Save failed: .
 tab and leaves the tab unsaved. Successful autosaves are silent (the tab's unsaved dot clears;
 the title bar's Save all count shows only while something is unsaved).
 
+## Requirements, traceability and manual steps (ADR 0041)
+
+- **Validation tab.** Every request kind has a Validation tab (HTTP panels; the common
+  sub-tabs of hosted kinds): Verifies (requirement id chips, a picker over the project's
+  `requirements.toml`, unknown ids in red), Risk, Phase (IQ/OQ/PQ) and Expected. It edits
+  `request.validation` through the draft, so save and autosave apply. Nothing set means no
+  `[validation]` table in the file. Code: `panels/request/validation.rs`.
+- **Manual step.** New item > "Manual step" creates `<name>.manual.toml`. Opening it shows
+  `panels/manual.rs` instead of the request bar and panels: name, Instructions and the
+  Validation panel. Send is off for it; a tester does the step when a protocol runs (V5b).
+- **Requirements screen.** Project menu > "Requirements..." (or the command palette,
+  "Requirements: list and traceability"). `panels/requirements/`: a table you can add, edit
+  (the id is fixed once created) and delete, written with `save_requirements`; beside it the
+  traceability of each requirement (its tests, click to open; status "Untested" or "Not run",
+  there are no results yet) and the problems from `rigel_assure::trace`. The files are read
+  and written off the UI thread when the screen opens, after each change and on Refresh.
+- QA: suite V (`qa/v.rs`), `scripts/qa/run.sh V1.1 V1.2`.
+
 ## Real vs placeholder
 
 Real: window and title bar, resizable sidebar with tree, filter, context menu, inline

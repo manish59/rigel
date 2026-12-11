@@ -235,6 +235,11 @@ pub(crate) fn project_menu_items() -> Vec<(String, Act, bool)> {
         ("New folder".into(), Act::Ws(WsAct::NewTopFolder), false),
         ("Run project…".into(), Act::Ws(WsAct::RunProject), false),
         (
+            "Requirements…".into(),
+            Act::Tool(crate::panels::host::Tool::Requirements),
+            false,
+        ),
+        (
             "Project settings…".into(),
             Act::Ws(WsAct::ProjectSettings),
             false,

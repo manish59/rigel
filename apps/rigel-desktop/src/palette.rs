@@ -147,6 +147,11 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.toggle_tool(Tool::NetLog, w, cx),
     },
     Cmd {
+        title: "Requirements: list and traceability",
+        keys: "",
+        run: |a, w, cx| a.toggle_tool(Tool::Requirements, w, cx),
+    },
+    Cmd {
         title: "Network: open checks",
         keys: "secondary-alt-N",
         run: |a, w, cx| a.toggle_tool(Tool::NetCheck, w, cx),

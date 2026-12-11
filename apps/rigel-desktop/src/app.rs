@@ -85,6 +85,8 @@ pub struct Live {
     pub proto: Option<crate::proto_tab::ProtoLive>,
     /// Active request panel.
     pub panel_ix: usize,
+    /// The editor of a manual step (replaces the request bar and panels).
+    pub manual: Option<Entity<crate::panels::manual::ManualEditor>>,
     /// Response section.
     pub resp: Entity<ResponseView>,
     /// The in-flight request (generation-checked, see [`Inflight`]).
@@ -1549,7 +1551,7 @@ impl AppView {
                         let d = draft.read(cx);
                         let t = &mut this.tabs[pos];
                         t.dirty = d.dirty;
-                        t.method = d.request.method.to_uppercase();
+                        t.method = crate::proto_tab::tab_badge(&d.request);
                         let id = t.id;
                         this.schedule_session_save(cx);
                         this.autosave_after_edit(id, cx);
@@ -1564,12 +1566,17 @@ impl AppView {
             },
         );
         let proto = proto_req.map(|r| self.make_proto(id, &r, dirty, window, cx));
+        let manual = (draft.read(cx).request.kind == rigel_model::RequestKind::Manual).then(|| {
+            let project = self.ws.as_ref().map(|w| w.project.project_root.clone());
+            crate::panels::manual::ManualEditor::new(draft.clone(), project, window, cx)
+        });
         let t = &mut self.tabs[ix];
         let resp_ref = t.resp_ref.clone();
         t.live = Some(Live {
             draft,
             panels: PANELS.iter().map(|_| None).collect(),
             proto,
+            manual,
             panel_ix: 0,
             resp: resp.clone(),
             inflight: Inflight::default(),
@@ -1807,6 +1814,7 @@ impl AppView {
     /// Build the active panel entity of the active tab if it does not exist.
     pub fn ensure_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let root = self.ws.as_ref().map(|w| w.root.clone());
+        let project = self.ws.as_ref().map(|w| w.project.project_root.clone());
         let src = self.tabs.get(self.active).and_then(|t| t.src.clone());
         let Some(live) = self.tabs.get_mut(self.active).and_then(|t| t.live.as_mut()) else {
             return;
@@ -1816,6 +1824,7 @@ impl AppView {
             let ctx = PanelCtx {
                 draft: live.draft.clone(),
                 root,
+                project,
                 src,
             };
             live.panels[ix] = Some((PANELS[ix].build)(&ctx, window, cx));
@@ -1830,6 +1839,10 @@ impl AppView {
             self.ensure_live(self.active, window, cx);
         }
         if self.proto_primary(cx) {
+            return;
+        }
+        if self.active_live().is_some_and(|l| l.manual.is_some()) {
+            self.toast("A manual step is done by a person when a protocol runs", cx);
             return;
         }
         if self.env_gate_send(cx) {

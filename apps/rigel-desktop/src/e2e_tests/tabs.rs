@@ -70,7 +70,7 @@ fn read(c: &Collection, rel: &str) -> String {
 #[allow(clippy::type_complexity)]
 async fn every_saved_kind_opens_a_tab_with_its_own_badge_and_sub_tabs(cx: &mut TestAppContext) {
     let c = Collection::new();
-    let common = ["Scripts", "Settings", "Docs"];
+    let common = ["Scripts", "Settings", "Docs", "Validation"];
     let cases: Vec<(RequestKind, Option<Source>, &str, Vec<&str>, &str)> = vec![
         (
             RequestKind::Websocket,

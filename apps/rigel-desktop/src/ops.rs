@@ -81,6 +81,18 @@ pub fn new_request(root: &Path, folder: &str, name: &str, seq: u32, url: &str) -
     Ok(child(folder, &file))
 }
 
+/// Create a manual step (`<slug>.manual.toml`) in `folder`. Returns its relative path.
+pub fn new_manual(root: &Path, folder: &str, name: &str, seq: u32) -> Res<String> {
+    guard(folder)?;
+    let dir = join(root, folder);
+    let slug = fs::slugify(name);
+    let file = rigel_model::portable::free_name_in_dir(&dir, &slug, fs::MANUAL_EXT);
+    let mut req = Request::of_kind(name, rigel_model::RequestKind::Manual);
+    req.seq = seq;
+    fs::save_request(&dir.join(&file), &req).map_err(|e| e.to_string())?;
+    Ok(child(folder, &file))
+}
+
 /// Create a folder (with a `folder.toml`). Returns its relative path.
 pub fn new_folder(root: &Path, parent: &str, name: &str, seq: u32) -> Res<String> {
     guard(parent)?;
@@ -146,13 +158,13 @@ pub fn rename_request(root: &Path, rel: &str, name: &str) -> Res<String> {
         Some(stem) => format!("{stem}{REQUEST_EXT}"),
         None => file.to_owned(),
     };
-    rename_to_slug(
-        root,
-        parent_of(rel),
-        &current,
-        &fs::slugify(name),
-        REQUEST_EXT,
-    )
+    // A manual step keeps its `.manual.toml` name.
+    let ext = if current.ends_with(fs::MANUAL_EXT) {
+        fs::MANUAL_EXT
+    } else {
+        REQUEST_EXT
+    };
+    rename_to_slug(root, parent_of(rel), &current, &fs::slugify(name), ext)
 }
 
 /// Read `folder.toml`: a missing file is the default, anything else (I/O or
@@ -246,7 +258,12 @@ pub fn duplicate_request(root: &Path, rel: &str) -> Res<String> {
     req.seq = req.seq.saturating_add(1);
     let parent = parent_of(rel);
     let dir = join(root, parent);
-    let file = free_file(&dir, &fs::slugify(&req.name));
+    let ext = if rel.ends_with(fs::MANUAL_EXT) {
+        fs::MANUAL_EXT
+    } else {
+        REQUEST_EXT
+    };
+    let file = rigel_model::portable::free_name_in_dir(&dir, &fs::slugify(&req.name), ext);
     fs::save_request(&dir.join(&file), &req).map_err(|e| e.to_string())?;
     Ok(child(parent, &file))
 }

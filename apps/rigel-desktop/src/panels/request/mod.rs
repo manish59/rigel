@@ -1,5 +1,5 @@
 //! Request-section panels (Params, Authorization, Headers, Body, Scripts,
-//! Settings, Docs).
+//! Settings, Docs, Validation).
 //!
 //! # Pattern
 //!
@@ -23,6 +23,7 @@ pub mod params;
 pub mod scripts;
 pub mod settings;
 pub mod suggest;
+pub mod validation;
 
 /// What a panel needs to build itself.
 pub struct PanelCtx {
@@ -30,6 +31,8 @@ pub struct PanelCtx {
     pub draft: Entity<Draft>,
     /// Collection root (file parts resolve against it).
     pub root: Option<std::path::PathBuf>,
+    /// Project root (where `requirements.toml` lives); `None` outside a project.
+    pub project: Option<std::path::PathBuf>,
     /// Request path in the collection (`None` for scratch requests).
     pub src: Option<String>,
 }
@@ -55,6 +58,7 @@ pub const PANELS: &[PanelDef] = &[
     scripts::DEF,
     settings::DEF,
     docs::DEF,
+    validation::DEF,
 ];
 
 /// Badge helper: count of enabled entries, hidden when zero.

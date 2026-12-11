@@ -65,11 +65,12 @@ impl SubTab {
 }
 
 /// Sub-tabs every kind shares: they edit the request's own fields (scripts,
-/// settings, docs) through the same panels as HTTP.
-pub const COMMON: [(&str, &str); 3] = [
+/// settings, docs, validation) through the same panels as HTTP.
+pub const COMMON: [(&str, &str); 4] = [
     ("scripts", "Scripts"),
     ("settings", "Settings"),
     ("docs", "Docs"),
+    ("validation", "Validation"),
 ];
 
 /// Colour of a status pill.

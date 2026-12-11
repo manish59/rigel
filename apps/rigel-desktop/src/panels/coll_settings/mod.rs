@@ -99,6 +99,7 @@ impl CollSettingsView {
         let ctx = |d: &Entity<Draft>| PanelCtx {
             draft: d.clone(),
             root: Some(root.clone()),
+            project: None,
             src: None,
         };
         let auth = (auth::DEF.build)(&ctx(&main), window, cx);

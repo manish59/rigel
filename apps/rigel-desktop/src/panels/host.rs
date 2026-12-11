@@ -100,6 +100,8 @@ pub enum Tool {
     ConnEdit,
     /// Test services: mail, SMS, webhooks, fake OIDC provider and mocks as one set (sheet).
     Services,
+    /// Requirements and their traceability to tests (sheet).
+    Requirements,
 }
 
 impl Tool {
@@ -132,6 +134,7 @@ impl Tool {
             Tool::NetLog => "Network log",
             Tool::ConnEdit => "Connection",
             Tool::Services => "Test services",
+            Tool::Requirements => "Requirements",
         }
     }
 
@@ -172,6 +175,7 @@ impl Tool {
             Tool::NetLog => (1280.0, Some(0.9)),
             Tool::ConnEdit => (760.0, Some(0.8)),
             Tool::Services => (1040.0, Some(0.88)),
+            Tool::Requirements => (1120.0, Some(0.86)),
         }
     }
 }
@@ -213,6 +217,9 @@ pub struct Tools {
     pub mock: Entity<MockView>,
     /// Proxy and interceptor.
     pub proxy: Entity<ProxyView>,
+    /// Requirements and traceability; kept for the session.
+    pub requirements: Entity<super::requirements::RequirementsView>,
+    _requirements_sub: Subscription,
     /// Test services; drives the inbox's capture servers and the mock.
     pub services: Entity<super::services::ServicesView>,
     /// Network checks.
@@ -335,8 +342,22 @@ impl Tools {
             let (i, m) = (inbox.clone(), mock.clone());
             cx.new(|cx| super::services::ServicesView::new(i, m, window, cx))
         };
+        let requirements = cx.new(|_| super::requirements::RequirementsView::new());
+        let _requirements_sub = cx.subscribe_in(
+            &requirements,
+            window,
+            |this: &mut AppView, _, ev: &super::requirements::RequirementsEvent, window, cx| {
+                match ev {
+                    super::requirements::RequirementsEvent::Open(place) => {
+                        this.open_trace_item(place.clone(), window, cx)
+                    }
+                }
+            },
+        );
         Self {
             mock,
+            requirements,
+            _requirements_sub,
             services,
             netcheck: cx.new(|cx| NetCheckView::new(window, cx)),
             vcs: cx.new(|cx| super::vcs::VcsView::new(window, cx)),
@@ -442,6 +463,7 @@ impl AppView {
                 | Tool::Database
                 | Tool::Spec
                 | Tool::Vcs
+                | Tool::Requirements
         );
         if needs_ws && self.ws.is_none() {
             self.toast("Open a project first", cx);
@@ -487,6 +509,13 @@ impl AppView {
                 self.tools.open = Some(Tool::Services);
             }
             Tool::NetCheck => self.tools.open = Some(Tool::NetCheck),
+            Tool::Requirements => {
+                let project = self.ws.as_ref().map(|w| w.project.project_root.clone());
+                self.tools
+                    .requirements
+                    .update(cx, |v, cx| v.set_project(project, cx));
+                self.tools.open = Some(Tool::Requirements);
+            }
             Tool::Vcs => self.open_vcs(super::vcs::Tab::Changes, None, cx),
             Tool::Examples => self.open_examples(window, cx),
             Tool::Settings => self.open_coll_settings(Target::Collection, window, cx),
@@ -502,6 +531,26 @@ impl AppView {
             Tool::ConnEdit => self.tools.open = Some(Tool::ConnEdit),
         }
         cx.notify();
+    }
+
+    /// Open a test item named by the Requirements screen (its top-level folder, its path).
+    pub(crate) fn open_trace_item(
+        &mut self,
+        place: super::requirements::model::Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let member = self
+            .wsh
+            .view
+            .as_ref()
+            .and_then(|v| v.members.iter().position(|m| m.rel == place.folder));
+        let Some(i) = member else {
+            self.toast("That folder is not in the project tree", cx);
+            return;
+        };
+        self.close_tool(cx);
+        self.ws_open_request(i, &place.path, window, cx);
     }
 
     /// Open the Version control window on `tab`; `filter` limits Changes to one request file
@@ -1267,6 +1316,7 @@ impl AppView {
             Tool::Inbox => self.tools.inbox.clone().into_any_element(),
             Tool::Mock => self.tools.mock.clone().into_any_element(),
             Tool::Services => self.tools.services.clone().into_any_element(),
+            Tool::Requirements => self.tools.requirements.clone().into_any_element(),
             Tool::Proxy => self.tools.proxy.clone().into_any_element(),
             Tool::NetCheck => self.tools.netcheck.clone().into_any_element(),
             Tool::Vcs => self.tools.vcs.clone().into_any_element(),
@@ -1324,6 +1374,7 @@ impl AppView {
                         Tool::NetLog => "rows-2",
                         Tool::ConnEdit => "link",
                         Tool::Services => "cloud",
+                        Tool::Requirements => "shield-check",
                         _ => "panel-top",
                     },
                     16.0,

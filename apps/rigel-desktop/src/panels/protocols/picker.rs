@@ -35,10 +35,12 @@ pub enum Choice {
     Database,
     /// Send an e-mail over SMTP.
     Email,
+    /// A step a person does and records by hand.
+    Manual,
 }
 
 /// Every choice in display order.
-pub const CHOICES: [Choice; 16] = [
+pub const CHOICES: [Choice; 17] = [
     Choice::Http,
     Choice::GraphQl,
     Choice::WebSocket,
@@ -55,6 +57,7 @@ pub const CHOICES: [Choice; 16] = [
     Choice::Messaging(Source::ServiceBus),
     Choice::Database,
     Choice::Email,
+    Choice::Manual,
 ];
 
 impl Choice {
@@ -71,6 +74,7 @@ impl Choice {
             Choice::Messaging(src) => (RequestKind::Message, Some(src)),
             Choice::Database => (RequestKind::Db, None),
             Choice::Email => (RequestKind::Mail, None),
+            Choice::Manual => (RequestKind::Manual, None),
         })
     }
 
@@ -94,6 +98,7 @@ impl Choice {
             Choice::Messaging(Source::Kafka) => "Kafka",
             Choice::Database => "Database",
             Choice::Email => "Email (SMTP)",
+            Choice::Manual => "Manual step",
         }
     }
 
@@ -117,6 +122,7 @@ impl Choice {
             Choice::Messaging(Source::Kafka) => "Topics, live consume, produce, group lag",
             Choice::Database => "SQL, Mongo, Redis and Dynamo",
             Choice::Email => "Send a message to test inboxes and reply flows",
+            Choice::Manual => "Steps a person does and records",
         }
     }
 
@@ -137,6 +143,7 @@ impl Choice {
             Choice::Messaging(_) => "☁",
             Choice::Database => "▦",
             Choice::Email => "✉",
+            Choice::Manual => "☑",
         }
     }
 
@@ -147,6 +154,7 @@ impl Choice {
             Choice::Kafka | Choice::Messaging(_) => p.violet,
             Choice::Database => p.warn,
             Choice::Email => p.violet,
+            Choice::Manual => p.info,
         }
     }
 }
@@ -205,6 +213,7 @@ impl AppView {
             }
             Choice::Database => self.new_scratch_kind(RequestKind::Db, None, window, cx),
             Choice::Email => self.new_scratch_kind(RequestKind::Mail, None, window, cx),
+            Choice::Manual => self.new_scratch_kind(RequestKind::Manual, None, window, cx),
         }
         cx.notify();
     }
@@ -223,6 +232,20 @@ impl AppView {
             return;
         };
         let seq = self.rows.len() as u32 + 1;
+        if kind == RequestKind::Manual {
+            match ops::new_manual(&root, folder, "New manual step", seq) {
+                Ok(path) => {
+                    if !folder.is_empty() {
+                        self.expanded.insert(folder.to_owned());
+                    }
+                    self.pending_rename = Some(path.clone());
+                    self.open_request(&path, window, cx);
+                    self.revalidate(cx);
+                }
+                Err(e) => self.toast(e, cx),
+            }
+            return;
+        }
         let res = ops::new_request(&root, folder, "New request", seq, "").and_then(|path| {
             let mut req = super::bind::starter("New request", kind, source);
             req.seq = seq;
@@ -320,7 +343,7 @@ impl AppView {
                                 .child(SharedString::from(c.blurb())),
                         ),
                 );
-            let col = if ix < 8 { 0 } else { 1 };
+            let col = if ix < 9 { 0 } else { 1 };
             let [a, b] = std::mem::replace(&mut cols, [div(), div()]);
             cols = if col == 0 {
                 [a.child(row), b]
@@ -377,10 +400,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_sixteen_types_are_offered_once() {
-        assert_eq!(CHOICES.len(), 16);
+    fn all_seventeen_types_are_offered_once() {
+        assert_eq!(CHOICES.len(), 17);
         let titles: std::collections::HashSet<_> = CHOICES.iter().map(|c| c.title()).collect();
-        assert_eq!(titles.len(), 16);
+        assert_eq!(titles.len(), 17);
         assert!(
             CHOICES
                 .iter()

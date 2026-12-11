@@ -118,6 +118,19 @@ impl AppView {
             let vertical = self.settings.split_vertical;
             let ratio = self.settings.split_ratio;
             let hosted = self.active_proto().is_some();
+            if let Some(m) = self.active_live().and_then(|l| l.manual.clone()) {
+                return div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .children(banner)
+                    .child(tabs)
+                    .children(disk)
+                    .child(div().flex_1().min_h_0().child(m))
+                    .into_any_element();
+            }
             let req = if hosted {
                 self.render_proto_section(window, cx)
             } else {
@@ -735,6 +748,7 @@ impl AppView {
             "proxy" => Tool::Proxy,
             "netcheck" => Tool::NetCheck,
             "netlog" => Tool::NetLog,
+            "requirements" => Tool::Requirements,
             "preview" => Tool::Preview,
             "vcs" | "vcs-changes" => Tool::Vcs,
             "vcs-merge" | "vcs-prs" => {

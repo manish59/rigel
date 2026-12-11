@@ -37,6 +37,7 @@ mod saving;
 mod sidebar;
 mod tabs;
 mod traffic;
+mod validation;
 mod vcs;
 mod workspace_view;
 

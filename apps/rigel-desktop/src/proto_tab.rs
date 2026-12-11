@@ -631,7 +631,7 @@ impl AppView {
         true
     }
 
-    /// A common sub-tab (scripts, settings, docs): the same panel as HTTP.
+    /// A common sub-tab (scripts, settings, docs, validation): the same panel as HTTP.
     fn common_panel(
         &mut self,
         id: &str,
@@ -642,6 +642,7 @@ impl AppView {
             return div().into_any_element();
         };
         let root = self.ws.as_ref().map(|w| w.root.clone());
+        let project = self.ws.as_ref().map(|w| w.project.project_root.clone());
         let src = self.tabs.get(self.active).and_then(|t| t.src.clone());
         let Some(live) = self.tabs.get_mut(self.active).and_then(|t| t.live.as_mut()) else {
             return div().into_any_element();
@@ -650,6 +651,7 @@ impl AppView {
             let ctx = PanelCtx {
                 draft: live.draft.clone(),
                 root,
+                project,
                 src,
             };
             live.panels[ix] = Some((PANELS[ix].build)(&ctx, window, cx));

@@ -55,6 +55,7 @@ fn act_icon(act: &Act) -> &'static str {
         Act::TogglePin(_) => "pin",
         Act::CloseTab(_) | Act::CloseOthers(_) => "x",
         Act::Settings(_) => "settings",
+        Act::Tool(crate::panels::host::Tool::Requirements) => "shield-check",
         Act::Tool(_) => "import",
         Act::LoadTest(_) => "zap",
         Act::Run(_) => "play",

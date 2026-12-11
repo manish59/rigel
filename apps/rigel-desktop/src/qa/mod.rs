@@ -26,6 +26,7 @@ mod m;
 mod mouse;
 mod n;
 pub mod probe;
+mod v;
 mod ws;
 
 use std::path::{Path, PathBuf};
@@ -87,6 +88,7 @@ pub fn cases() -> Vec<Case> {
         i::cases(),
         m::cases(),
         n::cases(),
+        v::cases(),
     ] {
         v.extend(list);
     }
