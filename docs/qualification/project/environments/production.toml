@@ -1,0 +1,16 @@
+name = "production"
+# Same mock, but the name marks it production: Rigel must refuse writes here.
+
+[[variables]]
+key = "base_url"
+value = "http://127.0.0.1:4010"
+
+[[variables]]
+key = "qual_token"
+value = ""
+secret = true
+
+[[variables]]
+key = "db_file"
+value = "qualification-production.db"
+description = "SQLite file of the write test. run.sh sets an absolute path."

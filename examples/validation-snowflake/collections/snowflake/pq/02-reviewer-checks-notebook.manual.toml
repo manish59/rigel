@@ -1,0 +1,13 @@
+kind = "manual"
+name = "Reviewer compares results with the lab notebook"
+instructions = """
+1. Draw ten result_id values at random (any method; write the method in your comment).
+2. For each, compare analyte, value and unit in Snowsight with the signed lab notebook page.
+3. Attach a screenshot of the query result.
+"""
+
+[validation]
+verifies = ["REQ-008"]
+risk = "medium"
+phase = "PQ"
+expected = "All ten results agree with the notebook."

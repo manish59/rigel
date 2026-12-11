@@ -1,0 +1,23 @@
+name = "Newest entry is less than 26 hours old"
+seq = 1
+kind = "db"
+
+[db]
+connection = "warehouse-pg"
+sql = "SELECT CASE WHEN max(posted_at) >= now() - interval '26 hours' THEN 0 ELSE 1 END AS stale FROM finance.journal_entries"
+params = []
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("ledger is fresh")
+def _():
+    rows = pm.response.json()["rows"]
+    assert int(rows[0]["stale"]) == 0, rows
+'''
+
+[validation]
+verifies = ["REQ-007"]
+risk = "medium"
+phase = "PQ"
+expected = "The query returns 0. Run on a business day."

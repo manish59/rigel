@@ -1,0 +1,23 @@
+name = "No nulls in mandatory columns"
+seq = 2
+kind = "db"
+
+[db]
+connection = "warehouse-pg"
+sql = "SELECT count(*) AS null_rows FROM finance.journal_entries WHERE posted_at >= $1::date AND (journal_id IS NULL OR account IS NULL OR debit IS NULL OR credit IS NULL OR period IS NULL)"
+params = ["{{window_start}}"]
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("no null mandatory values")
+def _():
+    rows = pm.response.json()["rows"]
+    assert int(rows[0]["null_rows"]) == 0, rows
+'''
+
+[validation]
+verifies = ["REQ-002"]
+risk = "high"
+phase = "OQ"
+expected = "The query returns 0."

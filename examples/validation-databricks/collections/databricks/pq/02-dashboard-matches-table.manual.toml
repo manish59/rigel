@@ -1,0 +1,13 @@
+kind = "manual"
+name = "QA release dashboard matches the table"
+instructions = """
+1. Open the QA release dashboard and note the number of released batches for today.
+2. Run the count of released batches from the curated table in the SQL editor (read-only).
+3. Compare the two numbers. Attach a screenshot of the dashboard.
+"""
+
+[validation]
+verifies = ["REQ-008"]
+risk = "medium"
+phase = "PQ"
+expected = "Both numbers are identical."

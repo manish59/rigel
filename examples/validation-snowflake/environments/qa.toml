@@ -1,0 +1,34 @@
+name = "qa"
+# Placeholder hosts and identifiers only. Secret values are never in files: put them in the
+# OS keychain (the app's environment editor) or export RIGEL_SECRET_<NAME> in CI.
+
+[[variables]]
+key = "snowflake_account"
+value = "REPLACE-ORG-ACCOUNT"
+description = "Account identifier, the part before .snowflakecomputing.com."
+
+[[variables]]
+key = "snowflake_warehouse"
+value = "VALIDATION_WH"
+
+[[variables]]
+key = "snowflake_token_type"
+value = "KEYPAIR_JWT"
+secret = false
+description = "KEYPAIR_JWT for a key-pair JWT, OAUTH for an OAuth token. Not a secret."
+
+[[variables]]
+key = "snowflake_role"
+value = "VALIDATION_READER"
+description = "Role with SELECT only."
+
+[[variables]]
+key = "snowflake_restricted_role"
+value = "ANALYST_RESTRICTED"
+description = "Role that must be denied."
+
+[[variables]]
+key = "snowflake_token"
+value = ""
+secret = true
+description = "Key-pair JWT or OAuth token of the validation user."

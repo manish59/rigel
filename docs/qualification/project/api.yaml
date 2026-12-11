@@ -1,0 +1,23 @@
+# The system under test of the qualification protocol: a tiny orders API served by
+# `rigel mock --from api.yaml` (run.sh starts it). It needs no network and holds no data.
+openapi: 3.0.3
+info: {title: Qualification API, version: "1.0.0"}
+paths:
+  /ping:
+    get:
+      responses:
+        "200":
+          description: Answers with a fixture token, so the evidence has a secret to mask.
+          content:
+            application/json:
+              example: {status: ok, token_echo: QUAL-FIXTURE-TOKEN-0001}
+  /orders:
+    get:
+      responses:
+        "200":
+          description: The orders.
+          content:
+            application/json:
+              example:
+                - {id: 1, status: shipped}
+                - {id: 2, status: new}

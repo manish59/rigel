@@ -1,0 +1,38 @@
+name = "No nulls in mandatory columns"
+seq = 2
+method = "POST"
+url = "https://{{snowflake_account}}.snowflakecomputing.com/api/v2/statements"
+
+[[headers]]
+key = "Authorization"
+value = "Bearer {{snowflake_token}}"
+
+[[headers]]
+key = "X-Snowflake-Authorization-Token-Type"
+value = "{{snowflake_token_type}}"
+
+[body]
+type = "json"
+text = '''
+{
+  "statement": "SELECT COUNT(*) AS null_rows FROM LIMS.PUBLIC.SAMPLE_RESULTS WHERE RESULT_ID IS NULL OR SAMPLE_ID IS NULL OR ANALYTE IS NULL OR VALUE IS NULL OR UNIT IS NULL",
+  "timeout": 60,
+  "warehouse": "{{snowflake_warehouse}}",
+  "role": "{{snowflake_role}}"
+}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("no null mandatory values")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert pm.response.json()["data"][0][0] == "0", pm.response.text()
+'''
+
+[validation]
+verifies = ["REQ-002"]
+risk = "high"
+phase = "OQ"
+expected = "The query returns 0."

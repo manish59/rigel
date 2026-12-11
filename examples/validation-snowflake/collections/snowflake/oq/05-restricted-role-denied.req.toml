@@ -1,0 +1,39 @@
+name = "A restricted role is denied"
+seq = 5
+method = "POST"
+url = "https://{{snowflake_account}}.snowflakecomputing.com/api/v2/statements"
+
+[[headers]]
+key = "Authorization"
+value = "Bearer {{snowflake_token}}"
+
+[[headers]]
+key = "X-Snowflake-Authorization-Token-Type"
+value = "{{snowflake_token_type}}"
+
+[body]
+type = "json"
+text = '''
+{
+  "statement": "SELECT COUNT(*) AS denied FROM LIMS.PUBLIC.SAMPLE_RESULTS",
+  "timeout": 60,
+  "warehouse": "{{snowflake_warehouse}}",
+  "role": "{{snowflake_restricted_role}}"
+}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("access is denied")
+def _():
+    text = pm.response.text().lower()
+    assert pm.response.code in [403, 422], text
+    assert "access control" in text or "insufficient privileges" in text or "not authorized" in text, text
+'''
+
+[validation]
+verifies = ["REQ-006"]
+risk = "high"
+phase = "OQ"
+expected = "Snowflake refuses the query (HTTP 403, or 422 with an access control error)."

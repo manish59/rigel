@@ -1,0 +1,54 @@
+name = "qa"
+# Placeholder hosts and identifiers only. Secret values are never in files: put them in the
+# OS keychain (the app's environment editor) or export RIGEL_SECRET_<NAME> in CI.
+
+[[variables]]
+key = "aws_region"
+value = "eu-west-1"
+description = "Region of Athena, Glue and Redshift."
+
+[[variables]]
+key = "athena_workgroup"
+value = "finance-validation"
+description = "Athena workgroup the checks run in."
+
+[[variables]]
+key = "close_period"
+value = "2026-11"
+description = "Closing period (YYYY-MM) being validated."
+
+[[variables]]
+key = "redshift_cluster"
+value = "REPLACE-WITH-CLUSTER-ID"
+description = "Redshift cluster identifier."
+
+[[variables]]
+key = "redshift_database"
+value = "finance"
+
+[[variables]]
+key = "redshift_db_user"
+value = "validation_reader"
+description = "Database user with SELECT only."
+
+[[variables]]
+key = "aws_access_key_id"
+value = ""
+secret = true
+description = "Access key of the read-only validation role."
+
+[[variables]]
+key = "aws_secret_access_key"
+value = ""
+secret = true
+
+[[variables]]
+key = "aws_restricted_access_key_id"
+value = ""
+secret = true
+description = "Access key of a principal that must be denied."
+
+[[variables]]
+key = "aws_restricted_secret_access_key"
+value = ""
+secret = true

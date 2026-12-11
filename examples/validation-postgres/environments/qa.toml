@@ -1,0 +1,24 @@
+name = "qa"
+# Placeholder hosts and identifiers only. Secret values are never in files: put them in the
+# OS keychain (the app's environment editor) or export RIGEL_SECRET_<NAME> in CI.
+
+[[variables]]
+key = "pg_host"
+value = "pg-qa.REPLACE-ME.internal"
+description = "Postgres host of the QA copy of the ledger."
+
+[[variables]]
+key = "window_start"
+value = "2026-01-01"
+description = "Only entries posted on or after this date are checked."
+
+[[variables]]
+key = "PG_USER"
+value = ""
+secret = true
+description = "Read-only database user for validation."
+
+[[variables]]
+key = "PG_PASSWORD"
+value = ""
+secret = true

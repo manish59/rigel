@@ -1,0 +1,19 @@
+name = "Read the orders"
+seq = 2
+method = "GET"
+url = "{{base_url}}/orders"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("two orders")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert len(pm.response.json()) == 2
+'''
+
+[validation]
+verifies = ["QR-002", "QR-005"]
+risk = "medium"
+phase = "OQ"
+expected = "HTTP 200 with two orders. Gives the evidence folder a second capture for run.sh to tamper with."

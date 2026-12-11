@@ -1,0 +1,23 @@
+name = "Documented columns exist"
+seq = 1
+kind = "db"
+
+[db]
+connection = "warehouse-pg"
+sql = "SELECT count(*) AS cols FROM information_schema.columns WHERE table_schema = 'finance' AND table_name = 'journal_entries' AND column_name IN ('journal_id','account','debit','credit','period','posted_by','posted_at')"
+params = []
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("seven documented columns")
+def _():
+    rows = pm.response.json()["rows"]
+    assert int(rows[0]["cols"]) == 7, rows
+'''
+
+[validation]
+verifies = ["REQ-005"]
+risk = "medium"
+phase = "IQ"
+expected = "The query returns 7: all documented columns exist."

@@ -1,0 +1,50 @@
+name = "Redshift Data API: count GL postings of the period"
+seq = 1
+method = "POST"
+url = "https://redshift-data.{{aws_region}}.amazonaws.com/"
+
+[[headers]]
+key = "X-Amz-Target"
+value = "RedshiftData.ExecuteStatement"
+
+[[headers]]
+key = "Content-Type"
+value = "application/x-amz-json-1.1"
+
+[auth]
+type = "aws_sigv4"
+access_key = "{{aws_access_key_id}}"
+secret_key = "{{aws_secret_access_key}}"
+region = "{{aws_region}}"
+service = "redshift-data"
+
+[body]
+type = "raw"
+text = '''
+{
+  "ClusterIdentifier": "{{redshift_cluster}}",
+  "Database": "{{redshift_database}}",
+  "DbUser": "{{redshift_db_user}}",
+  "Sql": "SELECT count(*) FROM finance.gl_postings WHERE period = '{{close_period}}'"
+}
+'''
+
+[[extract]]
+name = "redshift_statement_id"
+from = "json"
+path = "Id"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("statement accepted")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert pm.response.json()["Id"], pm.response.text()
+'''
+
+[validation]
+verifies = ["REQ-007"]
+risk = "medium"
+phase = "PQ"
+expected = "Redshift accepts the statement."

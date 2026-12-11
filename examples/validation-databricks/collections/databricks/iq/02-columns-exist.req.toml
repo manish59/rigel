@@ -1,0 +1,38 @@
+name = "Documented columns exist"
+seq = 2
+method = "POST"
+url = "{{databricks_url}}/api/2.0/sql/statements"
+
+[auth]
+type = "bearer"
+token = "{{databricks_token}}"
+
+[body]
+type = "json"
+text = '''
+{
+  "warehouse_id": "{{databricks_warehouse_id}}",
+  "statement": "SELECT COUNT(*) AS cols FROM gxp.information_schema.columns WHERE table_schema = 'mes' AND table_name = 'batch_records' AND column_name IN ('batch_id','product_code','released_by','released_at','created_by','created_at')",
+  "wait_timeout": "30s",
+  "on_wait_timeout": "CANCEL"
+}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("statement succeeded")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert pm.response.json()["status"]["state"] == "SUCCEEDED", pm.response.text()
+
+@pm.test("six documented columns")
+def _():
+    assert pm.response.json()["result"]["data_array"][0][0] == "6", pm.response.text()
+'''
+
+[validation]
+verifies = ["REQ-005"]
+risk = "medium"
+phase = "IQ"
+expected = "The query returns 6: all documented columns exist."

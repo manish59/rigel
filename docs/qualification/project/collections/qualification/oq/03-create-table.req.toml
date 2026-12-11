@@ -1,0 +1,14 @@
+name = "Create the scratch table (a write)"
+seq = 3
+kind = "db"
+
+[db]
+connection = "scratch"
+sql = "CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY, item TEXT NOT NULL)"
+params = []
+
+[validation]
+verifies = ["QR-004"]
+risk = "high"
+phase = "OQ"
+expected = "In qa the table is created. In a production environment Rigel refuses the write, so this step deviates and the database is not touched."

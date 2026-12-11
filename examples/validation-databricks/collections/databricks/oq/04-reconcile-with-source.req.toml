@@ -1,0 +1,38 @@
+name = "Curated row count equals raw row count"
+seq = 4
+method = "POST"
+url = "{{databricks_url}}/api/2.0/sql/statements"
+
+[auth]
+type = "bearer"
+token = "{{databricks_token}}"
+
+[body]
+type = "json"
+text = '''
+{
+  "warehouse_id": "{{databricks_warehouse_id}}",
+  "statement": "SELECT (SELECT COUNT(*) FROM gxp.raw.batch_records WHERE load_date = current_date()) - (SELECT COUNT(*) FROM gxp.mes.batch_records WHERE load_date = current_date()) AS recon_diff",
+  "wait_timeout": "30s",
+  "on_wait_timeout": "CANCEL"
+}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("statement succeeded")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert pm.response.json()["status"]["state"] == "SUCCEEDED", pm.response.text()
+
+@pm.test("source and target reconcile")
+def _():
+    assert pm.response.json()["result"]["data_array"][0][0] == "0", pm.response.text()
+'''
+
+[validation]
+verifies = ["REQ-004"]
+risk = "high"
+phase = "OQ"
+expected = "The query returns 0: source and target hold the same number of records for today's load."

@@ -1,0 +1,23 @@
+name = "Debits equal credits in every period"
+seq = 4
+kind = "db"
+
+[db]
+connection = "warehouse-pg"
+sql = "SELECT count(*) AS unbalanced FROM (SELECT period FROM finance.journal_entries WHERE posted_at >= $1::date GROUP BY period HAVING sum(debit) <> sum(credit)) p"
+params = ["{{window_start}}"]
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("every period balances")
+def _():
+    rows = pm.response.json()["rows"]
+    assert int(rows[0]["unbalanced"]) == 0, rows
+'''
+
+[validation]
+verifies = ["REQ-004"]
+risk = "high"
+phase = "OQ"
+expected = "The query returns 0: no period is out of balance."

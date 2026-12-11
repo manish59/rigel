@@ -1,0 +1,13 @@
+kind = "manual"
+name = "Controller reviews the period-close checklist"
+instructions = """
+1. Open the period-close checklist for the closing period.
+2. For each reconciliation line, compare it with steps oq/03 to oq/06 of this protocol's evidence.
+3. Sign the checklist in your finance system and attach a screenshot of the signed page.
+"""
+
+[validation]
+verifies = ["REQ-008"]
+risk = "medium"
+phase = "PQ"
+expected = "Every line of the checklist agrees with the protocol evidence."

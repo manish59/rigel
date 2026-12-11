@@ -1,0 +1,38 @@
+name = "No nulls in mandatory columns"
+seq = 2
+method = "POST"
+url = "{{databricks_url}}/api/2.0/sql/statements"
+
+[auth]
+type = "bearer"
+token = "{{databricks_token}}"
+
+[body]
+type = "json"
+text = '''
+{
+  "warehouse_id": "{{databricks_warehouse_id}}",
+  "statement": "SELECT COUNT(*) AS null_rows FROM gxp.mes.batch_records WHERE batch_id IS NULL OR product_code IS NULL OR released_by IS NULL OR released_at IS NULL",
+  "wait_timeout": "30s",
+  "on_wait_timeout": "CANCEL"
+}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("statement succeeded")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert pm.response.json()["status"]["state"] == "SUCCEEDED", pm.response.text()
+
+@pm.test("no null mandatory values")
+def _():
+    assert pm.response.json()["result"]["data_array"][0][0] == "0", pm.response.text()
+'''
+
+[validation]
+verifies = ["REQ-002"]
+risk = "high"
+phase = "OQ"
+expected = "The query returns 0: no mandatory column is null."

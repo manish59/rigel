@@ -1,0 +1,17 @@
+name = "qa"
+# run.sh rewrites base_url to the local mock it starts. The token is supplied as
+# RIGEL_SECRET_QUAL_TOKEN by run.sh: a throwaway fixture value, not a real credential.
+
+[[variables]]
+key = "base_url"
+value = "http://127.0.0.1:4010"
+
+[[variables]]
+key = "qual_token"
+value = ""
+secret = true
+
+[[variables]]
+key = "db_file"
+value = "qualification-qa.db"
+description = "SQLite file of the write test. run.sh sets an absolute path."

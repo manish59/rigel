@@ -1,0 +1,47 @@
+[[requirement]]
+id = "REQ-001"
+text = "Revenue ledger entries reconcile to the general ledger postings for the closing period, to the cent."
+risk = "high"
+source = "SOX control REV-01"
+
+[[requirement]]
+id = "REQ-002"
+text = "The revenue ledger never holds two entries with the same journal_id."
+risk = "high"
+source = "SOX control REV-02"
+
+[[requirement]]
+id = "REQ-003"
+text = "Mandatory ledger columns (journal_id, account, amount, period) are never null."
+risk = "high"
+source = "SOX control REV-02"
+
+[[requirement]]
+id = "REQ-004"
+text = "No journal entry is approved by the person who posted it (segregation of duties)."
+risk = "high"
+source = "SOX control SOD-03"
+
+[[requirement]]
+id = "REQ-005"
+text = "The finance.revenue_ledger table is registered in the Glue catalog, and the Athena workgroup writes query results to encrypted storage."
+risk = "medium"
+source = "IQ checklist IQ-03"
+
+[[requirement]]
+id = "REQ-006"
+text = "A principal without the finance-reader policy cannot run Athena queries in the finance workgroup."
+risk = "high"
+source = "SOX control ACC-01"
+
+[[requirement]]
+id = "REQ-007"
+text = "The Redshift reporting copy of the general ledger holds postings for the period at the expected volume."
+risk = "medium"
+source = "SOX control REV-05"
+
+[[requirement]]
+id = "REQ-008"
+text = "The controller reviews the period-close checklist against the evidence of this protocol."
+risk = "medium"
+source = "SOX control REV-09"

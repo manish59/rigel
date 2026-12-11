@@ -1,0 +1,38 @@
+name = "No duplicate batch_id in gxp.mes.batch_records"
+seq = 1
+method = "POST"
+url = "{{databricks_url}}/api/2.0/sql/statements"
+
+[auth]
+type = "bearer"
+token = "{{databricks_token}}"
+
+[body]
+type = "json"
+text = '''
+{
+  "warehouse_id": "{{databricks_warehouse_id}}",
+  "statement": "SELECT COUNT(*) - COUNT(DISTINCT batch_id) AS dupes FROM gxp.mes.batch_records",
+  "wait_timeout": "30s",
+  "on_wait_timeout": "CANCEL"
+}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("statement succeeded")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert pm.response.json()["status"]["state"] == "SUCCEEDED", pm.response.text()
+
+@pm.test("no duplicate batch ids")
+def _():
+    assert pm.response.json()["result"]["data_array"][0][0] == "0", pm.response.text()
+'''
+
+[validation]
+verifies = ["REQ-001"]
+risk = "high"
+phase = "OQ"
+expected = "The query returns 0: no two rows share a batch_id."

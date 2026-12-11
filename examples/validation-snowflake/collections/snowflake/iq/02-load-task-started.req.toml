@@ -1,0 +1,27 @@
+name = "LOAD_SAMPLE_RESULTS task is started"
+seq = 2
+method = "GET"
+url = "https://{{snowflake_account}}.snowflakecomputing.com/api/v2/databases/LIMS/schemas/PUBLIC/tasks/LOAD_SAMPLE_RESULTS"
+
+[[headers]]
+key = "Authorization"
+value = "Bearer {{snowflake_token}}"
+
+[[headers]]
+key = "X-Snowflake-Authorization-Token-Type"
+value = "{{snowflake_token_type}}"
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("task is started")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    assert pm.response.json()["state"] == "started", pm.response.text()
+'''
+
+[validation]
+verifies = ["REQ-005"]
+risk = "medium"
+phase = "IQ"
+expected = "The task state is started (not suspended)."

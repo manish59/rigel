@@ -1,0 +1,42 @@
+name = "Redshift Data API: GL postings are at the expected volume"
+seq = 3
+method = "POST"
+url = "https://redshift-data.{{aws_region}}.amazonaws.com/"
+
+[[headers]]
+key = "X-Amz-Target"
+value = "RedshiftData.GetStatementResult"
+
+[[headers]]
+key = "Content-Type"
+value = "application/x-amz-json-1.1"
+
+[auth]
+type = "aws_sigv4"
+access_key = "{{aws_access_key_id}}"
+secret_key = "{{aws_secret_access_key}}"
+region = "{{aws_region}}"
+service = "redshift-data"
+
+[body]
+type = "raw"
+text = '''
+{"Id": "{{redshift_statement_id}}"}
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+# 1000 is the smallest plausible number of GL postings for one period: set your own.
+@pm.test("the period holds at least the minimum number of postings")
+def _():
+    assert pm.response.code == 200, pm.response.text()
+    count = pm.response.json()["Records"][0][0]["longValue"]
+    assert count >= 1000, count
+'''
+
+[validation]
+verifies = ["REQ-007"]
+risk = "medium"
+phase = "PQ"
+expected = "The count is at least 1000 (replace with the expected minimum for your period)."

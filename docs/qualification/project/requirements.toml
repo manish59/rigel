@@ -1,0 +1,35 @@
+[[requirement]]
+id = "QR-001"
+text = "An evidence folder is written once: Rigel never overwrites an existing folder, and a re-run writes a new one."
+risk = "high"
+source = "Rigel ADR 0041, docs/validation.md"
+
+[[requirement]]
+id = "QR-002"
+text = "rigel protocol verify detects a changed, missing or extra file in an evidence folder."
+risk = "high"
+source = "Rigel ADR 0041, docs/validation.md"
+
+[[requirement]]
+id = "QR-003"
+text = "Secret values never appear in the evidence folder: request and response captures show them masked."
+risk = "high"
+source = "Rigel SECURITY.md, docs/validation.md"
+
+[[requirement]]
+id = "QR-004"
+text = "A protocol run against a production environment is read-only: a database write is refused and never reaches the database."
+risk = "high"
+source = "Rigel ADR 0041, docs/validation.md"
+
+[[requirement]]
+id = "QR-005"
+text = "A run with uncommitted changes is labelled a dry run in evidence.json and in the report, and a run on a clean tree is not."
+risk = "medium"
+source = "Rigel ADR 0041, docs/validation.md"
+
+[[requirement]]
+id = "QR-006"
+text = "A manual step is recorded as pending, can be signed exactly once with tester, time and result, and the folder still verifies afterwards."
+risk = "medium"
+source = "Rigel ADR 0041, docs/validation.md"

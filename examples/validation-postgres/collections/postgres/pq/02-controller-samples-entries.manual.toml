@@ -1,0 +1,13 @@
+kind = "manual"
+name = "Controller checks journal entries against source documents"
+instructions = """
+1. Run the sample query your SOP names (read-only) and pick ten journal entries.
+2. For each, find the source document (invoice, contract) and compare account and amount.
+3. Attach a screenshot of the sample and write the sample method in your comment.
+"""
+
+[validation]
+verifies = ["REQ-008"]
+risk = "medium"
+phase = "PQ"
+expected = "All ten entries agree with their source documents."
