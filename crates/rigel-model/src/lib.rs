@@ -14,9 +14,11 @@ pub mod load;
 pub mod portable;
 pub mod project;
 pub mod run_config;
+pub mod validation;
 
 pub use load::LoadProfile;
 pub use run_config::RunConfig;
+pub use validation::{Phase, Requirement, Risk, Validation};
 pub mod kinds;
 
 pub use kinds::{
@@ -909,6 +911,12 @@ pub struct Request {
     /// response into variables after each send, before the tests script runs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extract: Vec<Extract>,
+    /// Steps for a person (`kind = "manual"`): what to do, in plain words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    /// `[validation]`: requirements this item verifies, risk, phase, expected result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validation: Option<Validation>,
 }
 
 /// Where an [`Extract`] rule reads its value from.
@@ -1015,6 +1023,8 @@ impl Request {
             db: None,
             mail: None,
             extract: vec![],
+            instructions: None,
+            validation: None,
         }
     }
 
@@ -1034,6 +1044,7 @@ impl Request {
             RequestKind::Message => r.message = Some(MessageSpec::default()),
             RequestKind::Db => r.db = Some(DbSpec::default()),
             RequestKind::Mail => r.mail = Some(MailSpec::default()),
+            RequestKind::Manual => r.instructions = Some(String::new()),
         }
         r
     }
@@ -1078,6 +1089,7 @@ impl Request {
             RequestKind::Mail => self.mail.as_ref().map_or_else(String::new, |m| {
                 format!("mail:{}", m.to.first().map_or("", String::as_str))
             }),
+            RequestKind::Manual => "manual".to_owned(),
             _ => self
                 .db
                 .as_ref()

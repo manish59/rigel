@@ -27,7 +27,8 @@ pub struct ValidateArgs {
 
 /// Run `rigel validate`.
 pub fn run(args: ValidateArgs, json: bool) -> Result<bool> {
-    let report = validate::validate(&args.path);
+    let mut report = validate::validate(&args.path);
+    rigel_assure::trace::extend_report(&mut report, &args.path);
     let ok = report.ok() && !(args.strict && report.warnings > 0);
     let summary = args
         .summary

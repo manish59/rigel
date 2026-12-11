@@ -6,6 +6,7 @@
 //! * [`prove`]: re-run a test with deliberate faults and report the ones it did not notice.
 //! * [`coverage`]: which endpoints, tables, topics and keys are checked, only called, or
 //!   never touched.
+//! * [`trace`]: requirement-to-test traceability for validation protocols.
 //! * [`author`]: the cross-service test builder behind MCP `create_cross_test` and the
 //!   desktop's "New cross test" wizard.
 
@@ -15,6 +16,7 @@ pub mod local;
 pub mod prove;
 pub mod script;
 pub mod summary;
+pub mod trace;
 
 pub use coverage::{Coverage, coverage};
 pub use prove::{ProveOptions, ProveReport, prove};
