@@ -156,6 +156,9 @@ pub(crate) fn render(ev: &Evidence, evidence_sha: &str) -> String {
         }),
     );
     row(&mut h, "Tester", &esc(&ev.tester));
+    if let Some(via) = &ev.executed_via {
+        row(&mut h, "Executed via", &esc(via));
+    }
     row(&mut h, "Started (UTC)", &esc(&ev.started));
     row(&mut h, "Ended (UTC)", &esc(&ev.ended));
     row(&mut h, "Rigel version", &esc(&ev.tool_version));

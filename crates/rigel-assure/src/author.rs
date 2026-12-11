@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use rigel_model::fs::{REQUEST_EXT, slugify};
+use rigel_model::fs::{MANUAL_EXT, REQUEST_EXT, slugify};
 use rigel_model::project::{self, CONNECTIONS_DIR};
 use rigel_model::{
     Body, DbSpec, KeyValue, MessageMatch, MessageSpec, Request, RequestKind, Script, ScriptLang,
@@ -88,21 +88,39 @@ pub fn no_symlinks(collection: &Path, segs: &[String]) -> Result<(), String> {
 
 /// Path for a new item: `<collection>/<folder>/<stem>.req.toml`.
 pub fn new_item_path(collection: &Path, folder: &str, stem: &str) -> Result<PathBuf, String> {
+    item_path_with(collection, folder, stem, REQUEST_EXT)
+}
+
+/// Path for a new manual step: `<collection>/<folder>/<stem>.manual.toml`.
+pub fn new_manual_path(collection: &Path, folder: &str, stem: &str) -> Result<PathBuf, String> {
+    item_path_with(collection, folder, stem, MANUAL_EXT)
+}
+
+fn item_path_with(
+    collection: &Path,
+    folder: &str,
+    stem: &str,
+    ext: &str,
+) -> Result<PathBuf, String> {
     let mut segs = segments(folder)?;
-    let stem = slugify(stem.trim_end_matches(REQUEST_EXT).trim_end_matches(".toml"));
+    let stem = slugify(
+        stem.trim_end_matches(".toml")
+            .trim_end_matches(".req")
+            .trim_end_matches(".manual"),
+    );
     if stem.is_empty() {
         return Err("the item needs a name (or `file`) made of letters or digits".into());
     }
-    segs.push(format!("{stem}{REQUEST_EXT}"));
+    segs.push(format!("{stem}{ext}"));
     no_symlinks(collection, &segs)?;
     Ok(segs.iter().fold(collection.to_path_buf(), |p, s| p.join(s)))
 }
 
-/// Path of an existing item given relative to the collection.
+/// Path of an existing item (`*.req.toml` or `*.manual.toml`) given relative to the collection.
 pub fn existing_item_path(collection: &Path, rel_path: &str) -> Result<PathBuf, String> {
-    if !rel_path.ends_with(REQUEST_EXT) {
+    if !rigel_model::fs::is_item_file(rel_path) {
         return Err(format!(
-            "`path` must name a {REQUEST_EXT} file (see project_overview)"
+            "`path` must name a {REQUEST_EXT} or {MANUAL_EXT} file (see project_overview)"
         ));
     }
     let segs = segments(rel_path)?;

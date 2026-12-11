@@ -6,10 +6,14 @@
 
 pub mod audit;
 pub mod authoring;
+pub mod guide;
+pub mod install;
 pub mod policy;
+pub mod protocol;
 pub mod redact;
 pub mod server;
 pub mod shape;
+pub mod validation;
 
 use std::net::SocketAddr;
 

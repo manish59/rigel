@@ -218,6 +218,10 @@ pub struct Evidence {
     pub environment: Option<String>,
     /// Who ran the protocol.
     pub tester: String,
+    /// How the run was started when not by the tester directly, e.g.
+    /// `mcp:claude-code 2.1 session 3f9a...` (the MCP client from the handshake).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executed_via: Option<String>,
     /// Start (UTC, RFC 3339).
     pub started: String,
     /// End (UTC, RFC 3339).
@@ -392,6 +396,9 @@ pub struct ProtocolOptions {
     pub environment: Option<String>,
     /// Who runs the protocol.
     pub tester: String,
+    /// Recorded in the evidence as `executed_via` (the MCP client and session, when an agent
+    /// started the run).
+    pub executed_via: Option<String>,
     /// Evidence folder (default `<root>/.rigel/evidence/<UTC time>-<short commit>-<pid>`);
     /// it must not exist yet.
     pub out: Option<PathBuf>,
@@ -417,6 +424,7 @@ impl ProtocolOptions {
             root: root.into(),
             environment: None,
             tester: tester.into(),
+            executed_via: None,
             out: None,
             folder: None,
             trust: Trust::Restricted,
@@ -992,6 +1000,7 @@ pub async fn run_protocol(o: ProtocolOptions) -> Result<ProtocolRun, String> {
         policy_file: p.policy_file.clone(),
         environment: p.env_name.clone(),
         tester: o.tester.clone(),
+        executed_via: o.executed_via.clone(),
         started: p.started.clone(),
         ended: ended.clone(),
         tool_version: env!("CARGO_PKG_VERSION").to_owned(),

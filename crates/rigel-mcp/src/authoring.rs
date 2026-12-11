@@ -18,7 +18,8 @@ use serde_json::{Value, json};
 use rigel_assure::author::rel;
 pub use rigel_assure::author::{
     CrossTestSpec, Expect, FileText, MatchSpec, Save, Step, create_cross_test, cross_test_files,
-    existing_item_path, new_item_path, preview, project_root, unset_before_use, write_items,
+    existing_item_path, new_item_path, new_manual_path, preview, project_root, unset_before_use,
+    write_items,
 };
 
 /// The file-format guide for agents (`docs/file-format.md`).
@@ -175,7 +176,7 @@ fn item_summary(path: &str, r: &Request, mask: &impl Fn(&str) -> String) -> Valu
 }
 
 /// A load error without the file's content (paths and the parser's message only).
-fn load_error(e: &rigel_model::fs::FsError) -> String {
+pub(crate) fn load_error(e: &rigel_model::fs::FsError) -> String {
     use rigel_model::fs::FsError;
     match e {
         FsError::Parse { path, source } => {
@@ -200,6 +201,17 @@ pub fn item_text(toml_text: Option<&str>, item: Option<&Value>) -> Result<String
         (Some(_), Some(_)) => Err("give `toml` or `item`, not both".into()),
         (None, None) => Err("give the item as `toml` (file text) or `item` (JSON)".into()),
     }
+}
+
+/// True when the item text is a manual step (`kind = "manual"`).
+pub fn is_manual_text(text: &str) -> bool {
+    text.parse::<toml::Table>()
+        .ok()
+        .and_then(|t| {
+            t.get("kind")
+                .and_then(|k| k.as_str().map(|k| k == "manual"))
+        })
+        .unwrap_or(false)
 }
 
 /// The item's `name` from its text, if it parses.

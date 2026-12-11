@@ -64,9 +64,69 @@ HTTP and the bearer token is the only protection (put TLS in front of it). Prefe
 | `summarize` | What a folder or item tests, in plain English (as `rigel summary`): one line per check, `no check` warnings, `custom logic, review the code` for code it does not recognise. |
 | `prove` | Re-run a folder with deliberate faults (altered response, changed expected value, skipped step) and list every test that cannot fail (as `rigel prove`). Trusted projects only; refused in production environments. |
 | `coverage` | Endpoints (OpenAPI or requests), tables, topics and keys: checked, called only, never touched (as `rigel coverage`). |
+| `list_requirements` | The project's `requirements.toml`: id, text, risk, source. |
+| `add_requirement` / `update_requirement` | Add a requirement (`risk` required, unique id, default the next `REQ-###`) or change one. Tools never delete a requirement: that stays a human action in review. Text that looks like a credential is refused. |
+| `create_test_case` | A validation test linked to requirements: an automated item (`toml`/`item`, any kind `create_item` supports) or a manual step (`name` + `instructions`, written as `*.manual.toml`). `validation` is required (`verifies` non-empty and existing, `phase` IQ/OQ/PQ, `expected`, optional `risk`). Unknown ids, invalid items and literal secrets are refused; nothing is written. |
+| `traceability` | Requirement to test matrix and problems (untested requirement, unknown id, high risk checked only manually); `clean: true` when none. Capped. |
+| `run_protocol` | Runs the protocol and writes the evidence folder; see below. |
+| `verify_evidence` | Checks an evidence folder (inside the project) against its `SHA256SUMS`: `OK` or `MISMATCH` with the files, and the fingerprint. |
 
 The server also offers the file-format guide as the resource `rigel://docs/file-format`
-(text/markdown) and the prompt `write_rigel_tests`.
+(text/markdown), the validation guide as `rigel://docs/validation`, and the prompts
+`write_rigel_tests` and `validation_guide`.
+
+## Validation protocols (GxP / SOX, ADR 0041)
+
+A team's own assistant reads their code and infrastructure, writes requirements and linked
+tests through these tools, and a person approves the files in a pull request. Rigel then runs
+the protocol and writes evidence (see `docs/validation.md`).
+
+1. `rigel mcp install --client claude|vscode|gemini` (below) registers the server.
+2. The assistant calls the prompt `validation_guide` with `platform` = `databricks`, `aws`,
+   `snowflake`, `postgres` or `mysql` (and optionally `system`, a description in the user's
+   words). It explains the order of work, IQ/OQ/PQ, the safety rules (SELECT only, secrets
+   only as `{{variables}}`) and gives a request example per platform: the Databricks SQL
+   Statement Execution API, Athena and the Redshift Data API (JSON 1.1 over SigV4),
+   the Snowflake SQL API (key-pair JWT or OAuth bearer), and database connections with `db`
+   items for Postgres and MySQL. The examples are parsed in tests, so they match the file
+   format.
+3. `list_requirements`, `add_requirement`, `create_test_case`, `traceability`, `validate`.
+4. `run_protocol` (`env` and `tester` required, optional `folder`):
+   * only in a **trusted** project (`rigel mcp <project> --trust <project>`, or
+     `rigel mcp install ... --trust`); otherwise it is refused and tells the user to run
+     `rigel protocol run` themselves;
+   * **asks the user for approval in the chat every time** (elicitation), because it sends real
+     requests and creates evidence. A client that cannot ask is refused with the same advice;
+   * the agent policy (`agent-policy.toml`: host allow-list, production rules) checks every
+     send, and the governance policy loaded the way `rigel protocol run` does (`RIGEL_POLICY`,
+     and the project's `.rigel/policy.toml` with `RIGEL_TRUST_POLICY_FILES=1`) runs its
+     preflight and guard; a policy that needs confirmation refuses (an agent cannot confirm it);
+   * production stays read-only; WebSocket, gRPC and similar items are not available through
+     MCP (they error), as no protocol backend is wired in;
+   * the evidence records the tester you name **and** `executed_via`, the MCP client name and
+     version from the handshake plus the session id (`mcp:<client> <version> session <id>`);
+   * the result is a verdict (`pass`, `fail`, `incomplete` while manual steps are pending),
+     counts, up to 20 deviations, the pending manual steps, the evidence path and the
+     fingerprint, never the whole evidence. A project with uncommitted changes gives a
+     **dry run, not evidence**; the result says so.
+5. A person completes manual steps (`rigel protocol sign-step`, or the app) and records the
+   fingerprint outside the folder; `verify_evidence` re-checks it.
+
+### `rigel mcp install`
+
+```sh
+rigel mcp install --client claude|vscode|gemini [--project <dir>] [--write] [--trust]
+```
+
+Prints the config snippet (the default; `--print` says so explicitly), or with `--write`
+merges it into the client's file in the project: Claude Code `.mcp.json` (`mcpServers`),
+VS Code `.vscode/mcp.json` (`servers`, `"type": "stdio"`), Gemini CLI `.gemini/settings.json`
+(`mcpServers`). Other servers and keys in the file are kept; an existing `rigel` entry is
+replaced; a file that is not valid JSON is refused and left alone. The command is `rigel` when
+that name on `PATH` is this binary, else its absolute path; the arguments are
+`["mcp", "<project>"]` (plus `--trust <project>` with `--trust`).
+The three formats are those the clients documented when this was written; if a client changes
+its format, `docs/ai.md` and `rigel-mcp/src/install.rs` are the places to fix.
 
 ## Writing tests (the authoring loop)
 

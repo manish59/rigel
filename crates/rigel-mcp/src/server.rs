@@ -27,9 +27,12 @@ use serde_json::{Value, json};
 
 use crate::audit::{Audit, AuditEntry, now_ms};
 use crate::authoring;
+use crate::guide;
 use crate::policy::{Decision, EffectivePolicy, Origin, RateLimiter, default_advisory};
+use crate::protocol::{AgentProtocolPolicy, load_governance};
 use crate::redact::{Redactor, is_sensitive_header};
 use crate::shape;
+use crate::validation;
 
 /// Default cap on bytes of content returned by `get_response`.
 const DEFAULT_MAX_RESPONSE_BYTES: usize = 16 * 1024;
@@ -313,6 +316,94 @@ pub struct ProveArgs {
 pub struct CoverageArgs {
     /// Collection whose project to report on (optional when only one is served).
     pub collection: Option<String>,
+}
+
+/// Arguments for `add_requirement`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct AddRequirementArgs {
+    /// Collection (any served one; the requirements file is at the project root).
+    pub collection: Option<String>,
+    /// Requirement id, unique in the project (default: the next free `REQ-###`).
+    pub id: Option<String>,
+    /// What the system must do, in one testable sentence.
+    pub text: String,
+    /// Risk of failure: `low`, `medium` or `high` (required).
+    pub risk: String,
+    /// Where it comes from (a URS section, a ticket); free text.
+    pub source: Option<String>,
+}
+
+/// Arguments for `update_requirement`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct UpdateRequirementArgs {
+    /// Collection (as for add_requirement).
+    pub collection: Option<String>,
+    /// Id of the requirement to change.
+    pub id: String,
+    /// New text.
+    pub text: Option<String>,
+    /// New risk: `low`, `medium` or `high`.
+    pub risk: Option<String>,
+    /// New source (empty string clears it).
+    pub source: Option<String>,
+}
+
+/// The `validation` table of a test case.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct ValidationArg {
+    /// Requirement ids this test verifies (at least one; each must exist).
+    pub verifies: Vec<String>,
+    /// `IQ` (installed/configured), `OQ` (works as specified) or `PQ` (works at real volume).
+    pub phase: String,
+    /// What a pass looks like, in plain English.
+    pub expected: String,
+    /// Risk of the test itself: `low`, `medium` or `high` (optional).
+    pub risk: Option<String>,
+}
+
+/// Arguments for `create_test_case`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct CreateTestCaseArgs {
+    /// Collection (as for create_item).
+    pub collection: Option<String>,
+    /// Folder inside the collection, `/`-separated; created when missing.
+    pub folder: Option<String>,
+    /// File name without extension (default: the item's name, slugified).
+    pub file: Option<String>,
+    /// Manual step: its display name (required with `instructions`).
+    pub name: Option<String>,
+    /// Manual step: the steps a person follows. Give this, or `toml`/`item`.
+    pub instructions: Option<String>,
+    /// Automated test: the item as TOML text, without a [validation] table. Give this or `item`.
+    pub toml: Option<String>,
+    /// Automated test: the item as a JSON object. Give this or `toml`.
+    pub item: Option<Value>,
+    /// The links to requirements; required.
+    pub validation: ValidationArg,
+}
+
+/// Arguments for `run_protocol`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct RunProtocolArgs {
+    /// Collection of the project (as for create_item).
+    pub collection: Option<String>,
+    /// Environment to run in (required). A production environment stays read-only.
+    pub env: String,
+    /// Name of the person responsible for this run (required); it goes into the evidence next
+    /// to the MCP client that executed it.
+    pub tester: String,
+    /// Only items below this folder (relative to the project root).
+    pub folder: Option<String>,
+}
+
+/// Arguments for `verify_evidence`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct VerifyEvidenceArgs {
+    /// Collection of the project (as for create_item).
+    pub collection: Option<String>,
+    /// Evidence folder, relative to the project root (as returned by run_protocol) or absolute
+    /// inside the project.
+    pub evidence: String,
 }
 
 /// Human confirmation prompt shape.
@@ -1638,6 +1729,162 @@ impl RigelMcp {
         self.finish(&peer, started, call, Ok(json!({"calls": entries})))
             .await
     }
+
+    /// The project's requirements.
+    #[tool(
+        description = "List the project's requirements (requirements.toml): id, text, risk, source. Read this before adding requirements or tests, so ids are not duplicated."
+    )]
+    async fn list_requirements(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<CollectionArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let mut call = Call::new("list_requirements");
+        let r = self
+            .on_project(&mut call, a.collection.as_deref(), |p| {
+                validation::list_requirements(p)
+            })
+            .await;
+        self.finish(&peer, started, call, r).await
+    }
+
+    /// Add a requirement.
+    #[tool(
+        description = "Add one requirement to requirements.toml: `text` (one testable sentence), `risk` (low|medium|high, required), optional `id` (unique; default the next REQ-###) and `source` (e.g. 'URS v2 4.1'). Text that looks like a credential is refused. Requirements are never deleted by tools: removing one is a human decision made in review."
+    )]
+    async fn add_requirement(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<AddRequirementArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let mut call = Call::new("add_requirement");
+        call.request = a.id.clone();
+        let r = self
+            .on_project(&mut call, a.collection.as_deref(), move |p| {
+                validation::add_requirement(
+                    p,
+                    a.id.as_deref(),
+                    &a.text,
+                    &a.risk,
+                    a.source.as_deref(),
+                )
+            })
+            .await;
+        self.finish(&peer, started, call, r).await
+    }
+
+    /// Change a requirement.
+    #[tool(
+        description = "Change the text, risk or source of an existing requirement by id. It cannot delete or rename one: deleting a requirement stays a human action (edit requirements.toml in review)."
+    )]
+    async fn update_requirement(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<UpdateRequirementArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let mut call = Call::new("update_requirement");
+        call.request = Some(a.id.clone());
+        let r = self
+            .on_project(&mut call, a.collection.as_deref(), move |p| {
+                validation::update_requirement(
+                    p,
+                    &a.id,
+                    a.text.as_deref(),
+                    a.risk.as_deref(),
+                    a.source.as_deref(),
+                )
+            })
+            .await;
+        self.finish(&peer, started, call, r).await
+    }
+
+    /// Create a linked test case.
+    #[tool(
+        description = "Create a validation test case linked to requirements: an automated item (`toml` or `item`; any kind create_item supports: http, db, message, kafka) or a manual step (`name` + `instructions`, written as *.manual.toml). `validation` is required: verifies (existing requirement ids, at least one), phase (IQ|OQ|PQ), expected (plain English), optional risk. Unknown requirement ids, invalid items and literal secrets are refused and nothing is written. Read the prompt validation_guide first."
+    )]
+    async fn create_test_case(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<CreateTestCaseArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let mut call = Call::new("create_test_case");
+        call.request = a.file.clone().or_else(|| a.name.clone());
+        let r = self.do_create_test_case(&mut call, a).await;
+        self.finish(&peer, started, call, r).await
+    }
+
+    /// Requirement to test matrix.
+    #[tool(
+        description = "Traceability of the project: one row per requirement (risk, the tests that verify it, status), and problems: untested requirements, tests that cite unknown ids, high-risk requirements checked only by manual steps. `clean: true` means no problems. Compact and capped."
+    )]
+    async fn traceability(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<CollectionArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let mut call = Call::new("traceability");
+        let r = self
+            .on_project(&mut call, a.collection.as_deref(), |p| {
+                validation::trace_view(p)
+            })
+            .await;
+        self.finish(&peer, started, call, r).await
+    }
+
+    /// Run the protocol and write evidence.
+    #[tool(
+        description = "Run the validation protocol in an environment and write an evidence folder (evidence.json, report.html, captures, SHA256SUMS). Needs a trusted project and the user's approval in the chat each time (it sends real requests and creates evidence); a client that cannot ask is refused and the user runs `rigel protocol run` themselves. Requires `env` and `tester`; the MCP client and session are recorded in the evidence as executed_via. Production stays read-only. Returns verdict (pass|fail|incomplete), counts, capped deviations, pending manual steps, the evidence path and fingerprint, not the evidence itself. An uncommitted project gives a DRY RUN that is not evidence."
+    )]
+    async fn run_protocol(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<RunProtocolArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let mut call = Call::new("run_protocol");
+        call.request = a.folder.clone();
+        call.env = Some(a.env.clone());
+        let r = self.do_run_protocol(&peer, &mut call, a).await;
+        self.finish(&peer, started, call, r).await
+    }
+
+    /// Verify an evidence folder.
+    #[tool(
+        description = "Check an evidence folder against its SHA256SUMS: result OK or MISMATCH, the files that differ, are missing or were added, and the fingerprint (sha256 of SHA256SUMS) to compare with the one recorded outside the folder."
+    )]
+    async fn verify_evidence(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<VerifyEvidenceArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let mut call = Call::new("verify_evidence");
+        call.request = Some(a.evidence.clone());
+        let r = self
+            .on_project(&mut call, a.collection.as_deref(), move |p| {
+                let given = std::path::PathBuf::from(&a.evidence);
+                let dir = if given.is_absolute() {
+                    given
+                } else {
+                    p.join(given)
+                };
+                let dir = std::fs::canonicalize(&dir)
+                    .map_err(|_| format!("no evidence folder at `{}`", a.evidence))?;
+                let base = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+                if !dir.starts_with(&base) {
+                    return Err("the evidence folder must be inside the project".into());
+                }
+                let report = rigel_assure::protocol::verify(&dir)?;
+                Ok(validation::verify_view(&report, &a.evidence))
+            })
+            .await;
+        self.finish(&peer, started, call, r).await
+    }
 }
 
 impl RigelMcp {
@@ -2008,6 +2255,199 @@ impl RigelMcp {
         Ok(out)
     }
 
+    /// Run `f` on a blocking thread against the project of `collection`, masking the project's
+    /// secret values in the result.
+    async fn on_project<F>(
+        &self,
+        call: &mut Call,
+        collection: Option<&str>,
+        f: F,
+    ) -> Result<Value, String>
+    where
+        F: FnOnce(&Path) -> Result<Value, String> + Send + 'static,
+    {
+        let root = self.resolve_write_root(collection)?;
+        let project = authoring::project_root(&root);
+        let (v, red) = tokio::task::spawn_blocking(move || {
+            let red = project_redactor(&project);
+            (f(&project), red)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        call.redactor = red;
+        v
+    }
+
+    async fn do_create_test_case(
+        &self,
+        call: &mut Call,
+        a: CreateTestCaseArgs,
+    ) -> Result<Value, String> {
+        let root = self.resolve_write_root(a.collection.as_deref())?;
+        let project = authoring::project_root(&root);
+        let (r, red) = tokio::task::spawn_blocking(move || {
+            let red = project_redactor(&project);
+            let out = (|| {
+                let tc = validation::TestCase {
+                    name: a.name.clone(),
+                    instructions: a.instructions.clone(),
+                    toml: a.toml.clone(),
+                    item: a.item.clone(),
+                    verifies: a.validation.verifies.clone(),
+                    phase: a.validation.phase.clone(),
+                    expected: a.validation.expected.clone(),
+                    risk: a.validation.risk.clone(),
+                };
+                let built = validation::build_test_case(&project, &tc)?;
+                let stem = a
+                    .file
+                    .clone()
+                    .or(built.name.clone())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "new-test".into());
+                let folder = a.folder.clone().unwrap_or_default();
+                let path = if built.manual {
+                    authoring::new_manual_path(&root, &folder, &stem)?
+                } else {
+                    authoring::new_item_path(&root, &folder, &stem)?
+                };
+                if path.exists() {
+                    return Err(format!(
+                        "a test already exists at `{}`; use update_item to change it",
+                        path.strip_prefix(&root).unwrap_or(&path).display()
+                    ));
+                }
+                let mut w = authoring::write_items(&root, &[(path, built.text)], None)
+                    .map_err(|v| v.to_string())?;
+                w["manual"] = json!(built.manual);
+                w["verifies"] = json!(a.validation.verifies);
+                if let Ok(t) = validation::trace_view(&project) {
+                    w["traceability"] = json!({
+                        "clean": t["clean"],
+                        "problems_total": t["problems_total"],
+                        "problems": t["problems"]
+                            .as_array()
+                            .map(|p| p.iter().take(10).cloned().collect::<Vec<_>>()),
+                    });
+                }
+                Ok(w)
+            })();
+            (out, red)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        call.redactor = red;
+        r
+    }
+
+    async fn do_run_protocol(
+        &self,
+        peer: &Peer<RoleServer>,
+        call: &mut Call,
+        a: RunProtocolArgs,
+    ) -> Result<Value, String> {
+        let root = self.resolve_write_root(a.collection.as_deref())?;
+        let project = authoring::project_root(&root);
+        let own = project.clone();
+        let (cols, envs, red) = tokio::task::spawn_blocking(move || {
+            let envs: Vec<String> =
+                rigel_model::fs::environment_files(&own.join(rigel_model::fs::ENV_DIR))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(e, _)| e.name)
+                    .collect();
+            (
+                rigel_model::project::find_collections(&own),
+                envs,
+                project_redactor(&own),
+            )
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        call.redactor = red;
+        // The run executes every collection's scripts: every one must be trusted.
+        let cfg = &self.inner.cfg;
+        let untrusted = cfg.trust_for(&root) != Trust::Full
+            || cols.iter().any(|c| cfg.trust_for(c) != Trust::Full);
+        if untrusted {
+            call.decision = "deny: project not trusted".into();
+            return Err(format!(
+                "run_protocol is only available in trusted projects: a protocol run executes the \
+                 test scripts and sends real requests. Ask the user to start the server with \
+                 `--trust {}` (rigel mcp install --trust), or to run `rigel protocol run {} \
+                 --env {} --tester \"<name>\"` themselves.",
+                project.display(),
+                project.display(),
+                a.env
+            ));
+        }
+        let tester = a.tester.trim().to_owned();
+        if tester.is_empty() || tester.len() > 100 || tester.chars().any(char::is_control) {
+            return Err(
+                "`tester` must be the name of the person responsible for this run (1 to 100 \
+                 characters)"
+                    .into(),
+            );
+        }
+        if !envs.contains(&a.env) {
+            return Err(format!(
+                "no environment {:?} (available: {})",
+                a.env,
+                envs.join(", ")
+            ));
+        }
+        if let Some(f) = &a.folder
+            && (f.contains("..") || std::path::Path::new(f).is_absolute())
+        {
+            return Err("`folder` must be inside the project (no `..`)".into());
+        }
+        let (name, version, _) = client_identity(peer);
+        let prompt = format!(
+            "Run the validation protocol of {} in environment `{}` as tester \"{}\"? Rigel will \
+             send the project's test requests (production stays read-only), run the test scripts \
+             and write an evidence folder under .rigel/evidence. Requested by the MCP client {}.",
+            project.display(),
+            a.env,
+            tester,
+            name
+        );
+        match peer.elicit::<Approval>(prompt).await {
+            Ok(Some(ap)) if ap.approve => call.decision = "confirm: approved".into(),
+            Ok(_) | Err(ElicitationError::UserDeclined | ElicitationError::UserCancelled) => {
+                call.decision = "confirm: declined".into();
+                return Err("the human declined this protocol run".into());
+            }
+            Err(_) => {
+                call.decision = "confirm: unavailable".into();
+                return Err(format!(
+                    "run_protocol needs the user's approval in the chat, and this client cannot \
+                     ask (no elicitation support); refused. Ask the user to run \
+                     `rigel protocol run {} --env {} --tester \"<name>\"` themselves.",
+                    project.display(),
+                    a.env
+                ));
+            }
+        }
+        let agent = self.policy(&root).await?;
+        let p2 = project.clone();
+        let governance = tokio::task::spawn_blocking(move || load_governance(&p2))
+            .await
+            .map_err(|e| e.to_string())??;
+        let hook = Arc::new(AgentProtocolPolicy::new(agent, governance));
+        let mut o = rigel_assure::protocol::ProtocolOptions::new(project.clone(), tester);
+        o.environment = Some(a.env.clone());
+        o.folder = a.folder.clone();
+        o.trust = Trust::Full;
+        o.http = self.inner.http.clone();
+        o.policy = Some(hook.clone());
+        o.executed_via = Some(format!(
+            "mcp:{name} {version} session {}",
+            self.inner.session
+        ));
+        let run = off_thread(move || rigel_assure::protocol::run_protocol(o)).await??;
+        Ok(validation::protocol_view(&run, &project, &hook.refusals()))
+    }
+
     /// A served collection by name/path, or a collection folder of a served collection's
     /// project given relative to the project root.
     fn resolve_write_root(&self, name: Option<&str>) -> Result<PathBuf, String> {
@@ -2048,7 +2488,11 @@ impl RigelMcp {
                         .filter(|s| !s.trim().is_empty())
                         // Unparsable text still gets a path, so validation can report why.
                         .unwrap_or_else(|| "new-item".into());
-                    let p = authoring::new_item_path(&root, &folder, &stem)?;
+                    let p = if authoring::is_manual_text(&text) {
+                        authoring::new_manual_path(&root, &folder, &stem)?
+                    } else {
+                        authoring::new_item_path(&root, &folder, &stem)?
+                    };
                     if p.exists() {
                         return Err(format!(
                             "an item already exists at `{}`; use update_item to change it",
@@ -2557,11 +3001,11 @@ struct Executed {
 /// Checks every send a run makes (including script-driven ones) against the
 /// agent policy.
 #[derive(Debug)]
-struct McpGuard {
-    policy: EffectivePolicy,
-    env: Option<String>,
-    approved: BTreeSet<String>,
-    denials: Mutex<Vec<String>>,
+pub(crate) struct McpGuard {
+    pub(crate) policy: EffectivePolicy,
+    pub(crate) env: Option<String>,
+    pub(crate) approved: BTreeSet<String>,
+    pub(crate) denials: Mutex<Vec<String>>,
 }
 
 impl SendGuard for McpGuard {
@@ -2788,7 +3232,10 @@ impl ServerHandler for RigelMcp {
              (HTTP -> database -> Kafka/Redis steps passing values), validate, and run. The user \
              sees and edits the files in the Rigel app. Credentials are applied inside Rigel and \
              never shown; refer to variables as {{name}} and never write secret values. Calls are \
-             subject to the user's agent policy and are logged.",
+             subject to the user's agent policy and are logged. Validation protocols (GxP / SOX): \
+             call the prompt validation_guide, then list_requirements, add_requirement, \
+             create_test_case, traceability; a person reviews the files in a pull request and \
+             runs the protocol (run_protocol needs the user's approval in the chat).",
         )
     }
 
@@ -2803,7 +3250,13 @@ impl ServerHandler for RigelMcp {
                 "Every file an agent may write in a Rigel project, with a cross-service example",
             )
             .with_mime_type("text/markdown");
-        Ok(rmcp::model::ListResourcesResult::with_all_items(vec![r]))
+        let v = rmcp::model::Resource::new(guide::VALIDATION_URI, "rigel-validation")
+            .with_title("Validation protocols and evidence")
+            .with_description(
+                "Requirements, [validation] links, manual steps, protocol runs and the evidence folder",
+            )
+            .with_mime_type("text/markdown");
+        Ok(rmcp::model::ListResourcesResult::with_all_items(vec![r, v]))
     }
 
     async fn read_resource(
@@ -2811,15 +3264,18 @@ impl ServerHandler for RigelMcp {
         request: rmcp::model::ReadResourceRequestParams,
         _context: rmcp::service::RequestContext<RoleServer>,
     ) -> Result<rmcp::model::ReadResourceResponse, rmcp::ErrorData> {
-        if request.uri != authoring::GUIDE_URI {
-            return Err(rmcp::ErrorData::resource_not_found(
-                format!("unknown resource {}", request.uri),
-                None,
-            ));
-        }
+        let (text, uri) = match request.uri.as_str() {
+            authoring::GUIDE_URI => (authoring::GUIDE, authoring::GUIDE_URI),
+            guide::VALIDATION_URI => (guide::VALIDATION_DOC, guide::VALIDATION_URI),
+            _ => {
+                return Err(rmcp::ErrorData::resource_not_found(
+                    format!("unknown resource {}", request.uri),
+                    None,
+                ));
+            }
+        };
         Ok(rmcp::model::ReadResourceResult::new(vec![
-            rmcp::model::ResourceContents::text(authoring::GUIDE, authoring::GUIDE_URI)
-                .with_mime_type("text/markdown"),
+            rmcp::model::ResourceContents::text(text, uri).with_mime_type("text/markdown"),
         ])
         .into())
     }
@@ -2834,7 +3290,22 @@ impl ServerHandler for RigelMcp {
             Some("How to write Rigel test files (the full file-format guide)"),
             None,
         );
-        Ok(rmcp::model::ListPromptsResult::with_all_items(vec![p]))
+        let v = rmcp::model::Prompt::new(
+            "validation_guide",
+            Some(
+                "How to build a validation protocol (requirements, IQ/OQ/PQ tests, manual steps) \
+                 for a data platform, with a request example per platform",
+            ),
+            Some(vec![
+                rmcp::model::PromptArgument::new("platform")
+                    .with_description("databricks, aws, snowflake, postgres or mysql")
+                    .with_required(true),
+                rmcp::model::PromptArgument::new("system")
+                    .with_description("Optional: what the system does, in the user's words")
+                    .with_required(false),
+            ]),
+        );
+        Ok(rmcp::model::ListPromptsResult::with_all_items(vec![p, v]))
     }
 
     async fn get_prompt(
@@ -2842,6 +3313,31 @@ impl ServerHandler for RigelMcp {
         request: rmcp::model::GetPromptRequestParams,
         _context: rmcp::service::RequestContext<RoleServer>,
     ) -> Result<rmcp::model::GetPromptResponse, rmcp::ErrorData> {
+        if request.name == "validation_guide" {
+            let arg = |k: &str| {
+                request
+                    .arguments
+                    .as_ref()
+                    .and_then(|m| m.get(k))
+                    .and_then(Value::as_str)
+            };
+            let platform = arg("platform").ok_or_else(|| {
+                rmcp::ErrorData::invalid_params(
+                    format!(
+                        "`platform` is required: one of {}",
+                        guide::PLATFORMS.join(", ")
+                    ),
+                    None,
+                )
+            })?;
+            let text = guide::validation_guide(platform, arg("system"))
+                .map_err(|e| rmcp::ErrorData::invalid_params(e, None))?;
+            return Ok(rmcp::model::GetPromptResult::new(vec![
+                rmcp::model::PromptMessage::new_text(rmcp::model::Role::User, text),
+            ])
+            .with_description("Build a validation protocol for a data platform")
+            .into());
+        }
         if request.name != "write_rigel_tests" {
             return Err(rmcp::ErrorData::invalid_params(
                 format!("unknown prompt {}", request.name),

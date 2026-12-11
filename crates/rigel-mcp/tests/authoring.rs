@@ -431,7 +431,8 @@ async fn the_guide_is_a_resource_and_a_prompt() {
     let text = serde_json::to_string(&r).unwrap();
     assert!(text.contains("cross-service"), "{text}");
     let prompts = s.client.list_prompts(Default::default()).await.unwrap();
-    assert_eq!(prompts.prompts[0].name, "write_rigel_tests");
+    let names: Vec<_> = prompts.prompts.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["write_rigel_tests", "validation_guide"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
