@@ -1,5 +1,6 @@
 //! Embed the Windows application manifest (DPI awareness, long paths,
-//! common controls v6) into `rigel-desktop.exe`. No-op on other targets.
+//! common controls v6), version information and the app icon into `rigel-desktop.exe`.
+//! No-op on other targets.
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -28,5 +29,21 @@ fn main() {
         // An 8 MiB main-thread stack, as on Linux and macOS (Windows defaults to 1 MiB):
         // the UI thread lays out deep element trees, and the CLI overflowed 1 MiB.
         println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+        // Version information: product name and version in Explorer's Details tab. Code
+        // signing (SignPath) checks ProductName and ProductVersion on every signed file.
+        // ProductVersion and FileVersion come from CARGO_PKG_VERSION.
+        let mut res = winresource::WindowsResource::new();
+        res.set("ProductName", "Rigel")
+            .set("FileDescription", "Rigel")
+            .set("CompanyName", "Rigel contributors")
+            .set("LegalCopyright", "The Rigel Authors, Apache-2.0")
+            .set("InternalName", "rigel-desktop")
+            .set("OriginalFilename", "rigel-desktop.exe");
+        let icon = repo.join("packaging").join("icons").join("rigel.ico");
+        println!("cargo:rerun-if-changed={}", icon.display());
+        res.set_icon(&icon.to_string_lossy());
+        if let Err(e) = res.compile() {
+            panic!("cannot embed the Windows version resource: {e}");
+        }
     }
 }

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath artifact configuration for the Windows release (slug: windows-release).
+  This file is the reviewed copy; SignPath uses the one pasted into the project's
+  "Artifact configurations" page, so keep the two the same.
+
+  Input: the GitHub artifact "windows-unsigned" from release.yml, a ZIP holding
+    rigel.exe, rigel-desktop.exe and rigel-desktop-<version>-x86_64-pc-windows-msvc.msi
+  Signs: both .exe files, the .exe files inside the MSI (deep signing), then the MSI.
+  Metadata: SignPath Foundation requires product name and version to be set and enforced.
+  The .exe version resource comes from apps/rigel-desktop/build.rs and
+  crates/rigel-cli/build.rs; the MSI summary (Subject = product name, Author =
+  manufacturer) from packaging/windows/rigel-desktop.wxs.
+
+  To check before the first release: the paths of the two .exe files inside the MSI. The
+  MSI installs them into Program Files\Rigel; if SignPath's editor lists them under a
+  folder, add that folder to the two include paths inside <msi-file>.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file-set product-name="Rigel" product-version="${version}">
+      <include path="rigel.exe" />
+      <include path="rigel-desktop.exe" />
+      <for-each>
+        <authenticode-sign />
+      </for-each>
+    </pe-file-set>
+    <msi-file path="rigel-desktop-${version}-x86_64-pc-windows-msvc.msi" subject="Rigel" author="Rigel contributors">
+      <pe-file-set product-name="Rigel" product-version="${version}">
+        <include path="rigel.exe" />
+        <include path="rigel-desktop.exe" />
+        <for-each>
+          <authenticode-sign />
+        </for-each>
+      </pe-file-set>
+      <authenticode-sign />
+    </msi-file>
+  </zip-file>
+</artifact-configuration>

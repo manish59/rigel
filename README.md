@@ -96,6 +96,11 @@ Gatekeeper or SmartScreen prompt. Options: `sh -s -- --version 0.9.0-beta.3`,
 signed, so the first start asks once: Windows SmartScreen "Windows protected your PC" → **More
 info** → **Run anyway**; macOS 15 → **System Settings → Privacy & Security → Open Anyway**.
 
+**Code signing policy:** Windows builds are signed through SignPath once the project is
+approved: free code signing provided by [SignPath.io](https://about.signpath.io), certificate
+by [SignPath Foundation](https://signpath.org). Who builds, reviews and approves, and what Rigel
+sends over the network: [docs/code-signing-policy.md](docs/code-signing-policy.md).
+
 **3. From source.** You need CMake (for the Kafka client); Rust 1.97+ is set up privately if
 missing:
 

@@ -197,9 +197,12 @@ jobs:
     runs-on: windows-2022
     permissions:
       contents: read
+      actions: read # SignPath downloads the unsigned workflow artifact
     env:
       VERSION: ${{ needs.meta.outputs.version }}
-      HAS_WIN_CERT: ${{ secrets.WINDOWS_CERTIFICATE != '' }}
+      # Windows signing runs on SignPath (docs/code-signing-policy.md). Until the
+      # SIGNPATH_API_TOKEN secret exists the job ships unsigned builds, as before.
+      HAS_WIN_CERT: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -212,44 +215,65 @@ jobs:
           tool: cargo-wix
       - name: Build
         run: cargo build --release --locked -p rigel-cli -p rigel-desktop
-      - name: Decode signing certificate
-        if: env.HAS_WIN_CERT == 'true'
-        shell: pwsh
-        env:
-          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
-        run: |
-          [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\codesign.pfx", [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
-          $st = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" |
-            Sort-Object FullName -Descending | Select-Object -First 1
-          "SIGNTOOL=$($st.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-      - name: Sign binaries
-        if: env.HAS_WIN_CERT == 'true'
-        shell: pwsh
-        env:
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-        run: |
-          & $env:SIGNTOOL sign /f "$env:RUNNER_TEMP\codesign.pfx" /p $env:WINDOWS_CERTIFICATE_PASSWORD `
-            /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `
-            target\release\rigel.exe target\release\rigel-desktop.exe
-      - name: Package
+      - name: Package MSI
         shell: bash
         run: |
           mkdir -p dist
           t=x86_64-pc-windows-msvc
-          packaging/scripts/build-tarball.sh rigel "$VERSION" "$t" target/release/rigel.exe dist
-          packaging/scripts/build-tarball.sh rigel-desktop "$VERSION" "$t" target/release/rigel-desktop.exe dist
           # MSI versions are numeric only (0.9.0-beta.1 -> 0.9.0); MajorUpgrade allows the
           # same version so a later beta replaces an earlier one.
           cargo wix -p rigel-desktop --no-build --nocapture --install-version "${VERSION%%-*}" \
             -o "dist/rigel-desktop-$VERSION-$t.msi" --include packaging/windows/rigel-desktop.wxs
-      - name: Sign MSI
+      # SignPath signs both .exe files, the .exe files inside the MSI, then the MSI
+      # (.github/signpath/artifact-configuration.xml). Every release waits for a person to
+      # approve the request in SignPath, so this step can take a while.
+      - name: Collect files to sign
+        if: env.HAS_WIN_CERT == 'true'
+        shell: bash
+        run: |
+          mkdir -p to-sign
+          cp target/release/rigel.exe target/release/rigel-desktop.exe dist/*.msi to-sign/
+      - name: Upload unsigned files
+        if: env.HAS_WIN_CERT == 'true'
+        id: unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-unsigned
+          path: to-sign/*
+          if-no-files-found: error
+      - name: Sign with SignPath
+        if: env.HAS_WIN_CERT == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'rigel' }}
+          signing-policy-slug: ${{ needs.meta.outputs.publish == 'true' && (vars.SIGNPATH_RELEASE_POLICY || 'release-signing') || (vars.SIGNPATH_TEST_POLICY || 'test-signing') }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION || 'windows-release' }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(needs.meta.outputs.version) }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 21000
+          output-artifact-directory: signed
+      - name: Use the signed files
         if: env.HAS_WIN_CERT == 'true'
         shell: pwsh
-        env:
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
-          & $env:SIGNTOOL sign /f "$env:RUNNER_TEMP\codesign.pfx" /p $env:WINDOWS_CERTIFICATE_PASSWORD `
-            /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 (Get-ChildItem dist\*.msi)
+          Copy-Item signed\rigel.exe, signed\rigel-desktop.exe target\release\ -Force
+          Copy-Item signed\*.msi dist\ -Force
+          $files = @("target\release\rigel.exe", "target\release\rigel-desktop.exe") + (Get-ChildItem dist\*.msi).FullName
+          foreach ($f in $files) {
+            $sig = Get-AuthenticodeSignature $f
+            Write-Host "$f : $($sig.Status) $($sig.SignerCertificate.Subject)"
+            if ($sig.Status -ne "Valid") { Write-Error "$f is not validly signed: $($sig.Status)" }
+          }
+      - name: Package archives
+        shell: bash
+        run: |
+          t=x86_64-pc-windows-msvc
+          packaging/scripts/build-tarball.sh rigel "$VERSION" "$t" target/release/rigel.exe dist
+          packaging/scripts/build-tarball.sh rigel-desktop "$VERSION" "$t" target/release/rigel-desktop.exe dist
       - name: Smoke test CLI
         shell: bash
         run: target/release/rigel.exe --version
@@ -280,7 +304,7 @@ jobs:
       VERSION: ${{ needs.meta.outputs.version }}
       PUBLISH: ${{ needs.meta.outputs.publish }}
       HAS_APPLE_NOTARY: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_ID != '' }}
-      HAS_WIN_CERT: ${{ secrets.WINDOWS_CERTIFICATE != '' }}
+      HAS_WIN_CERT: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
       HAS_UPDATE_KEY: ${{ secrets.RIGEL_UPDATE_SIGNING_KEY != '' }}
     steps:
       - uses: actions/checkout@v4

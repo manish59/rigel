@@ -86,20 +86,69 @@ xcrun stapler validate Rigel.dmg
 
 **Important:** since June 2023, certificate authorities only issue code-signing keys on
 hardware (a USB token or a cloud HSM). You can no longer get a `.pfx` file you could upload to
-GitHub. The current Windows step in `release.yml` (which signs from a `.pfx` in
-`WINDOWS_CERTIFICATE`) has to change to the cloud signing service you choose. Tell the lead
-which option you picked and the workflow will be updated.
+GitHub.
 
-### Option A (recommended to try first): SignPath Foundation (free for open source)
+**Chosen: Option A, SignPath Foundation.** `release.yml` signs through SignPath as soon as the
+secret `SIGNPATH_API_TOKEN` exists; without it the Windows job ships unsigned builds, as
+before. The policy the project publishes is [docs/code-signing-policy.md](../code-signing-policy.md).
+
+### Option A: SignPath Foundation (free for open source)
 
 - Free code signing for open-source projects, with a certificate held by SignPath Foundation.
-- Requirements, roughly: an OSI-approved license (Apache-2.0 qualifies), a public repository,
-  releases built on CI from that repository, and an active project. You apply and they review.
-- The publisher shown by Windows is "SignPath Foundation" rather than your name.
-- Signing runs from GitHub Actions: CI uploads the unsigned MSI/EXE and gets it back signed,
-  with every signature traceable to a commit.
-- Apply at <https://signpath.org>. Secrets: `SIGNPATH_API_TOKEN` and the organization and
-  project ids they give you.
+  The publisher Windows shows is "SignPath Foundation" rather than your name.
+- Conditions (<https://signpath.org/terms>): an OSI license (Apache-2.0), no proprietary
+  code, actively maintained, already released in the form to be signed, built from source on
+  GitHub-hosted runners, multi-factor authentication for every team member on GitHub and
+  SignPath, a published code signing policy, product name and version set on every signed
+  file, and **a person approves every release signing request**.
+
+#### What is already done in the repository
+
+- `rigel.exe` and `rigel-desktop.exe` carry Windows version information (product `Rigel`, the
+  release version; `build.rs` of each). The desktop program also gets the Rigel icon.
+- `release.yml`, job *Windows x86_64*: builds, packages the MSI, uploads the unsigned files as
+  the artifact `windows-unsigned`, submits it with `signpath/github-action-submit-signing-request@v3`,
+  waits for approval (up to about 6 hours), puts the signed files back, checks every signature
+  with `Get-AuthenticodeSignature`, then builds the archives from the signed programs.
+- [`.github/signpath/artifact-configuration.xml`](../../.github/signpath/artifact-configuration.xml):
+  signs both programs, the programs inside the MSI, then the MSI, and enforces the product
+  name and version.
+- The code signing policy is linked from the README and the release notes.
+
+#### What the owner does
+
+1. **Turn on multi-factor authentication** on GitHub (already needed) and later on SignPath.
+2. **Apply** at <https://signpath.org> (the *Apply* form). Give the repository URL, the
+   releases page, and the policy page `docs/code-signing-policy.md`. They review the project;
+   this can take days to weeks.
+3. **When approved**, SignPath creates an organization for you. In it:
+   - Add the trusted build system **GitHub.com** and link it to the project.
+   - Install the **SignPath GitHub App** on the repository (for origin verification).
+   - Create the project with slug `rigel` (or set the variable below to your slug).
+   - Create the signing policies `test-signing` and `release-signing` (SignPath Foundation
+     sets up the release certificate; release-signing requires manual approval).
+   - Create an artifact configuration with slug `windows-release` and paste
+     `.github/signpath/artifact-configuration.xml`. Check that the paths inside `<msi-file>`
+     match what SignPath's editor shows for the MSI.
+   - Create a CI user with *submitter* rights on both policies and copy its API token.
+4. **Store the token and ids in GitHub** (from the repo directory):
+
+   ```sh
+   gh secret set SIGNPATH_API_TOKEN               # paste the CI user's token, then Ctrl-D
+   gh variable set SIGNPATH_ORGANIZATION_ID --body "<organization id>"
+   # Only if your slugs differ from the defaults:
+   gh variable set SIGNPATH_PROJECT_SLUG --body "rigel"
+   gh variable set SIGNPATH_RELEASE_POLICY --body "release-signing"
+   gh variable set SIGNPATH_TEST_POLICY --body "test-signing"
+   gh variable set SIGNPATH_ARTIFACT_CONFIGURATION --body "windows-release"
+   ```
+
+5. **Test** with *Run workflow* on `release.yml` from `main` (not a tag): it uses the
+   `test-signing` policy and publishes nothing. Then tag a release; approve its request in
+   SignPath when the Windows job waits.
+6. **Check** on a clean Windows machine: right-click the MSI → *Properties* → *Digital
+   Signatures* shows "SignPath Foundation". SmartScreen may still warn for the first
+   downloads until the signature builds reputation (see below).
 
 ### Option B: Azure Trusted Signing (Microsoft, about $10/month)
 
@@ -161,7 +210,9 @@ lands). When it does:
 - [ ] Apple Developer Program enrollment submitted
 - [ ] Developer ID Application certificate created and exported
 - [ ] Six `APPLE_*` secrets set
-- [ ] Windows option chosen (A, B or C) and applied for
-- [ ] Windows secrets set and `release.yml` updated for that option
+- [x] Windows option chosen: A, SignPath Foundation
+- [ ] SignPath Foundation application submitted and approved
+- [x] `release.yml` updated for SignPath
+- [ ] `SIGNPATH_API_TOKEN` secret and `SIGNPATH_ORGANIZATION_ID` variable set
 - [ ] Update signing key and a backup key generated; secret set; backups stored offline
 - [ ] Test release tag (e.g. `v0.9.0-rc.1`) built, then signatures checked on a clean Mac and Windows machine

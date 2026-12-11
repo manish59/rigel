@@ -1,5 +1,5 @@
 //! Embed the Windows application manifest (long paths, asInvoker) into
-//! `rigel.exe`. No-op on other targets.
+//! `rigel.exe`, with version information. No-op on other targets.
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -29,5 +29,18 @@ fn main() {
         // `#[tokio::main]` runs the whole command dispatch on the main thread, and that
         // future overflowed 1 MiB: `rigel --version` crashed on Windows.
         println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+        // Version information: product name and version in Explorer's Details tab. Code
+        // signing (SignPath) checks ProductName and ProductVersion on every signed file.
+        // ProductVersion and FileVersion come from CARGO_PKG_VERSION.
+        let mut res = winresource::WindowsResource::new();
+        res.set("ProductName", "Rigel")
+            .set("FileDescription", "Rigel command-line runner")
+            .set("CompanyName", "Rigel contributors")
+            .set("LegalCopyright", "The Rigel Authors, Apache-2.0")
+            .set("InternalName", "rigel")
+            .set("OriginalFilename", "rigel.exe");
+        if let Err(e) = res.compile() {
+            panic!("cannot embed the Windows version resource: {e}");
+        }
     }
 }

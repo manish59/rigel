@@ -69,6 +69,11 @@ base64.workspace = true
 wiremock.workspace = true
 tempfile.workspace = true
 
+[build-dependencies]
+# Windows version information (product name and version) in the .exe:
+# shown in Explorer and required for code signing (docs/code-signing-policy.md).
+winresource = { version = "0.1.34", default-features = false }
+
 [package.metadata.deb]
 name = "rigel"
 maintainer = "Rigel contributors <https://github.com/manish59/rigel>"
