@@ -1,0 +1,316 @@
+//! Protocol runs and the evidence package, against a wiremock server (no network).
+
+use std::path::{Path, PathBuf};
+
+use rigel_assure::protocol::{
+    EVIDENCE_FILE, LOG_FILE, ManualResult, ProtocolOptions, REPORT_FILE, SUMS_FILE, SignOptions,
+    StepResult, run_protocol, sign_step, verify,
+};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const SECRET: &str = "s3cret-value-9876";
+
+fn write(root: &Path, rel: &str, text: &str) {
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+async fn server() -> MockServer {
+    let s = MockServer::start().await;
+    // The app echoes the API key in a header and in the body: evidence must mask it.
+    Mock::given(method("GET"))
+        .and(path("/ok"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("x-echo-key", SECRET)
+                .set_body_string(format!("{{\"key\":\"{SECRET}\",\"<b>\":1}}")),
+        )
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/bad"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
+        .mount(&s)
+        .await;
+    s
+}
+
+fn project(root: &Path, base: &str) {
+    write(root, "rigel-project.toml", "name = \"Orders <QA>\"\n");
+    write(root, "rigel.toml", "name = \"orders\"\n");
+    write(
+        root,
+        "environments/qa.toml",
+        &format!(
+            "name = \"qa\"\n\n[[variables]]\nkey = \"base_url\"\nvalue = \"{base}\"\n\n\
+             [[variables]]\nkey = \"api_key\"\nvalue = \"{SECRET}\"\nsecret = true\n"
+        ),
+    );
+    write(
+        root,
+        "requirements.toml",
+        "[[requirement]]\nid = \"REQ-1\"\ntext = \"The ok endpoint answers 200.\"\nrisk = \"high\"\n\n\
+         [[requirement]]\nid = \"REQ-2\"\ntext = \"The bad endpoint answers 200 too.\"\nrisk = \"low\"\n",
+    );
+    write(
+        root,
+        "01-ok.req.toml",
+        "name = \"Ok\"\nmethod = \"GET\"\nurl = \"{{base_url}}/ok?key={{api_key}}\"\n\n\
+         [scripts.tests]\ncode = \"pm.test('status is 200', () => pm.response.to.have.status(200));\"\n\n\
+         [validation]\nverifies = [\"REQ-1\"]\nphase = \"OQ\"\nexpected = \"200 <ok>\"\n",
+    );
+    write(
+        root,
+        "02-bad.req.toml",
+        "name = \"Bad\"\nmethod = \"GET\"\nurl = \"{{base_url}}/bad\"\n\n\
+         [scripts.tests]\ncode = \"pm.test('status is 200', () => pm.response.to.have.status(200));\"\n\n\
+         [validation]\nverifies = [\"REQ-2\"]\nphase = \"OQ\"\n",
+    );
+    write(
+        root,
+        "03-check.manual.toml",
+        "name = \"Dashboard\"\ninstructions = \"Open the dashboard.\"\n\n\
+         [validation]\nverifies = [\"REQ-2\"]\nphase = \"PQ\"\nexpected = \"Totals match.\"\n",
+    );
+}
+
+fn git_available() -> bool {
+    std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+fn git(root: &Path, args: &[&str]) {
+    let o = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "git {args:?}: {o:?}");
+}
+
+fn all_text(dir: &Path) -> String {
+    let mut out = String::new();
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            out.push_str(&all_text(&p));
+        } else {
+            out.push_str(&String::from_utf8_lossy(&std::fs::read(&p).unwrap()));
+        }
+    }
+    out
+}
+
+async fn run(root: &Path, out: &Path) -> rigel_assure::protocol::ProtocolRun {
+    let mut o = ProtocolOptions::new(root, "Ada Tester");
+    o.environment = Some("qa".into());
+    o.out = Some(out.to_path_buf());
+    run_protocol(o).await.unwrap()
+}
+
+#[tokio::test]
+async fn run_writes_evidence_masks_secrets_and_flags_dry_run() {
+    let s = server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    project(&root, &s.uri());
+    let out: PathBuf = tmp.path().join("evidence");
+    let r = run(&root, &out).await;
+    let ev = &r.evidence;
+
+    // Not a git repository: dry run, no commit.
+    assert!(ev.dry_run && !ev.clean_tree && ev.commit.is_none());
+    assert_eq!(ev.tester, "Ada Tester");
+    assert_eq!(ev.environment.as_deref(), Some("qa"));
+    assert_eq!(ev.steps.len(), 3);
+    let step = |p: &str| ev.steps.iter().find(|s| s.path == p).unwrap();
+    assert_eq!(step("01-ok.req.toml").result, StepResult::Pass);
+    assert_eq!(step("02-bad.req.toml").result, StepResult::Fail);
+    assert_eq!(step("03-check.manual.toml").result, StepResult::Pending);
+    assert!(step("03-check.manual.toml").is_manual());
+    assert_eq!(ev.deviations.len(), 1);
+    assert_eq!(ev.deviations[0].step, "02-bad.req.toml");
+    assert!(!ev.ok());
+    let status = |id: &str| {
+        ev.traceability
+            .iter()
+            .find(|t| t.requirement == id)
+            .unwrap()
+            .status
+            .clone()
+    };
+    assert_eq!(status("REQ-1"), "pass");
+    assert_eq!(status("REQ-2"), "fail");
+
+    for f in [EVIDENCE_FILE, REPORT_FILE, SUMS_FILE, LOG_FILE] {
+        assert!(out.join(f).is_file(), "{f}");
+    }
+    let ok_cap = step("01-ok.req.toml").captures.clone();
+    assert_eq!(ok_cap.len(), 1);
+    assert!(out.join(&ok_cap[0]).is_file());
+    // evidence.json round-trips.
+    let on_disk: rigel_assure::protocol::Evidence =
+        serde_json::from_str(&std::fs::read_to_string(out.join(EVIDENCE_FILE)).unwrap()).unwrap();
+    assert_eq!(&on_disk, ev);
+
+    // The secret is nowhere in the folder, but the capture holds the response.
+    let text = all_text(&out);
+    assert!(!text.contains(SECRET), "secret leaked into the evidence");
+    let cap = std::fs::read_to_string(out.join(&ok_cap[0])).unwrap();
+    assert!(cap.contains("x-echo-key") && cap.contains("***"));
+
+    // The report is escaped, flags the dry run and carries the manifest hash.
+    let html = std::fs::read_to_string(out.join(REPORT_FILE)).unwrap();
+    assert!(html.contains("DRY RUN"));
+    assert!(html.contains("Orders &lt;QA&gt;") && !html.contains("Orders <QA>"));
+    assert!(html.contains("200 &lt;ok&gt;"));
+    assert!(!html.contains("http://") && !html.contains("<script"));
+    let sums = std::fs::read_to_string(out.join(SUMS_FILE)).unwrap();
+    assert!(sums.contains("  evidence.json\n") && sums.contains("  log.jsonl\n"));
+    assert!(!sums.contains("SHA256SUMS"));
+
+    // A second run into the same folder is refused.
+    let mut o = ProtocolOptions::new(&root, "x");
+    o.environment = Some("qa".into());
+    o.out = Some(out.clone());
+    let e = run_protocol(o).await.unwrap_err();
+    assert!(e.contains("already exists"), "{e}");
+
+    // Verify: clean, then tampered.
+    assert!(verify(&out).unwrap().ok());
+    std::fs::write(out.join(REPORT_FILE), "tampered").unwrap();
+    std::fs::write(out.join("stray.txt"), "x").unwrap();
+    std::fs::remove_file(out.join(&ok_cap[0])).unwrap();
+    let v = verify(&out).unwrap();
+    assert!(!v.ok());
+    assert_eq!(v.mismatched, vec![REPORT_FILE.to_owned()]);
+    assert_eq!(v.extra, vec!["stray.txt".to_owned()]);
+    assert_eq!(v.missing, ok_cap);
+}
+
+#[tokio::test]
+async fn sign_step_records_once_and_updates_traceability() {
+    let s = server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    project(&root, &s.uri());
+    let out = tmp.path().join("evidence");
+    run(&root, &out).await;
+    let shot = tmp.path().join("shot.png");
+    std::fs::write(&shot, b"png-bytes").unwrap();
+
+    let opts = |result| SignOptions {
+        step: "03-check.manual.toml".into(),
+        result,
+        tester: "Grace".into(),
+        comment: Some("looked <fine>".into()),
+        screenshot: Some(shot.clone()),
+    };
+    // An automated step cannot be signed.
+    let mut bad = opts(ManualResult::Pass);
+    bad.step = "01-ok.req.toml".into();
+    assert!(sign_step(&out, bad).unwrap_err().contains("automated"));
+
+    let ev = sign_step(&out, opts(ManualResult::Pass)).unwrap();
+    let step = ev
+        .steps
+        .iter()
+        .find(|s| s.path == "03-check.manual.toml")
+        .unwrap();
+    assert_eq!(step.result, StepResult::Pass);
+    let m = step.manual.as_ref().unwrap();
+    assert_eq!((m.tester.as_str(), m.result), ("Grace", ManualResult::Pass));
+    assert!(out.join(m.screenshot.as_ref().unwrap()).is_file());
+    // REQ-2 still fails (the automated test failed), the manual pass does not hide it.
+    assert_eq!(ev.deviations.len(), 1);
+    assert!(verify(&out).unwrap().ok());
+    let html = std::fs::read_to_string(out.join(REPORT_FILE)).unwrap();
+    assert!(html.contains("looked &lt;fine&gt;") && html.contains("Grace"));
+    let log = std::fs::read_to_string(out.join(LOG_FILE)).unwrap();
+    assert_eq!(log.lines().count(), 2);
+    assert!(log.contains("sign-step"));
+
+    // Never changed twice.
+    let e = sign_step(&out, opts(ManualResult::Fail)).unwrap_err();
+    assert!(e.contains("already has a recorded result"), "{e}");
+
+    // A tampered folder cannot be signed into.
+    std::fs::write(out.join("stray.txt"), "x").unwrap();
+    let mut again = opts(ManualResult::Pass);
+    again.step = "nope".into();
+    assert!(
+        sign_step(&out, again)
+            .unwrap_err()
+            .contains("fails verification")
+    );
+}
+
+#[tokio::test]
+async fn clean_git_tree_is_evidence() {
+    if !git_available() {
+        return;
+    }
+    let s = server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    project(&root, &s.uri());
+    git(&root, &["init", "-q"]);
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "protocol"]);
+    let out = tmp.path().join("evidence");
+    let r = run(&root, &out).await;
+    assert!(r.evidence.clean_tree && !r.evidence.dry_run);
+    assert_eq!(r.evidence.commit.as_deref().map(str::len), Some(40));
+    let html = std::fs::read_to_string(out.join(REPORT_FILE)).unwrap();
+    assert!(!html.contains("DRY RUN"));
+
+    // An uncommitted change makes the next run a dry run.
+    write(&root, "notes.txt", "x");
+    let r = run(&root, &tmp.path().join("evidence2")).await;
+    assert!(r.evidence.dry_run && r.evidence.commit.is_some());
+}
+
+#[tokio::test]
+async fn folder_filter_and_default_location() {
+    let s = server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    project(&root, &s.uri());
+    write(
+        &root,
+        "sub/04-sub.req.toml",
+        "name = \"Sub\"\nmethod = \"GET\"\nurl = \"{{base_url}}/ok\"\n\n[validation]\nverifies = [\"REQ-1\"]\n",
+    );
+    let mut o = ProtocolOptions::new(&root, "Ada");
+    o.environment = Some("qa".into());
+    o.folder = Some("sub".into());
+    let r = run_protocol(o).await.unwrap();
+    assert_eq!(r.evidence.steps.len(), 1);
+    assert_eq!(r.evidence.steps[0].path, "sub/04-sub.req.toml");
+    assert!(r.dir.starts_with(root.join(".rigel").join("evidence")));
+    assert!(
+        r.dir
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .ends_with("-nogit")
+    );
+
+    let mut o = ProtocolOptions::new(&root, "Ada");
+    o.environment = Some("qa".into());
+    o.folder = Some("nothing".into());
+    assert!(run_protocol(o).await.is_err());
+}

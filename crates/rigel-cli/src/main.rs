@@ -19,6 +19,7 @@ mod cmd_mock;
 mod cmd_new;
 mod cmd_plugin;
 mod cmd_policy;
+mod cmd_protocol;
 mod cmd_queues;
 mod cmd_remote;
 mod cmd_runs;
@@ -134,6 +135,8 @@ enum Command {
     Mcp(cmd_mcp::McpArgs),
     /// Validate governance policy files and explain what they would block.
     Policy(cmd_policy::PolicyArgs),
+    /// Run a validation protocol and write its evidence folder (`run`, `sign-step`, `verify`).
+    Protocol(cmd_protocol::ProtocolArgs),
     /// Scan a directory for committed secrets (`rigel scan secrets <dir>`).
     Scan(cmd_scan::ScanArgs),
     /// Check a project, collection or file: TOML, unknown keys, connections, SQL params,
@@ -1576,6 +1579,7 @@ async fn main() -> ExitCode {
         Command::Mcp(a) => cmd_mcp::run(a).await,
         Command::Policy(a) => cmd_policy::run(a, json),
         Command::Scan(a) => cmd_scan::run(a, json),
+        Command::Protocol(a) => cmd_protocol::run(a, json).await,
         Command::Validate(a) => cmd_validate::run(a, json),
         Command::Summary(a) => cmd_assure::summary(a, json),
         Command::Prove(a) => cmd_assure::prove(a, json).await,
@@ -1641,6 +1645,7 @@ fn command_name(c: &Command) -> &'static str {
         Command::Mock(_) => "mock",
         Command::Policy(_) => "policy",
         Command::Scan(_) => "scan",
+        Command::Protocol(_) => "protocol",
         Command::Validate(_) => "validate",
         Command::Summary(_) => "summary",
         Command::Prove(_) => "prove",

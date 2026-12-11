@@ -301,6 +301,12 @@ defines, literal secrets). Exit 1 on errors; `--strict` also fails on warnings.
 `--summary` prints what the path tests (as `rigel summary`) before the problems; with
 `--json` the payload is `{"report", "summary"}`.
 
+### `rigel protocol run | sign-step | verify`
+
+Validation protocols and their evidence folder: see [validation.md](validation.md).
+`run` exits 0 when every step passed, 1 on any deviation, 2 on a setup error; `verify`
+exits 1 when a file differs from `SHA256SUMS`.
+
 ### `rigel summary <path>`
 
 What a folder or item tests, in plain English, read from the test itself (no AI, no run):
