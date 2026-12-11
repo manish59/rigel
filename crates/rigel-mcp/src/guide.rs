@@ -227,7 +227,7 @@ value = "Bearer {{snowflake_token}}"   # a key-pair JWT or an OAuth token; secre
 
 [[headers]]
 key = "X-Snowflake-Authorization-Token-Type"
-value = "KEYPAIR_JWT"                  # OAUTH for an OAuth token
+value = "{{snowflake_token_type}}"     # KEYPAIR_JWT or OAUTH: a plain (secret = false) variable
 
 [body]
 type = "json"
@@ -373,8 +373,9 @@ fn notes(platform: &str) -> &'static str {
         "snowflake" => {
             "Snowflake: the SQL API. POST /api/v2/statements with `statement`, `timeout`, \
              `warehouse`, `role`. Authenticate with a key-pair JWT (header \
-             `X-Snowflake-Authorization-Token-Type: KEYPAIR_JWT`) or an OAuth token (`OAUTH`), \
-             always from a secret variable. A finished statement answers 200 with `data` (rows of \
+             `X-Snowflake-Authorization-Token-Type`, KEYPAIR_JWT) or an OAuth token (OAUTH); put the \
+             token in a secret variable and the token type in a plain variable \
+             (`snowflake_token_type`, secret = false) so the secret scanner does not flag it. A finished statement answers 200 with `data` (rows of \
              strings); a long one answers 202 with a `statementHandle` to poll at \
              GET /api/v2/statements/{handle}."
         }
