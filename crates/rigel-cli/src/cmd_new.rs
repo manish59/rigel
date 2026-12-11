@@ -24,8 +24,9 @@ pub struct NewArgs {
     /// Collection name (default: the directory name).
     #[arg(long)]
     name: Option<String>,
-    /// Start from a template: `example` (default), `empty` or a starter such as
-    /// `api-checks`, `crud-flow`, `contract` (see --list-templates).
+    /// Start a collection from a template: `example` (default), `empty` or a starter such as
+    /// `api-checks`, `crud-flow`, `contract` (see --list-templates). Not for `rigel new
+    /// project` (a project has no template; add a collection afterwards).
     #[arg(short, long, value_name = "ID", value_parser = parse_template)]
     template: Option<Template>,
     /// List the templates with one-line descriptions, then exit.

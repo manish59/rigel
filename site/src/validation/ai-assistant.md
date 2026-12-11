@@ -1,29 +1,52 @@
 # Set up your AI assistant
 
-Rigel ships an MCP server (`rigel mcp`). Register it with your assistant once per project.
+Rigel ships an MCP server (`rigel mcp`). Register it once with your assistant; it works in
+every project. The entry is just `rigel mcp` (no absolute paths): the server finds your project
+by walking up from the folder the assistant starts it in, like git. In a folder with no
+project it starts anyway and the assistant creates one.
 
 ## Install
 
-Run this in your project folder (the one that holds `rigel-project.toml`). Without `--write` it
-only prints the snippet, so you can read it first.
+Run one line for your assistant. Without `--write` it only prints the snippet, so you can read
+it first; with `--write` it merges the entry into the file and prints the full path it wrote.
 
-```sh
-rigel mcp install --client claude      # Claude Code: .mcp.json
-rigel mcp install --client vscode      # GitHub Copilot in VS Code: .vscode/mcp.json
-rigel mcp install --client gemini      # Gemini CLI: .gemini/settings.json
-```
+| Client | Command | File written (`--write`) | Applies to |
+|---|---|---|---|
+| Claude Code | `rigel mcp install --client claude` | `.mcp.json` in the project | this project |
+| GitHub Copilot in VS Code | `rigel mcp install --client vscode` | `.vscode/mcp.json` | this project |
+| Gemini CLI | `rigel mcp install --client gemini` | `.gemini/settings.json` | this project |
+| Cursor | `rigel mcp install --client cursor` | `.cursor/mcp.json` (`--scope user`: `~/.cursor/mcp.json`) | this project |
+| Codex CLI | `rigel mcp install --client codex` | `~/.codex/config.toml` (`--scope project`: `.codex/config.toml`) | every project |
+| GitHub Copilot CLI | `rigel mcp install --client copilot` | `~/.copilot/mcp-config.json` | every project |
+| Antigravity | `rigel mcp install --client antigravity` | `~/.gemini/config/mcp_config.json` (`--scope project`: `.agents/mcp_config.json`) | every project |
+| Any other client | `rigel mcp install --client generic` | nothing: prints the command | - |
 
-Add `--write` to merge the entry into the client's file (other servers and keys in the file
-are kept; a file that is not valid JSON is refused and left alone). Commit the file if the
-whole team should use it.
+A file in your home folder (Codex, Copilot CLI, Antigravity) applies to every project, so you
+set it up once. Other servers and settings in the file are kept. Codex's file is TOML: Rigel
+appends a `[mcp_servers.rigel]` table and leaves everything else (comments included) alone; if
+the table already exists it refuses and tells you, rather than rewriting your file. Any other
+client: run `rigel mcp install --client generic` and add the command `rigel mcp` (stdio) in
+its MCP settings.
 
 By default the assistant can read and author files and run single requests and tests. It
 cannot run a protocol. To allow that (always with your approval in the chat, each time), add
-`--trust`:
+`--trust`, which makes the server trust the project it found:
 
 ```sh
 rigel mcp install --client claude --write --trust
 ```
+
+## From an empty folder
+
+Create an empty repository, open your assistant in it, and say:
+
+```text
+Set up Rigel validation for this repo.
+```
+
+With no project there, the assistant calls `create_project` (it only works in that folder),
+reads the guide with `validation_guide`, then adds the requirements and tests below, all
+through MCP tools. You never run `rigel new` yourself.
 
 Secrets stay out of the model's context: Rigel injects them when it sends. Put them in the
 OS keychain or in `RIGEL_SECRET_<NAME>` variables of your shell; the assistant sees names
@@ -31,7 +54,8 @@ only.
 
 ## Start a conversation
 
-The server offers a prompt called `validation_guide` with the platform (`databricks`, `aws`,
+The server offers `validation_guide` as a tool, a prompt and a resource (some assistants cannot
+call prompts, so the tool is the one to rely on), with the platform (`databricks`, `aws`,
 `snowflake`, `postgres` or `mysql`). It teaches the assistant the order of work, IQ/OQ/PQ,
 the safety rules and a working request example for that platform. Most clients list it as a
 slash command or a prompt you can attach.
@@ -52,9 +76,10 @@ docs/URS-MES.md. Read the dbt models and the Terraform in this repository, then:
 What the assistant does, in order:
 
 1. Reads your repository, then `project_overview` and the file-format documentation.
-2. `add_requirement` for each requirement.
+2. `create_project` if needed, then `add_requirement` for each requirement.
 3. `create_test_case` for each test (automated, or manual with `instructions`), always with
-   `verifies`, `phase` and `expected`.
+   `verifies`, `phase` and `expected` (`create_cross_test` takes the same). IQ, OQ and PQ go in
+   their own folders, and `set_folder_order` makes them run in that order.
 4. `traceability` and `validate`: every requirement covered, no problems.
 5. Runs one test at a time against a non-production environment to see that it can pass,
    and uses `prove` to see that it can fail.

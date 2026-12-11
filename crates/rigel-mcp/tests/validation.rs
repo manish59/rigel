@@ -204,7 +204,7 @@ async fn agent_builds_runs_and_verifies_a_protocol() {
         w["paths"][0].as_str().unwrap().ends_with(".manual.toml"),
         "{w}"
     );
-    assert_eq!(w["traceability"]["clean"], true, "{w}");
+    assert_eq!(w["traceability"]["problems_total"], 0, "{w}");
     let t1 = s.call_json("traceability", json!({})).await;
     assert_eq!(t1["clean"], true, "{t1}");
     assert_eq!(t1["covered"], 2);

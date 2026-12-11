@@ -1,10 +1,20 @@
 //! Client configuration for `rigel mcp install`: the snippet that registers Rigel's MCP server
-//! with Claude Code, VS Code or the Gemini CLI, and a merge into an existing config file that
-//! keeps every other server.
+//! with a terminal AI agent or editor, and a merge into an existing config file that keeps every
+//! other server.
 //!
-//! Formats (see `docs/ai.md` for the status of each): Claude Code `.mcp.json`
-//! (`mcpServers`), VS Code `.vscode/mcp.json` (`servers`, with `"type": "stdio"`) and
-//! Gemini CLI `.gemini/settings.json` (`mcpServers`).
+//! The entry never holds an absolute path: it is `rigel mcp` (the project is found from the
+//! folder the client starts the server in). Formats and locations, verified against each
+//! client's own docs (see `docs/validation.md`):
+//!
+//! | client | file | format |
+//! |---|---|---|
+//! | claude | `.mcp.json` (project) | JSON `mcpServers` |
+//! | vscode | `.vscode/mcp.json` (project) | JSON `servers`, `"type": "stdio"` |
+//! | gemini | `.gemini/settings.json` (project) | JSON `mcpServers` |
+//! | cursor | `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` | JSON `mcpServers` |
+//! | codex | `~/.codex/config.toml` or `.codex/config.toml` (project) | TOML `[mcp_servers.rigel]` |
+//! | copilot | `~/.copilot/mcp-config.json` | JSON `mcpServers`, `"type": "local"`, `tools` |
+//! | antigravity | `~/.gemini/config/mcp_config.json` or `.agents/mcp_config.json` | JSON `mcpServers` |
 
 use serde_json::{Map, Value, json};
 
@@ -17,29 +27,91 @@ pub enum Client {
     Vscode,
     /// Gemini CLI: `.gemini/settings.json`.
     Gemini,
+    /// Cursor: `.cursor/mcp.json`.
+    Cursor,
+    /// Codex CLI: `~/.codex/config.toml`.
+    Codex,
+    /// GitHub Copilot CLI: `~/.copilot/mcp-config.json`.
+    Copilot,
+    /// Google Antigravity: `~/.gemini/config/mcp_config.json`.
+    Antigravity,
+    /// Any other client: only the plain command is shown.
+    Generic,
+}
+
+/// Where a client's config file lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// Inside the project folder (committable, applies to this project).
+    Project,
+    /// In the user's home folder (applies to every project).
+    User,
+}
+
+/// File format of a client's config.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    /// JSON object with a servers table.
+    Json,
+    /// TOML with `[mcp_servers.<name>]` tables.
+    Toml,
 }
 
 impl Client {
-    /// Parse `claude`, `vscode` or `gemini`.
+    /// Every client name accepted by [`Client::parse`].
+    pub const NAMES: &'static str =
+        "claude, vscode, gemini, cursor, codex, copilot, antigravity, generic";
+
+    /// Parse a client name.
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "claude" => Some(Self::Claude),
             "vscode" => Some(Self::Vscode),
             "gemini" => Some(Self::Gemini),
+            "cursor" => Some(Self::Cursor),
+            "codex" => Some(Self::Codex),
+            "copilot" => Some(Self::Copilot),
+            "antigravity" => Some(Self::Antigravity),
+            "generic" => Some(Self::Generic),
             _ => None,
         }
     }
 
-    /// The config file, relative to the project folder, `/`-separated.
-    pub fn config_file(self) -> &'static str {
+    /// The scope used when none is asked for: the client's user-level file when that is its
+    /// documented place for a server (codex, copilot, antigravity), else the project's.
+    pub fn default_scope(self) -> Scope {
         match self {
-            Self::Claude => ".mcp.json",
-            Self::Vscode => ".vscode/mcp.json",
-            Self::Gemini => ".gemini/settings.json",
+            Self::Codex | Self::Copilot | Self::Antigravity => Scope::User,
+            _ => Scope::Project,
         }
     }
 
-    /// The top-level key that lists the servers.
+    /// The config file for `scope`, `/`-separated, relative to the project folder (project
+    /// scope) or the home folder (user scope); `None` when the client has no such file.
+    pub fn config_path(self, scope: Scope) -> Option<&'static str> {
+        match (self, scope) {
+            (Self::Claude, Scope::Project) => Some(".mcp.json"),
+            (Self::Vscode, Scope::Project) => Some(".vscode/mcp.json"),
+            (Self::Gemini, Scope::Project) => Some(".gemini/settings.json"),
+            (Self::Cursor, _) => Some(".cursor/mcp.json"),
+            (Self::Codex, _) => Some(".codex/config.toml"),
+            (Self::Copilot, Scope::User) => Some(".copilot/mcp-config.json"),
+            (Self::Antigravity, Scope::Project) => Some(".agents/mcp_config.json"),
+            (Self::Antigravity, Scope::User) => Some(".gemini/config/mcp_config.json"),
+            _ => None,
+        }
+    }
+
+    /// The file format.
+    pub fn format(self) -> Format {
+        if self == Self::Codex {
+            Format::Toml
+        } else {
+            Format::Json
+        }
+    }
+
+    /// The top-level key that lists the servers (JSON clients).
     pub fn servers_key(self) -> &'static str {
         match self {
             Self::Vscode => "servers",
@@ -48,53 +120,144 @@ impl Client {
     }
 }
 
-/// The `rigel` server entry for `client`: `command` with `args`.
+/// The `rigel` server entry for `client` (JSON clients): `command` with `args`.
 pub fn entry(client: Client, command: &str, args: &[String]) -> Value {
     let mut e = Map::new();
-    if client == Client::Vscode {
-        e.insert("type".into(), json!("stdio"));
+    match client {
+        Client::Vscode => {
+            e.insert("type".into(), json!("stdio"));
+        }
+        Client::Copilot => {
+            e.insert("type".into(), json!("local"));
+        }
+        _ => {}
     }
     e.insert("command".into(), json!(command));
     e.insert("args".into(), json!(args));
+    if client == Client::Copilot {
+        e.insert("tools".into(), json!(["*"]));
+    }
     Value::Object(e)
 }
 
-/// The whole config file for a project that has no other servers.
+/// The whole config file for a client that has no other servers (JSON clients).
 pub fn snippet(client: Client, command: &str, args: &[String]) -> Value {
     json!({ client.servers_key(): { "rigel": entry(client, command, args) } })
 }
 
+/// The `[mcp_servers.rigel]` table as TOML text (Codex).
+pub fn toml_table(command: &str, args: &[String]) -> String {
+    let q = |s: &str| Value::String(s.to_owned()).to_string();
+    let list: Vec<String> = args.iter().map(|a| q(a)).collect();
+    format!(
+        "[mcp_servers.rigel]\ncommand = {}\nargs = [{}]\n",
+        q(command),
+        list.join(", ")
+    )
+}
+
+/// What to print for `client`: JSON, TOML, or the plain command for `generic`.
+pub fn snippet_text(client: Client, command: &str, args: &[String]) -> String {
+    if client == Client::Generic {
+        return format!(
+            "Command: {command} {}\nTransport: stdio. The client starts it in your project \
+             folder; no path arguments are needed.",
+            args.join(" ")
+        );
+    }
+    match client.format() {
+        Format::Toml => toml_table(command, args),
+        Format::Json => {
+            serde_json::to_string_pretty(&snippet(client, command, args)).unwrap_or_default()
+        }
+    }
+}
+
 /// Merge the `rigel` entry into the text of an existing config file (`None`: no file yet).
-/// Other servers and other top-level keys are kept; an existing `rigel` entry is replaced.
-/// Invalid JSON, or a file whose top level or server list is not an object, is refused.
+/// JSON: other servers and keys are kept and an existing `rigel` entry is replaced. TOML: a
+/// new table is appended as text (comments survive), and an existing `[mcp_servers.rigel]`
+/// is refused, so the user's file is never rewritten. Invalid files are refused.
 pub fn merge(
     existing: Option<&str>,
     client: Client,
     command: &str,
     args: &[String],
 ) -> Result<String, String> {
+    match client.format() {
+        Format::Toml => merge_toml(existing, command, args),
+        Format::Json => merge_json(existing, client, command, args),
+    }
+}
+
+fn merge_toml(existing: Option<&str>, command: &str, args: &[String]) -> Result<String, String> {
+    let old = existing.unwrap_or("");
+    if !old.trim().is_empty() {
+        let t: toml::Table = old.parse().map_err(|e: toml::de::Error| {
+            format!(
+                "the Codex config is not valid TOML ({}); fix it, then run this again. \
+                 Nothing was changed.",
+                e.message()
+            )
+        })?;
+        if t.get("mcp_servers")
+            .and_then(|m| m.as_table())
+            .is_some_and(|m| m.contains_key("rigel"))
+        {
+            return Err(
+                "the Codex config already has [mcp_servers.rigel]; Rigel does not rewrite your \
+                 file. Edit that table by hand (command = \"rigel\", args = [\"mcp\"]) or remove \
+                 it and run this again. Nothing was changed."
+                    .into(),
+            );
+        }
+    }
+    let mut text = old.to_owned();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    text.push_str(&toml_table(command, args));
+    // The result must still parse (an inline `mcp_servers = {..}` would clash).
+    text.parse::<toml::Table>().map_err(|e| {
+        format!(
+            "cannot add [mcp_servers.rigel] to the Codex config ({}); add it by hand. \
+             Nothing was changed.",
+            e.message()
+        )
+    })?;
+    Ok(text)
+}
+
+fn merge_json(
+    existing: Option<&str>,
+    client: Client,
+    command: &str,
+    args: &[String],
+) -> Result<String, String> {
+    let file = client
+        .config_path(client.default_scope())
+        .unwrap_or("the config file");
     let mut root: Value = match existing.map(str::trim).filter(|t| !t.is_empty()) {
         None => json!({}),
         Some(t) => serde_json::from_str(t).map_err(|e| {
             format!(
-                "{} is not valid JSON ({e}); fix or remove it, then run this again. \
-                 Nothing was changed.",
-                client.config_file()
+                "{file} is not valid JSON ({e}); fix or remove it, then run this again. \
+                 Nothing was changed."
             )
         })?,
     };
     let Some(obj) = root.as_object_mut() else {
         return Err(format!(
-            "{} must hold a JSON object at the top level. Nothing was changed.",
-            client.config_file()
+            "{file} must hold a JSON object at the top level. Nothing was changed."
         ));
     };
     let servers = obj.entry(client.servers_key()).or_insert_with(|| json!({}));
     let Some(servers) = servers.as_object_mut() else {
         return Err(format!(
-            "`{}` in {} must be an object. Nothing was changed.",
-            client.servers_key(),
-            client.config_file()
+            "`{}` in {file} must be an object. Nothing was changed.",
+            client.servers_key()
         ));
     };
     servers.insert("rigel".into(), entry(client, command, args));
@@ -108,32 +271,49 @@ mod tests {
     use super::*;
 
     fn args() -> Vec<String> {
-        vec!["mcp".into(), "/work/shop".into()]
+        vec!["mcp".into(), "--trust-project".into()]
     }
 
     #[test]
     fn snippets_have_each_clients_shape() {
         let c = snippet(Client::Claude, "rigel", &args());
         assert_eq!(c["mcpServers"]["rigel"]["command"], "rigel");
-        assert_eq!(c["mcpServers"]["rigel"]["args"][1], "/work/shop");
+        assert_eq!(c["mcpServers"]["rigel"]["args"][1], "--trust-project");
         let v = snippet(Client::Vscode, "rigel", &args());
         assert_eq!(v["servers"]["rigel"]["type"], "stdio");
-        let g = snippet(Client::Gemini, "/usr/bin/rigel", &args());
-        assert_eq!(g["mcpServers"]["rigel"]["command"], "/usr/bin/rigel");
+        let g = snippet(Client::Gemini, "rigel", &args());
         assert!(g["mcpServers"]["rigel"].get("type").is_none());
+        let c = snippet(Client::Copilot, "rigel", &args());
+        assert_eq!(c["mcpServers"]["rigel"]["type"], "local");
+        assert_eq!(c["mcpServers"]["rigel"]["tools"][0], "*");
         assert_eq!(Client::parse("VSCode"), Some(Client::Vscode));
-        assert_eq!(Client::parse("cursor"), None);
+        assert_eq!(Client::parse("cursor"), Some(Client::Cursor));
+        assert_eq!(Client::parse("nope"), None);
+        assert_eq!(
+            Client::Antigravity.config_path(Scope::User),
+            Some(".gemini/config/mcp_config.json")
+        );
+        assert_eq!(Client::Claude.config_path(Scope::User), None);
+        assert!(snippet_text(Client::Generic, "rigel", &args()).contains("rigel mcp"));
+        assert!(snippet_text(Client::Codex, "rigel", &args()).contains("[mcp_servers.rigel]"));
     }
 
     #[test]
     fn merge_keeps_other_servers_and_keys() {
         let old =
             r#"{"theme":"dark","mcpServers":{"other":{"command":"x"},"rigel":{"command":"old"}}}"#;
-        let out = merge(Some(old), Client::Gemini, "rigel", &args()).unwrap();
-        let v: Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(v["theme"], "dark");
-        assert_eq!(v["mcpServers"]["other"]["command"], "x");
-        assert_eq!(v["mcpServers"]["rigel"]["command"], "rigel");
+        for client in [
+            Client::Gemini,
+            Client::Cursor,
+            Client::Copilot,
+            Client::Antigravity,
+        ] {
+            let out = merge(Some(old), client, "rigel", &args()).unwrap();
+            let v: Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(v["theme"], "dark");
+            assert_eq!(v["mcpServers"]["other"]["command"], "x");
+            assert_eq!(v["mcpServers"]["rigel"]["command"], "rigel");
+        }
         let fresh = merge(None, Client::Vscode, "rigel", &args()).unwrap();
         assert!(fresh.contains("\"servers\"") && fresh.ends_with('\n'));
     }
@@ -144,5 +324,34 @@ mod tests {
             let e = merge(Some(bad), Client::Claude, "rigel", &args()).unwrap_err();
             assert!(e.contains("Nothing was changed"), "{bad}: {e}");
         }
+    }
+
+    #[test]
+    fn codex_toml_appends_and_never_rewrites() {
+        let a = vec!["mcp".to_owned()];
+        let fresh = merge(None, Client::Codex, "rigel", &a).unwrap();
+        let t: toml::Table = fresh.parse().unwrap();
+        assert_eq!(t["mcp_servers"]["rigel"]["command"].as_str(), Some("rigel"));
+        let old = "# my settings\nmodel = \"x\"\n\n[mcp_servers.other]\ncommand = \"o\"\n";
+        let out = merge(Some(old), Client::Codex, "rigel", &a).unwrap();
+        assert!(out.starts_with(old), "{out}");
+        let t: toml::Table = out.parse().unwrap();
+        assert_eq!(t["mcp_servers"]["other"]["command"].as_str(), Some("o"));
+        assert_eq!(t["mcp_servers"]["rigel"]["args"][0].as_str(), Some("mcp"));
+        let e = merge(Some(&out), Client::Codex, "rigel", &a).unwrap_err();
+        assert!(
+            e.contains("already has") && e.contains("Nothing was changed"),
+            "{e}"
+        );
+        assert!(merge(Some("[oops"), Client::Codex, "rigel", &a).is_err());
+        assert!(
+            merge(
+                Some("mcp_servers = { a = 1 }\n"),
+                Client::Codex,
+                "rigel",
+                &a
+            )
+            .is_err()
+        );
     }
 }

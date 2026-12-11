@@ -414,6 +414,8 @@ pub fn validation_guide(platform: &str, system: Option<&str>) -> Result<String, 
     t.push_str(&format!("Platform: {platform}.\n\n"));
     t.push_str(
         "## Order of work\n\
+         0. If the tools say there is no Rigel project yet, call create_project first (it makes \
+         the project and a first collection in this folder, and the session switches to it).\n\
          1. Read the user's repository and infrastructure code first (SQL, dbt, Terraform, job \
          definitions, grants, docs). Call project_overview and read rigel://docs/file-format and \
          rigel://docs/validation. Call list_requirements: do not duplicate what exists.\n\
@@ -425,7 +427,9 @@ pub fn validation_guide(platform: &str, system: Option<&str>) -> Result<String, 
          with `instructions` (a manual step for what only a person can check). Every test needs \
          `validation`: `verifies` (requirement ids), `phase`, `expected` (what a pass looks like, \
          in plain English), and optionally `risk`. Every high-risk requirement needs an \
-         automated test, not only a manual one.\n\
+         automated test, not only a manual one. Put IQ tests, then OQ, then PQ in folders named \
+         `01-iq`, `02-oq`, `03-pq` and call set_folder_order (or pass `folder_order` to the create \
+         tools) so the protocol runs them in that order.\n\
          4. Call traceability: every requirement covered, no problems. Call validate, and run \
          one test at a time with `run` against a non-production environment to see that it \
          can pass; use `prove` to see that it can fail.\n\

@@ -39,11 +39,13 @@ async fn lists_every_tool() {
             "run_collection",
             "run_protocol",
             "run_request",
+            "set_folder_order",
             "summarize",
             "traceability",
             "update_item",
             "update_requirement",
             "validate",
+            "validation_guide",
             "verify_evidence"
         ]
     );

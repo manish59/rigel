@@ -86,6 +86,36 @@ pub fn no_symlinks(collection: &Path, segs: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Set the position (`seq`) of a folder among its siblings in its `folder.toml` (the folder
+/// is created when missing; other `folder.toml` settings are kept). Folders and items load
+/// sorted by `seq`, then name, which is the order a protocol runs them in. Returns the
+/// `folder.toml` path.
+pub fn set_folder_seq(collection: &Path, folder: &str, seq: u32) -> Result<PathBuf, String> {
+    let segs = segments(folder)?;
+    if segs.is_empty() {
+        return Err("`folder` is required".into());
+    }
+    no_symlinks(collection, &segs)?;
+    let dir = segs.iter().fold(collection.to_path_buf(), |p, s| p.join(s));
+    let path = dir.join(rigel_model::fs::FOLDER_FILE);
+    let mut meta: rigel_model::FolderMeta = if path.is_file() {
+        let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        toml::from_str(&text)
+            .map_err(|e| format!("{} is not valid: {}", rel(collection, &path), e.message()))?
+    } else {
+        rigel_model::FolderMeta::default()
+    };
+    meta.seq = seq;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    if !rigel_model::portable::is_within(&dir, collection) {
+        return Err("refusing to write outside the collection".into());
+    }
+    rigel_model::fs::save_folder_meta(&dir, &meta).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
 /// Path for a new item: `<collection>/<folder>/<stem>.req.toml`.
 pub fn new_item_path(collection: &Path, folder: &str, stem: &str) -> Result<PathBuf, String> {
     item_path_with(collection, folder, stem, REQUEST_EXT)
@@ -522,12 +552,32 @@ fn step_item(n: usize, step: &Step, listen: &[String]) -> Result<Request, String
 /// A file to write: its path and its text.
 pub type FileText = (PathBuf, String);
 
+/// Extras of a cross-service test beyond its steps.
+#[derive(Debug, Clone, Default)]
+pub struct CrossExtras {
+    /// `[validation]` table written into every step (the test verifies requirements).
+    pub validation: Option<rigel_model::Validation>,
+    /// Position of the test folder among its siblings (`seq` in `folder.toml`).
+    pub folder_seq: Option<u32>,
+}
+
 /// Files of a cross-service test: `<folder>/folder.toml` and one numbered item per step.
 pub fn cross_test_files(
     collection: &Path,
     folder: &str,
     name: &str,
     steps: &[Step],
+) -> Result<(Vec<FileText>, FileText), String> {
+    cross_test_files_with(collection, folder, name, steps, &CrossExtras::default())
+}
+
+/// [`cross_test_files`] with a `[validation]` table on every step and a folder position.
+pub fn cross_test_files_with(
+    collection: &Path,
+    folder: &str,
+    name: &str,
+    steps: &[Step],
+    extras: &CrossExtras,
 ) -> Result<(Vec<FileText>, FileText), String> {
     if steps.is_empty() {
         return Err("give at least one step".into());
@@ -560,13 +610,15 @@ pub fn cross_test_files(
     let mut files = Vec::new();
     for (i, step) in steps.iter().enumerate() {
         let n = i + 1;
-        let item = step_item(n, step, if n == 1 { &listen } else { &[] })?;
+        let mut item = step_item(n, step, if n == 1 { &listen } else { &[] })?;
+        item.validation = extras.validation.clone();
         let stem = format!("{n:02}-{}", slugify(&step.name));
         let text = toml::to_string_pretty(&item).map_err(|e| e.to_string())?;
         files.push((dir.join(format!("{stem}{REQUEST_EXT}")), text));
     }
     let meta = rigel_model::FolderMeta {
         name: Some(name.to_owned()),
+        seq: extras.folder_seq.unwrap_or(0),
         ..Default::default()
     };
     let folder_text = toml::to_string_pretty(&meta).map_err(|e| e.to_string())?;
@@ -695,9 +747,19 @@ fn summary_of_files(
 /// non-blocking problems, variables used before anything sets them, and the summary; `Err`
 /// holds `{"error": ...}` or the blocking problems (nothing was written).
 pub fn create_cross_test(collection: &Path, spec: &CrossTestSpec) -> Result<Value, Value> {
+    create_cross_test_with(collection, spec, &CrossExtras::default())
+}
+
+/// [`create_cross_test`] with validation links and a folder position.
+pub fn create_cross_test_with(
+    collection: &Path,
+    spec: &CrossTestSpec,
+    extras: &CrossExtras,
+) -> Result<Value, Value> {
     let name = spec.display_name();
-    let (files, folder_file) = cross_test_files(collection, &spec.folder, &name, &spec.steps)
-        .map_err(|e| json!({"written": false, "error": e}))?;
+    let (files, folder_file) =
+        cross_test_files_with(collection, &spec.folder, &name, &spec.steps, extras)
+            .map_err(|e| json!({"written": false, "error": e}))?;
     let summary = summary_of_files(collection, &name, &spec.folder, &files).ok();
     let unset = unset_before_use(collection, &spec.steps);
     let mut out = write_items(collection, &files, Some(folder_file))?;

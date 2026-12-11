@@ -9,6 +9,8 @@ it does, and what it measured.
 ## Setup
 
 ```sh
+rigel mcp                          # the project found from the current folder (like git), or none yet
+rigel mcp --trust-project          # same, trusted to run scripts and protocols
 rigel mcp ~/work/my-api            # stdio (default), one or more collections
 rigel mcp ~/work/shop --trust ~/work/shop   # a project root: every collection; trusted runs scripts and db/messages
 rigel mcp ~/work/my-api --http 127.0.0.1:8808 --token "$TOKEN"   # streamable HTTP, bearer-protected
@@ -81,8 +83,10 @@ A team's own assistant reads their code and infrastructure, writes requirements 
 tests through these tools, and a person approves the files in a pull request. Rigel then runs
 the protocol and writes evidence (see `docs/validation.md`).
 
-1. `rigel mcp install --client claude|vscode|gemini` (below) registers the server.
-2. The assistant calls the prompt `validation_guide` with `platform` = `databricks`, `aws`,
+1. `rigel mcp install --client claude|vscode|gemini|cursor|codex|copilot|antigravity` (below)
+   registers the server; from an empty folder the assistant calls `create_project`.
+2. The assistant calls the tool `validation_guide` (also a prompt and the resource
+   `rigel://docs/validation`) with `platform` = `databricks`, `aws`,
    `snowflake`, `postgres` or `mysql` (and optionally `system`, a description in the user's
    words). It explains the order of work, IQ/OQ/PQ, the safety rules (SELECT only, secrets
    only as `{{variables}}`) and gives a request example per platform: the Databricks SQL
@@ -116,18 +120,36 @@ the protocol and writes evidence (see `docs/validation.md`).
 ### `rigel mcp install`
 
 ```sh
-rigel mcp install --client claude|vscode|gemini [--project <dir>] [--write] [--trust]
+rigel mcp install --client claude|vscode|gemini|cursor|codex|copilot|antigravity|generic
+                  [--project <dir>] [--scope project|user] [--write] [--trust]
 ```
 
-Prints the config snippet (the default; `--print` says so explicitly), or with `--write`
-merges it into the client's file in the project: Claude Code `.mcp.json` (`mcpServers`),
-VS Code `.vscode/mcp.json` (`servers`, `"type": "stdio"`), Gemini CLI `.gemini/settings.json`
-(`mcpServers`). Other servers and keys in the file are kept; an existing `rigel` entry is
-replaced; a file that is not valid JSON is refused and left alone. The command is `rigel` when
-that name on `PATH` is this binary, else its absolute path; the arguments are
-`["mcp", "<project>"]` (plus `--trust <project>` with `--trust`).
-The three formats are those the clients documented when this was written; if a client changes
-its format, `docs/ai.md` and `rigel-mcp/src/install.rs` are the places to fix.
+Prints the config snippet (the default), or with `--write` merges it into the client's file
+and prints the full path written. The entry is `rigel mcp` (plus `--trust-project` with
+`--trust`): no absolute paths, so the file can be committed or live in the home folder.
+`rigel mcp` with no path finds the project by walking up from the current folder (never above
+a git root); with none it starts in a no-project mode that offers `create_project` and
+`validation_guide` only, and switches to the new project in the same session.
+`--trust-project` trusts the project that was found (the `rigel trust` store is not consulted
+by the MCP server, so this flag replaces `--trust <absolute dir>` in shared configs; a project
+created in-session stays untrusted).
+
+Locations, from each client's docs (checked 2026-12-11):
+
+| Client | File | Format | Docs |
+|---|---|---|---|
+| claude | `.mcp.json` | JSON `mcpServers` | Claude Code docs |
+| vscode | `.vscode/mcp.json` | JSON `servers`, `"type": "stdio"` | VS Code docs |
+| gemini | `.gemini/settings.json` | JSON `mcpServers` | Gemini CLI docs |
+| cursor | `.cursor/mcp.json`, `~/.cursor/mcp.json` | JSON `mcpServers` | <https://cursor.com/docs/mcp> |
+| codex | `~/.codex/config.toml`, `.codex/config.toml` (trusted projects) | TOML `[mcp_servers.<name>]`, `command`, `args` | <https://developers.openai.com/codex/mcp> |
+| copilot | `~/.copilot/mcp-config.json` | JSON `mcpServers`, `"type": "local"`, `"tools": ["*"]` | <https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers> |
+| antigravity | `~/.gemini/config/mcp_config.json`, `.agents/mcp_config.json` | JSON `mcpServers` | <https://antigravity.google/docs/mcp> |
+
+JSON files: other servers and keys are kept, an existing `rigel` entry is replaced, a file
+that is not valid JSON is refused and left alone. Codex TOML: a new `[mcp_servers.rigel]` table
+is appended as text (comments survive); an existing one, or a file that is not valid TOML, is
+refused and the file is not touched. `generic` prints the plain command.
 
 ## Writing tests (the authoring loop)
 

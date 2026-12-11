@@ -50,6 +50,10 @@ const MAX_AGENT_TIMEOUT_MS: u64 = 120_000;
 const MAX_REDIRECTS: usize = 10;
 /// Failures listed by `run_collection`.
 const MAX_FAILURES: usize = 50;
+/// Error of every tool that needs a project, while the session has none.
+const NO_PROJECT: &str = "no Rigel project here yet: call create_project first";
+/// Tools that work without a project.
+const NO_PROJECT_TOOLS: [&str; 2] = ["create_project", "validation_guide"];
 
 /// Server configuration.
 #[derive(Debug, Clone)]
@@ -69,6 +73,9 @@ pub struct McpConfig {
     /// Collection roots (or ancestors) trusted to run scripts, request-level
     /// proxy/TLS overrides and file reads. Anything else runs restricted.
     pub trusted_roots: Vec<PathBuf>,
+    /// The folder `create_project` may create a project in, or inside (the directory the
+    /// server was started in). `None` disables `create_project`.
+    pub create_root: Option<PathBuf>,
 }
 
 impl McpConfig {
@@ -93,6 +100,7 @@ impl McpConfig {
             request_timeout: Duration::from_secs(30),
             max_cache_bytes: 512 * 1024 * 1024,
             trusted_roots: Vec::new(),
+            create_root: None,
         }
     }
 
@@ -127,6 +135,9 @@ struct Store {
 
 struct Inner {
     cfg: McpConfig,
+    /// The collections served now: `cfg.collections` at start, replaced when `create_project`
+    /// switches a project-less session to the new project.
+    collections: std::sync::RwLock<Vec<PathBuf>>,
     http: HttpClient,
     tokens: TokenCache,
     cache: ResponseCache,
@@ -265,6 +276,47 @@ pub struct CrossTestArgs {
     pub name: Option<String>,
     /// Ordered steps. Values saved by a step (`save`) are `{{var}}` in later steps.
     pub steps: Vec<crate::authoring::Step>,
+    /// Validation links (as for create_test_case): written into every step, so the whole
+    /// flow verifies the requirements.
+    pub validation: Option<ValidationArg>,
+    /// Position of the test folder among its siblings (see set_folder_order).
+    pub folder_order: Option<u32>,
+}
+
+/// Arguments for `set_folder_order`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct SetFolderOrderArgs {
+    /// Collection (as for create_item).
+    pub collection: Option<String>,
+    /// Folder inside the collection, `/`-separated; created when missing.
+    pub folder: String,
+    /// Position among its siblings: folders and items run in ascending order, ties by name.
+    /// Use 1, 2, 3 for IQ, OQ, PQ.
+    pub order: u32,
+}
+
+/// Arguments for `create_project`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct CreateProjectArgs {
+    /// Folder for the project: the folder the server was started in (default) or a folder
+    /// inside it, e.g. `qa`. Never outside it.
+    pub dir: Option<String>,
+    /// Project name (default: the folder name).
+    pub name: Option<String>,
+    /// Address of the system under test, e.g. `http://localhost:3000` (the `base_url` of the
+    /// `local` environment). Never put credentials in it.
+    pub base_url: Option<String>,
+    /// Name of the first, empty collection (default `tests`).
+    pub collection: Option<String>,
+}
+
+/// Arguments for `validation_guide`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct ValidationGuideArgs {
+    /// databricks, aws, snowflake, postgres or mysql. Omit for the general guide.
+    pub platform: Option<String>,
+    /// What the system does, in the user's words (optional).
+    pub system: Option<String>,
 }
 
 /// Arguments for `validate`.
@@ -380,6 +432,8 @@ pub struct CreateTestCaseArgs {
     pub item: Option<Value>,
     /// The links to requirements; required.
     pub validation: ValidationArg,
+    /// Position of `folder` among its siblings (see set_folder_order); IQ 1, OQ 2, PQ 3.
+    pub folder_order: Option<u32>,
 }
 
 /// Arguments for `run_protocol`.
@@ -992,6 +1046,7 @@ impl RigelMcp {
     /// per HTTP session).
     pub fn with_limiter(cfg: McpConfig, limiter: Arc<Mutex<RateLimiter>>) -> Self {
         let inner = Inner {
+            collections: std::sync::RwLock::new(cfg.collections.clone()),
             http: HttpClient::new(Some(cfg.request_timeout)),
             tokens: TokenCache::default(),
             cache: ResponseCache::new(cfg.cache_dir.clone(), cfg.max_cache_bytes),
@@ -1012,10 +1067,28 @@ impl RigelMcp {
         self.inner.audit.path()
     }
 
+    /// The collections served now.
+    fn collections(&self) -> Vec<PathBuf> {
+        self.inner
+            .collections
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// True until `create_project` (or the start-up folder) gives the session a project.
+    fn no_project(&self) -> bool {
+        self.inner
+            .collections
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    }
+
     fn resolve_root(&self, name: Option<&str>) -> Result<PathBuf, String> {
-        let cols = &self.inner.cfg.collections;
+        let cols = &self.collections();
         match (name, cols.len()) {
-            (_, 0) => Err("no collections configured".into()),
+            (_, 0) => Err(NO_PROJECT.into()),
             (None, 1) => Ok(cols[0].clone()),
             (None, _) => Err(format!(
                 "several collections are served; pass `collection` (one of: {})",
@@ -1117,6 +1190,11 @@ impl RigelMcp {
         call: Call,
         result: Result<Value, String>,
     ) -> CallToolResult {
+        let result = if self.no_project() && !NO_PROJECT_TOOLS.contains(&call.tool) {
+            Err(NO_PROJECT.to_owned())
+        } else {
+            result
+        };
         let (text, is_err) = text_of(result);
         let text = call.redactor.mask(&text).into_owned();
         let hard = match self.policy_cap().await {
@@ -1276,7 +1354,7 @@ impl RigelMcp {
         let started = Instant::now();
         let call = Call::new("list_collections");
         let mut out = vec![];
-        for root in self.inner.cfg.collections.clone() {
+        for root in self.collections().clone() {
             match self.load(&root).await {
                 Ok(c) => out.push(json!({
                     "name": c.meta.name,
@@ -1468,7 +1546,7 @@ impl RigelMcp {
         let r = async {
             let root = self.resolve_write_root(a.collection.as_deref())?;
             let project = authoring::project_root(&root);
-            let served = self.inner.cfg.collections.clone();
+            let served = self.collections().clone();
             let (v, red) = tokio::task::spawn_blocking(move || {
                 let red = project_redactor(&project);
                 (authoring::overview(&project, &served, redact_url), red)
@@ -1885,13 +1963,215 @@ impl RigelMcp {
             .await;
         self.finish(&peer, started, call, r).await
     }
+
+    /// Create the project (project-less start).
+    #[tool(
+        description = "Create a Rigel project (rigel-project.toml, a `local` environment, .gitignore, AGENTS.md) and a first empty collection in the folder this server was started in, or in a folder inside it (`dir`). Only available while there is no project; refuses when one exists and never writes outside the starting folder. The session switches to the new project at once: no restart. The new project is not trusted to run scripts (run_protocol needs the user to start the server with --trust-project)."
+    )]
+    async fn create_project(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<CreateProjectArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let mut call = Call::new("create_project");
+        call.request = a.dir.clone();
+        let r = self.do_create_project(&peer, a).await;
+        self.finish(&peer, started, call, r).await
+    }
+
+    /// Set the position of a folder.
+    #[tool(
+        description = "Set the run order of a folder (`seq` in folder.toml): folders and items load and run in ascending `order`, ties by name. Use it so IQ runs before OQ before PQ (1, 2, 3). Creates the folder when missing; other folder settings are kept."
+    )]
+    async fn set_folder_order(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<SetFolderOrderArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let mut call = Call::new("set_folder_order");
+        call.request = Some(a.folder.clone());
+        let r = async {
+            let root = self.resolve_write_root(a.collection.as_deref())?;
+            let project = authoring::project_root(&root);
+            let (folder, order) = (a.folder.clone(), a.order);
+            tokio::task::spawn_blocking(move || {
+                let path = rigel_assure::author::set_folder_seq(&root, &folder, order)?;
+                Ok(json!({
+                    "folder": folder,
+                    "order": order,
+                    "file": rigel_assure::author::rel(&project, &path),
+                }))
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        }
+        .await;
+        self.finish(&peer, started, call, r).await
+    }
+
+    /// The validation guide as a tool.
+    #[tool(
+        description = "Read-only: the validation guide (also the prompt validation_guide and the resource rigel://docs/validation, for agents that cannot call prompts). With `platform` (databricks, aws, snowflake, postgres, mysql) it includes the order of work, safety rules and a request example per phase; without, the general guide. Call this first when building a validation protocol."
+    )]
+    async fn validation_guide(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<ValidationGuideArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let call = Call::new("validation_guide");
+        let r = match a
+            .platform
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        {
+            Some(p) => guide::validation_guide(p, a.system.as_deref())
+                .map(|text| json!({"platform": p.to_ascii_lowercase(), "guide": text})),
+            None => Ok(json!({
+                "platforms": guide::PLATFORMS,
+                "guide": guide::VALIDATION_DOC,
+                "next": "Call validation_guide again with a `platform` for the order of work and examples.",
+            })),
+        };
+        self.finish(&peer, started, call, r).await
+    }
+}
+
+impl RigelMcp {
+    async fn do_create_project(
+        &self,
+        peer: &Peer<RoleServer>,
+        a: CreateProjectArgs,
+    ) -> Result<Value, String> {
+        if !self.no_project() {
+            return Err("a Rigel project is already open in this session; create_project only works before one exists".into());
+        }
+        let base = self.inner.cfg.create_root.clone().ok_or(
+            "this server was not started in a folder where it may create a project (start it with `rigel mcp` in the project folder)",
+        )?;
+        let url = a
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .map(|u| {
+                let parsed = url::Url::parse(u)
+                    .ok()
+                    .filter(|p| matches!(p.scheme(), "http" | "https") && p.has_host())
+                    .ok_or_else(|| {
+                        "`base_url` must be an http:// or https:// address".to_owned()
+                    })?;
+                if !parsed.username().is_empty() || parsed.password().is_some() {
+                    return Err("`base_url` must not contain credentials".to_owned());
+                }
+                Ok(u.to_owned())
+            })
+            .transpose()?;
+        let dir = a.dir.clone().unwrap_or_default();
+        let name = a.name.clone();
+        let coll = a
+            .collection
+            .clone()
+            .filter(|c| !c.trim().is_empty())
+            .unwrap_or_else(|| "tests".into());
+        let (project, collection) = tokio::task::spawn_blocking(move || {
+            create_project_in(&base, &dir, name.as_deref(), url.as_deref(), &coll)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        // Switch the session to the new project.
+        *self
+            .inner
+            .collections
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = vec![collection.clone()];
+        let _ = peer.notify_tool_list_changed().await;
+        Ok(json!({
+            "created": project.display().to_string(),
+            "collection": collection.display().to_string(),
+            "environment": "local",
+            "switched": true,
+            "note": "The session now serves this project (no restart). Next: validation_guide, then add_requirement and create_test_case. The project is not trusted to run scripts or protocols until the user starts the server with --trust-project.",
+        }))
+    }
+}
+
+/// Create a project (and its first collection) at `dir` inside `base`. Never outside `base`,
+/// never over an existing project.
+fn create_project_in(
+    base: &Path,
+    dir: &str,
+    name: Option<&str>,
+    base_url: Option<&str>,
+    collection: &str,
+) -> Result<(PathBuf, PathBuf), String> {
+    use std::path::Component;
+    let rel = Path::new(dir.trim());
+    if rel
+        .components()
+        .any(|c| matches!(c, Component::ParentDir | Component::Prefix(_)))
+    {
+        return Err("`dir` must be the starting folder or a folder inside it (no `..`)".into());
+    }
+    let base =
+        std::fs::canonicalize(base).map_err(|e| format!("cannot open {}: {e}", base.display()))?;
+    let target = if rel.is_absolute() {
+        rel.to_path_buf()
+    } else {
+        base.join(rel)
+    };
+    // Resolve the deepest existing part, so a symlink cannot lead out of the base.
+    let mut existing = target.as_path();
+    while !existing.exists() {
+        existing = existing.parent().ok_or("`dir` is not a usable folder")?;
+    }
+    let real = std::fs::canonicalize(existing).map_err(|e| e.to_string())?;
+    if !real.starts_with(&base) {
+        return Err(format!(
+            "`dir` must be {} or a folder inside it",
+            base.display()
+        ));
+    }
+    if let Some(found) = rigel_model::project::find_project(&target) {
+        return Err(format!(
+            "a Rigel project already exists at {}; nothing was created",
+            found.display()
+        ));
+    }
+    let name = name
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_owned)
+        .or_else(|| target.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "My project".into());
+    clean_name(&name)?;
+    clean_name(collection)?;
+    rigel_model::project::create_project_with(&target, &name, base_url)
+        .map_err(|e| e.to_string())?;
+    let coll = rigel_workspace::scaffold::create_collection(
+        &target,
+        collection,
+        rigel_workspace::scaffold::Template::Empty,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok((target, coll))
+}
+
+fn clean_name(n: &str) -> Result<(), String> {
+    if n.len() > 100 || n.chars().any(char::is_control) {
+        return Err("names must be short plain text".into());
+    }
+    Ok(())
 }
 
 impl RigelMcp {
     /// Smallest `max_response_bytes` across the served collections' policies.
     async fn policy_cap(&self) -> Option<usize> {
         let mut cap: Option<usize> = None;
-        for root in &self.inner.cfg.collections {
+        for root in &self.collections() {
             if let Ok(p) = self.policy(root).await
                 && let Some(m) = p.max_response_bytes
             {
@@ -2317,18 +2597,20 @@ impl RigelMcp {
                         path.strip_prefix(&root).unwrap_or(&path).display()
                     ));
                 }
+                let item_rel = rigel_assure::author::rel(&project, &path);
                 let mut w = authoring::write_items(&root, &[(path, built.text)], None)
                     .map_err(|v| v.to_string())?;
                 w["manual"] = json!(built.manual);
                 w["verifies"] = json!(a.validation.verifies);
+                if let Some(order) = a.folder_order
+                    && !folder.trim_matches(['/', '\\']).is_empty()
+                {
+                    rigel_assure::author::set_folder_seq(&root, &folder, order)?;
+                    w["folder_order"] = json!(order);
+                }
                 if let Ok(t) = validation::trace_view(&project) {
-                    w["traceability"] = json!({
-                        "clean": t["clean"],
-                        "problems_total": t["problems_total"],
-                        "problems": t["problems"]
-                            .as_array()
-                            .map(|p| p.iter().take(10).cloned().collect::<Vec<_>>()),
-                    });
+                    w["traceability"] =
+                        validation::trace_brief(&t, &a.validation.verifies, &[item_rel]);
                 }
                 Ok(w)
             })();
@@ -2456,7 +2738,7 @@ impl RigelMcp {
         let (Err(e), Some(n)) = (&first, name) else {
             return first;
         };
-        for served in &self.inner.cfg.collections {
+        for served in &self.collections() {
             let project = authoring::project_root(served);
             let cand = project.join(n.trim_matches(['/', '\\']));
             if !n.contains("..")
@@ -2522,7 +2804,41 @@ impl RigelMcp {
                 name: a.name,
                 steps: a.steps,
             };
-            (authoring::create_cross_test(&root, &spec), red)
+            let mut extras = rigel_assure::author::CrossExtras {
+                folder_seq: a.folder_order,
+                ..Default::default()
+            };
+            let mut links = Vec::new();
+            if let Some(v) = &a.validation {
+                match validation::check_links(
+                    &project,
+                    &v.verifies,
+                    &v.phase,
+                    &v.expected,
+                    v.risk.as_deref(),
+                ) {
+                    Ok(x) => {
+                        links = v.verifies.clone();
+                        extras.validation = Some(x);
+                    }
+                    Err(e) => return (Err(json!({"written": false, "error": e})), red),
+                }
+            }
+            let mut out = rigel_assure::author::create_cross_test_with(&root, &spec, &extras);
+            if let (Ok(w), true) = (out.as_mut(), extras.validation.is_some())
+                && let Ok(t) = validation::trace_view(&project)
+            {
+                let paths: Vec<String> = w["paths"]
+                    .as_array()
+                    .map(|p| {
+                        p.iter()
+                            .filter_map(|x| x.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                w["traceability"] = validation::trace_brief(&t, &links, &paths);
+            }
+            (out, red)
         })
         .await
         .map_err(|e| e.to_string())?;
@@ -3221,12 +3537,14 @@ impl ServerHandler for RigelMcp {
         ServerConfig::new(
             ServerCapabilities::builder()
                 .enable_tools()
+                .enable_tool_list_changed()
                 .enable_resources()
                 .enable_prompts()
                 .build(),
         )
         .with_instructions(
-            "Rigel API client. Explore: list_requests -> run_request (compact result + response_id) \
+            "Rigel API client. If the tools say there is no Rigel project yet, call create_project \
+             first. Explore: list_requests -> run_request (compact result + response_id) \
              -> get_response with a jsonpath/grep/range to fetch only the fields you need. \
              Write tests: read the resource rigel://docs/file-format (or the prompt \
              write_rigel_tests), call project_overview, then create_item or create_cross_test \
@@ -3234,10 +3552,44 @@ impl ServerHandler for RigelMcp {
              sees and edits the files in the Rigel app. Credentials are applied inside Rigel and \
              never shown; refer to variables as {{name}} and never write secret values. Calls are \
              subject to the user's agent policy and are logged. Validation protocols (GxP / SOX): \
-             call the prompt validation_guide, then list_requirements, add_requirement, \
+             call the tool validation_guide (also a prompt and a resource), then list_requirements, add_requirement, \
              create_test_case, traceability; a person reviews the files in a pull request and \
              runs the protocol (run_protocol needs the user's approval in the chat).",
         )
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<rmcp::model::PaginatedRequestParams>,
+        context: rmcp::service::RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
+        let supports_cache_hints = context
+            .protocol_version()
+            .is_some_and(|version| version >= rmcp::model::ProtocolVersion::V_2026_07_28);
+        // Without a project only the tools that work without one are offered; with one,
+        // `create_project` is not (it would only refuse).
+        let none = self.no_project();
+        let tools = self
+            .tool_router
+            .list_all()
+            .into_iter()
+            .filter(|t| {
+                let n: &str = &t.name;
+                if none {
+                    NO_PROJECT_TOOLS.contains(&n)
+                } else {
+                    n != "create_project"
+                }
+            })
+            .collect();
+        Ok(rmcp::model::ListToolsResult {
+            result_type: Some(rmcp::model::ResultType::COMPLETE),
+            tools,
+            meta: None,
+            next_cursor: None,
+            ttl_ms: supports_cache_hints.then_some(0),
+            cache_scope: supports_cache_hints.then_some(rmcp::model::CacheScope::Public),
+        })
     }
 
     async fn list_resources(

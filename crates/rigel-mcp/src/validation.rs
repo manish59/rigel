@@ -68,6 +68,56 @@ fn clean(what: &str, text: &str) -> Result<(), String> {
     }
 }
 
+/// Exclusive hold on `requirements.toml` for a read-modify-write, across threads (a mutex) and
+/// processes (a `create_new` lock file next to it). Released on drop.
+struct ReqLock {
+    path: std::path::PathBuf,
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for ReqLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+static REQ_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Take the requirements lock (waits up to about 10 seconds; a lock file older than 60
+/// seconds is a crashed writer's and is removed).
+fn lock_requirements(project: &Path) -> Result<ReqLock, String> {
+    let guard = REQ_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let path = project.join(".requirements.lock");
+    for _ in 0..200 {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_) => {
+                return Ok(ReqLock {
+                    path,
+                    _guard: guard,
+                });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let stale = std::fs::metadata(&path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|age| age > std::time::Duration::from_secs(60));
+                if stale {
+                    let _ = std::fs::remove_file(&path);
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+            Err(e) => return Err(format!("cannot lock requirements.toml: {e}")),
+        }
+    }
+    Err("requirements.toml is locked by another writer; try again".into())
+}
+
 fn requirement_json(r: &Requirement) -> Value {
     json!({"id": r.id, "text": r.text, "risk": r.risk.as_str(), "source": r.source})
 }
@@ -128,6 +178,8 @@ pub fn add_requirement(
     if let Some(s) = source {
         clean("source", s)?;
     }
+    // Read, allocate the id and write under one lock, so parallel calls cannot clash.
+    let _lock = lock_requirements(project)?;
     let mut reqs = load(project)?;
     let id = match id.map(str::trim).filter(|s| !s.is_empty()) {
         Some(id) => {
@@ -166,6 +218,7 @@ pub fn update_requirement(
     if text.is_none() && risk.is_none() && source.is_none() {
         return Err("give at least one of `text`, `risk`, `source` to change".into());
     }
+    let _lock = lock_requirements(project)?;
     let mut reqs = load(project)?;
     let known: Vec<String> = reqs.iter().map(|r| r.id.clone()).collect();
     let Some(r) = reqs.iter_mut().find(|r| r.id == id) else {
@@ -229,20 +282,26 @@ pub struct BuiltTestCase {
     pub name: Option<String>,
 }
 
-/// Check a test case against the project's requirements and build its file text.
-pub fn build_test_case(project: &Path, tc: &TestCase) -> Result<BuiltTestCase, String> {
-    if tc.verifies.is_empty() {
+/// Check the `validation` links of a test against the project's requirements and build the
+/// table. Nothing is written.
+pub fn check_links(
+    project: &Path,
+    verifies: &[String],
+    phase: &str,
+    expected: &str,
+    risk: Option<&str>,
+) -> Result<Validation, String> {
+    if verifies.is_empty() {
         return Err("`validation.verifies` must list at least one requirement id".into());
     }
-    let phase = parse_phase(&tc.phase)?;
-    if tc.expected.trim().is_empty() {
+    let phase = parse_phase(phase)?;
+    if expected.trim().is_empty() {
         return Err("`validation.expected` must say what a pass looks like".into());
     }
-    clean("validation.expected", &tc.expected)?;
-    let risk = tc.risk.as_deref().map(parse_risk).transpose()?;
+    clean("validation.expected", expected)?;
+    let risk = risk.map(parse_risk).transpose()?;
     let reqs = load(project)?;
-    let unknown: Vec<&str> = tc
-        .verifies
+    let unknown: Vec<&str> = verifies
         .iter()
         .map(String::as_str)
         .filter(|id| !reqs.iter().any(|r| r.id == *id))
@@ -263,12 +322,23 @@ pub fn build_test_case(project: &Path, tc: &TestCase) -> Result<BuiltTestCase, S
             }
         ));
     }
-    let validation = Validation {
-        verifies: tc.verifies.clone(),
+    Ok(Validation {
+        verifies: verifies.to_vec(),
         risk,
         phase: Some(phase),
-        expected: Some(tc.expected.trim().to_owned()),
-    };
+        expected: Some(expected.trim().to_owned()),
+    })
+}
+
+/// Check a test case against the project's requirements and build its file text.
+pub fn build_test_case(project: &Path, tc: &TestCase) -> Result<BuiltTestCase, String> {
+    let validation = check_links(
+        project,
+        &tc.verifies,
+        &tc.phase,
+        &tc.expected,
+        tc.risk.as_deref(),
+    )?;
     let table = toml::to_string(&validation).map_err(|e| e.to_string())?;
 
     let (mut text, manual, name) = if let Some(instr) = &tc.instructions {
@@ -349,6 +419,15 @@ pub fn trace_view(project: &Path) -> Result<Value, String> {
             .map(|r| r.risk.as_str())
             .unwrap_or("")
     };
+    let detail = |path: &str| {
+        let it = items.iter().find(|i| i.path == path);
+        json!({
+            "path": path,
+            "phase": it.and_then(|i| i.phase).map_or("", |p| p.as_str()),
+            "manual": it.is_some_and(|i| i.manual),
+        })
+    };
+    let by_phase = |ph: Option<Phase>| items.iter().filter(|i| i.phase == ph).count();
     let rows: Vec<Value> = t
         .rows
         .iter()
@@ -358,6 +437,7 @@ pub fn trace_view(project: &Path) -> Result<Value, String> {
                 "requirement": r.requirement,
                 "risk": risk_of(&r.requirement),
                 "tests": r.tests,
+                "test_details": r.tests.iter().map(|p| detail(p)).collect::<Vec<_>>(),
                 "status": r.status.as_str(),
             })
         })
@@ -385,6 +465,12 @@ pub fn trace_view(project: &Path) -> Result<Value, String> {
         "requirements": reqs.len(),
         "tests": items.len(),
         "covered": covered,
+        "tests_by_phase": {
+            "IQ": by_phase(Some(Phase::Iq)),
+            "OQ": by_phase(Some(Phase::Oq)),
+            "PQ": by_phase(Some(Phase::Pq)),
+            "none": by_phase(None),
+        },
         "clean": t.problems.is_empty() && load_errors.is_empty(),
         "rows": rows,
         "rows_truncated": t.rows.len() > MAX_ROWS,
@@ -393,6 +479,31 @@ pub fn trace_view(project: &Path) -> Result<Value, String> {
         "problems_truncated": t.problems.len() > MAX_PROBLEMS,
         "load_errors": load_errors,
     }))
+}
+
+/// A short traceability reply for a tool that just changed one item: the counts and only the
+/// problems that touch `verifies` or the item at `paths`. `full` is the `traceability` view.
+pub fn trace_brief(full: &Value, verifies: &[String], paths: &[String]) -> Value {
+    let touches = |p: &Value| {
+        p["requirement"]
+            .as_str()
+            .is_some_and(|r| verifies.iter().any(|v| v == r))
+            || p["test"]
+                .as_str()
+                .is_some_and(|t| paths.iter().any(|x| x == t))
+    };
+    let mine: Vec<Value> = full["problems"]
+        .as_array()
+        .map(|a| a.iter().filter(|p| touches(p)).take(10).cloned().collect())
+        .unwrap_or_default();
+    json!({
+        "requirements": full["requirements"],
+        "tests": full["tests"],
+        "covered": full["covered"],
+        "problems_total": full["problems_total"],
+        "problems_for_this_item": mine,
+        "note": "problems for other items are left out; call `traceability` for the full list",
+    })
 }
 
 fn authoring_rel(project: &Path, p: &Path) -> String {
@@ -497,6 +608,30 @@ mod tests {
         assert!(update_requirement(d.path(), "REQ-002", None, None, None).is_err());
         let l = list_requirements(d.path()).unwrap();
         assert_eq!(l["total"], 2);
+    }
+
+    #[test]
+    fn parallel_adds_never_share_an_id() {
+        let d = project();
+        let path = d.path().to_owned();
+        let handles: Vec<_> = (0..12)
+            .map(|i| {
+                let p = path.clone();
+                std::thread::spawn(move || {
+                    add_requirement(&p, None, &format!("Requirement number {i}."), "low", None)
+                        .unwrap()["added"]["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned()
+                })
+            })
+            .collect();
+        let mut ids: Vec<String> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 12, "{ids:?}");
+        assert_eq!(list_requirements(&path).unwrap()["total"], 12);
+        assert!(!path.join(".requirements.lock").exists());
     }
 
     #[test]

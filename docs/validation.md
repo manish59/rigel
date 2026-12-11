@@ -3,6 +3,39 @@
 Rigel can run a validation protocol and keep the proof (ADR 0041): requirements, the tests
 that verify them (automated and manual), and an evidence folder a reviewer can check.
 
+## Set up from an empty folder with your AI assistant
+
+The assistant needs only Rigel's MCP server. Register it once (the entry is just `rigel mcp`,
+no absolute paths; the server finds the project by walking up from the folder the client
+starts it in, like git, and starts without a project when there is none):
+
+| Client | Command | File written (`--write`) | Applies to |
+|---|---|---|---|
+| Claude Code | `rigel mcp install --client claude` | `.mcp.json` in the project | this project |
+| GitHub Copilot in VS Code | `rigel mcp install --client vscode` | `.vscode/mcp.json` | this project |
+| Gemini CLI | `rigel mcp install --client gemini` | `.gemini/settings.json` | this project |
+| Cursor | `rigel mcp install --client cursor` | `.cursor/mcp.json` (`--scope user`: `~/.cursor/mcp.json`) | this project |
+| Codex CLI | `rigel mcp install --client codex` | `~/.codex/config.toml` (`--scope project`: `.codex/config.toml`) | every project |
+| GitHub Copilot CLI | `rigel mcp install --client copilot` | `~/.copilot/mcp-config.json` | every project |
+| Antigravity | `rigel mcp install --client antigravity` | `~/.gemini/config/mcp_config.json` (`--scope project`: `.agents/mcp_config.json`) | every project |
+| Any other client | `rigel mcp install --client generic` | nothing: prints the command | - |
+
+Without `--write` the command only prints the snippet. With `--write` it prints the full path
+it wrote and merges without losing other servers (Codex's TOML file: a new
+`[mcp_servers.rigel]` table is appended as text, comments untouched; an existing one is
+refused, never rewritten). A user-level file applies to every project, so one setup serves
+all of them. `--trust` adds `--trust-project` (trust the project the server found: scripts and
+protocol runs, each run still approved in the chat). The `rigel trust` store is not used by
+the MCP server.
+
+Then, in an empty repository, tell your agent: **"set up Rigel validation for this repo"**.
+It calls `validation_guide`, `create_project` (this folder only, never outside it; the session
+switches to the new project without a restart), `add_requirement`, `create_test_case` and
+`create_cross_test` (both take `validation`: `verifies`, `phase`, `expected`),
+`set_folder_order` (IQ, then OQ, then PQ) and `traceability` (rows list each test with its
+phase), and stops for your review. Replies after a create call carry only a short summary of
+the traceability problems touching the new item; the full list is the `traceability` tool.
+
 ## Project files
 
 * `requirements.toml`: `[[requirement]]` with `id`, `text`, `risk`.
