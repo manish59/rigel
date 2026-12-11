@@ -1,0 +1,219 @@
+//! Protocol runs on the Requirements screen: run a protocol against a local mock server,
+//! sign its manual step, verify the evidence and see the results in traceability.
+
+use std::path::Path;
+
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use rigel_assure::protocol::{ManualResult, StepResult};
+use rigel_assure::trace::TraceStatus;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use super::{open_view, wait_until};
+use crate::panels::requirements::{EnvChoice, ProtocolCtx, RequirementsView};
+
+fn write(root: &Path, rel: &str, text: &str) {
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+/// A project with one automated test (against `base`) and one manual step.
+fn project(root: &Path, base: &str) {
+    write(root, "rigel-project.toml", "name = \"Orders\"\n");
+    write(root, "rigel.toml", "name = \"orders\"\n");
+    write(
+        root,
+        "environments/qa.toml",
+        &format!("name = \"qa\"\n\n[[variables]]\nkey = \"base_url\"\nvalue = \"{base}\"\n"),
+    );
+    write(
+        root,
+        "requirements.toml",
+        "[[requirement]]\nid = \"REQ-1\"\ntext = \"The health endpoint answers 200.\"\nrisk = \"high\"\n\n\
+         [[requirement]]\nid = \"REQ-2\"\ntext = \"Totals are shown.\"\nrisk = \"low\"\n",
+    );
+    write(
+        root,
+        "01-health.req.toml",
+        "name = \"Health\"\nmethod = \"GET\"\nurl = \"{{base_url}}/health\"\n\n\
+         [scripts.tests]\ncode = \"pm.test('ok', () => pm.response.to.have.status(200));\"\n\n\
+         [validation]\nverifies = [\"REQ-1\"]\nexpected = \"200\"\n",
+    );
+    write(
+        root,
+        "02-totals.manual.toml",
+        "name = \"Totals\"\ninstructions = \"Open the dashboard.\"\n\n\
+         [validation]\nverifies = [\"REQ-2\"]\nexpected = \"Totals match.\"\n",
+    );
+}
+
+fn ctx(trusted: bool) -> ProtocolCtx {
+    ProtocolCtx {
+        envs: vec![EnvChoice {
+            name: "qa".into(),
+            prod: false,
+        }],
+        env: Some("qa".into()),
+        trusted,
+    }
+}
+
+fn open<'a>(
+    cx: &'a mut TestAppContext,
+    root: &Path,
+    trusted: bool,
+) -> (Entity<RequirementsView>, &'a mut VisualTestContext) {
+    let (view, cx) = open_view(cx, |_, _| RequirementsView::new());
+    cx.update(|_, a| {
+        view.update(a, |r, cx| {
+            r.set_context(ctx(trusted), cx);
+            r.set_project(Some(root.to_owned()), cx);
+        })
+    });
+    wait_until(cx, "the requirements", |c| {
+        view.read_with(c, |r, _| !r.loading && r.data().reqs.len() == 2)
+    });
+    (view, cx)
+}
+
+#[gpui::test]
+fn a_protocol_is_run_signed_and_verified(cx: &mut TestAppContext) {
+    let rt = crate::exec::runtime();
+    let server = rt.block_on(async {
+        let s = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/health"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+            .mount(&s)
+            .await;
+        s
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    project(&root, &server.uri());
+    let (view, cx) = open(cx, &root, true);
+
+    // The card opens; the name is required.
+    cx.update(|w, a| view.update(a, |r, cx| r.open_run_dialog(w, cx)));
+    cx.update(|_, a| view.update(a, |r, cx| r.start_run(cx)));
+    assert!(view.read_with(cx, |r, _| r.shown_evidence().is_none()));
+
+    // Run it as "Ada".
+    cx.update(|w, a| {
+        view.update(a, |r, cx| {
+            r.set_tester("Ada Tester", w, cx);
+            r.start_run(cx);
+        })
+    });
+    wait_until(cx, "the evidence", |c| {
+        view.read_with(c, |r, _| r.shown_evidence().is_some())
+    });
+    let ev = view.read_with(cx, |r, _| r.shown_evidence().unwrap().clone());
+    assert_eq!(ev.tester, "Ada Tester");
+    assert_eq!(ev.environment.as_deref(), Some("qa"));
+    let auto = ev.steps.iter().find(|s| !s.is_manual()).unwrap();
+    assert_eq!(auto.result, StepResult::Pass, "{auto:?}");
+    assert_eq!(ev.pending(), 1);
+    // The run is on disk under .rigel/evidence and listed after a reload.
+    wait_until(cx, "the past run", |c| {
+        view.read_with(c, |r, _| r.data().runs.len() == 1)
+    });
+    // Traceability uses the run: REQ-1 passed, REQ-2 waits for its manual step.
+    let status = |c: &VisualTestContext, id: &str| {
+        view.read_with(c, |r, _| {
+            r.data()
+                .trace
+                .rows
+                .iter()
+                .find(|t| t.requirement == id)
+                .map(|t| t.status)
+        })
+    };
+    assert_eq!(status(cx, "REQ-1"), Some(TraceStatus::Pass));
+    assert_ne!(status(cx, "REQ-2"), Some(TraceStatus::Pass));
+
+    // Sign the manual step with a comment.
+    let manual = ev
+        .steps
+        .iter()
+        .find(|s| s.is_manual())
+        .unwrap()
+        .path
+        .clone();
+    cx.update(|w, a| {
+        view.update(a, |r, cx| {
+            r.set_comment(&manual, "Looks right.", w, cx);
+            r.sign(manual.clone(), ManualResult::Pass, w, cx);
+        })
+    });
+    wait_until(cx, "the signed step", |c| {
+        view.read_with(c, |r, _| {
+            r.shown_evidence().is_some_and(|e| e.pending() == 0)
+        })
+    });
+    let ev = view.read_with(cx, |r, _| r.shown_evidence().unwrap().clone());
+    let m = ev.steps.iter().find(|s| s.is_manual()).unwrap();
+    let rec = m.manual.as_ref().unwrap();
+    assert_eq!(rec.tester, "Ada Tester");
+    assert_eq!(rec.comment.as_deref(), Some("Looks right."));
+    assert_eq!(m.result, StepResult::Pass);
+
+    // A second sign of the same step is refused in words, and nothing changes.
+    cx.update(|w, a| {
+        view.update(a, |r, cx| {
+            r.sign(manual.clone(), ManualResult::Fail, w, cx);
+        })
+    });
+    wait_until(cx, "the refusal", |c| {
+        view.read_with(c, |r, _| r.step_error(&manual).is_some())
+    });
+    let ev = view.read_with(cx, |r, _| r.shown_evidence().unwrap().clone());
+    assert_eq!(
+        ev.steps.iter().find(|s| s.is_manual()).unwrap().result,
+        StepResult::Pass
+    );
+
+    // Verify: the folder matches its hashes.
+    cx.update(|_, a| view.update(a, |r, cx| r.verify_evidence(cx)));
+    wait_until(cx, "the verification", |c| {
+        view.read_with(c, |r, _| r.verified() == Some(true))
+    });
+
+    // Back on the list, and the past run opens again from disk.
+    cx.update(|_, a| view.update(a, |r, cx| r.close_protocol(cx)));
+    assert!(view.read_with(cx, |r, _| r.shown_evidence().is_none()));
+    let dir = view.read_with(cx, |r, _| r.data().runs[0].dir.clone());
+    cx.update(|_, a| view.update(a, |r, cx| r.open_evidence(dir, cx)));
+    wait_until(cx, "the reopened evidence", |c| {
+        view.read_with(c, |r, _| r.shown_evidence().is_some())
+    });
+    assert_eq!(
+        view.read_with(cx, |r, _| r.shown_evidence().unwrap().pending()),
+        0
+    );
+}
+
+#[gpui::test]
+fn an_untrusted_project_does_not_run(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    project(&root, "http://127.0.0.1:9");
+    let (view, cx) = open(cx, &root, false);
+    cx.update(|w, a| {
+        view.update(a, |r, cx| {
+            r.open_run_dialog(w, cx);
+            r.set_tester("Ada", w, cx);
+            r.start_run(cx);
+        })
+    });
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |r, _| r.shown_evidence().is_none()));
+    assert!(!root.join(".rigel").exists());
+    // Trusted later, the same card runs.
+    cx.update(|_, a| view.update(a, |r, cx| r.set_context(ctx(true), cx)));
+    cx.update(|_, a| view.update(a, |r, cx| r.start_run(cx)));
+    wait_until(cx, "the evidence", |c| {
+        view.read_with(c, |r, _| r.shown_evidence().is_some())
+    });
+}

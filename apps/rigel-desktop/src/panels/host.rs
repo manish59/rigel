@@ -351,6 +351,10 @@ impl Tools {
                     super::requirements::RequirementsEvent::Open(place) => {
                         this.open_trace_item(place.clone(), window, cx)
                     }
+                    super::requirements::RequirementsEvent::Trust => {
+                        this.trust_workspace(cx);
+                        this.push_protocol_ctx(cx);
+                    }
                 }
             },
         );
@@ -514,6 +518,7 @@ impl AppView {
                 self.tools
                     .requirements
                     .update(cx, |v, cx| v.set_project(project, cx));
+                self.push_protocol_ctx(cx);
                 self.tools.open = Some(Tool::Requirements);
             }
             Tool::Vcs => self.open_vcs(super::vcs::Tab::Changes, None, cx),
@@ -531,6 +536,30 @@ impl AppView {
             Tool::ConnEdit => self.tools.open = Some(Tool::ConnEdit),
         }
         cx.notify();
+    }
+
+    /// Tell the Requirements screen the project's environments and trust (for "Run protocol").
+    pub(crate) fn push_protocol_ctx(&mut self, cx: &mut Context<Self>) {
+        let ctx = self.ws.as_ref().map(|w| super::requirements::ProtocolCtx {
+            envs: w
+                .envs
+                .iter()
+                .map(|e| super::requirements::EnvChoice {
+                    name: e.name.clone(),
+                    prod: rigel_model::env::is_production_env(e),
+                })
+                .collect(),
+            env: w
+                .active_env
+                .and_then(|i| w.envs.get(i))
+                .map(|e| e.name.clone()),
+            trusted: w.trust.level() == rigel_engine::Trust::Full,
+        });
+        if let Some(ctx) = ctx {
+            self.tools
+                .requirements
+                .update(cx, |v, cx| v.set_context(ctx, cx));
+        }
     }
 
     /// Open a test item named by the Requirements screen (its top-level folder, its path).

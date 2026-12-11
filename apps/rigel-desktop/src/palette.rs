@@ -152,6 +152,20 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.toggle_tool(Tool::Requirements, w, cx),
     },
     Cmd {
+        title: "Protocol: run",
+        keys: "",
+        run: |a, w, cx| {
+            if a.tools.open != Some(Tool::Requirements) {
+                a.toggle_tool(Tool::Requirements, w, cx);
+            }
+            if a.tools.open == Some(Tool::Requirements) {
+                a.tools
+                    .requirements
+                    .update(cx, |v, cx| v.open_run_dialog(w, cx));
+            }
+        },
+    },
+    Cmd {
         title: "Network: open checks",
         keys: "secondary-alt-N",
         run: |a, w, cx| a.toggle_tool(Tool::NetCheck, w, cx),

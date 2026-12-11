@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use rigel_assure::trace::{TestItem, TraceProblem, TraceStatus, Traceability};
+use rigel_assure::trace::{TraceProblem, TraceStatus, Traceability};
 use rigel_model::validation::{load_requirements, save_requirements};
 use rigel_model::{Requirement, Risk};
 
@@ -25,8 +25,12 @@ pub struct Loaded {
     pub reqs: Vec<Requirement>,
     /// Display name and place of each test item, by its project-relative path.
     pub tests: HashMap<String, (String, Place)>,
-    /// The traceability matrix and problems (no run results yet).
+    /// The traceability matrix and problems (with the results of the latest run, if any).
     pub trace: Traceability,
+    /// Earlier protocol runs, newest first.
+    pub runs: Vec<super::evidence::PastRun>,
+    /// Which run the results in `trace` come from (`None`: no run yet).
+    pub run_label: Option<String>,
     /// `requirements.toml` does not load: the message (nothing is editable then).
     pub error: Option<String>,
 }
@@ -76,17 +80,19 @@ pub fn load(root: &Path) -> Loaded {
             items.push(item);
         }
     }
+    let (runs, latest) = super::evidence::scan(root);
     Loaded {
-        trace: trace_of(&reqs, &items),
+        trace: rigel_assure::trace::traceability(
+            &reqs,
+            &items,
+            latest.as_ref().map(|l| &l.results),
+        ),
+        run_label: latest.map(|l| l.label),
+        runs,
         reqs,
         tests,
         error: None,
     }
-}
-
-/// Traceability of `reqs` over `items` (no run results: tested requirements are "not run").
-pub fn trace_of(reqs: &[Requirement], items: &[TestItem]) -> Traceability {
-    rigel_assure::trace::traceability(reqs, items, None)
 }
 
 /// One requirement with its coverage, as the screen lists it.
@@ -213,7 +219,11 @@ pub fn delete(root: &Path, id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rigel_assure::trace::TraceProblemKind;
+    use rigel_assure::trace::{TestItem, TraceProblemKind};
+
+    fn trace_of(reqs: &[Requirement], items: &[TestItem]) -> Traceability {
+        rigel_assure::trace::traceability(reqs, items, None)
+    }
     use rigel_model::{Request, RequestKind, Validation};
 
     fn req(id: &str, risk: Risk) -> Requirement {

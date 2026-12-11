@@ -18,6 +18,7 @@ mod integrations_layout;
 mod oauth;
 mod open_folder;
 mod projects;
+mod protocol_run;
 mod protocols;
 mod qa_conn_window;
 mod qa_database;
