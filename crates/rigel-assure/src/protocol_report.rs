@@ -63,10 +63,50 @@ h1{font-size:1.6rem;margin:0 0 .25rem}h2{font-size:1.15rem;margin:2rem 0 .5rem;b
 table{border-collapse:collapse;width:100%}th,td{border:1px solid #bbb;padding:.3rem .5rem;text-align:left;vertical-align:top}\
 th{background:#eee}td.k{width:11rem;font-weight:600;background:#f6f6f6}\
 .banner{border:3px solid #b00020;color:#b00020;font-weight:700;font-size:1.2rem;padding:.6rem 1rem;margin:1rem 0;text-align:center}\
+.frozen{border-color:#0a6b2d;color:#0a6b2d}.notfrozen{border-color:#8a5a00;color:#8a5a00;font-size:1rem}\
 .pass{color:#0a6b2d;font-weight:700}.fail{color:#b00020;font-weight:700}.wait{color:#8a5a00;font-weight:700}\
 code,.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.9em;word-break:break-all}\
 pre{white-space:pre-wrap;margin:.2rem 0}\
 @media print{body{margin:0;max-width:none}h2{break-after:avoid}tr{break-inside:avoid}a{color:inherit;text-decoration:none}}";
+
+/// The freeze banner: the tag this commit carries, or that it carries none (with the latest
+/// tag and the protocol files changed since it).
+fn freeze_banner(h: &mut String, ev: &Evidence) {
+    match (&ev.frozen_tag, &ev.latest_freeze_tag) {
+        (Some(t), _) if ev.changed_since_freeze.is_empty() => {
+            let _ = writeln!(
+                h,
+                "<div class=\"banner frozen\">Frozen protocol: {}</div>",
+                esc(t)
+            );
+        }
+        (Some(t), _) => {
+            let _ = writeln!(
+                h,
+                "<div class=\"banner notfrozen\">Frozen protocol: {} (uncommitted changes since: {})</div>",
+                esc(t),
+                esc(&ev.changed_since_freeze.join(", "))
+            );
+        }
+        (None, latest) => {
+            let _ = write!(
+                h,
+                "<div class=\"banner notfrozen\">Not frozen: this commit has no freeze tag"
+            );
+            if let Some(l) = latest {
+                let _ = write!(h, "<br>Latest freeze tag: {}", esc(l));
+                if !ev.changed_since_freeze.is_empty() {
+                    let _ = write!(
+                        h,
+                        "<br>Changed since then: {}",
+                        esc(&ev.changed_since_freeze.join(", "))
+                    );
+                }
+            }
+            let _ = writeln!(h, "</div>");
+        }
+    }
+}
 
 /// Render the report for `ev`; `evidence_sha` is the SHA-256 of `evidence.json`.
 pub(crate) fn render(ev: &Evidence, evidence_sha: &str) -> String {
@@ -90,6 +130,7 @@ pub(crate) fn render(ev: &Evidence, evidence_sha: &str) -> String {
                 .unwrap_or("uncommitted changes"))
         );
     }
+    freeze_banner(&mut h, ev);
     let passed = ev
         .steps
         .iter()

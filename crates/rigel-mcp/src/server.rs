@@ -34,6 +34,9 @@ use crate::redact::{Redactor, is_sensitive_header};
 use crate::shape;
 use crate::validation;
 
+#[path = "freeze.rs"]
+mod freeze;
+
 /// Default cap on bytes of content returned by `get_response`.
 const DEFAULT_MAX_RESPONSE_BYTES: usize = 16 * 1024;
 /// Bodies at most this large are returned inline instead of summarised.
@@ -1003,7 +1006,7 @@ impl RigelMcp {
         };
         Self {
             inner: Arc::new(inner),
-            tool_router: Self::tool_router(),
+            tool_router: Self::tool_router() + Self::freeze_router(),
         }
     }
 

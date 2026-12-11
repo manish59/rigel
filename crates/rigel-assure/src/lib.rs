@@ -6,6 +6,7 @@
 //! * [`prove`]: re-run a test with deliberate faults and report the ones it did not notice.
 //! * [`coverage`]: which endpoints, tables, topics and keys are checked, only called, or
 //!   never touched.
+//! * [`freeze`]: freezing a protocol with a git tag.
 //! * [`trace`]: requirement-to-test traceability for validation protocols.
 //! * [`protocol`]: protocol runs and the evidence package (report, captures, hashes).
 //! * [`protocol_policy`] and [`protocols`]: the governance policy and the WebSocket, SSE and
@@ -15,6 +16,7 @@
 
 pub mod author;
 pub mod coverage;
+pub mod freeze;
 pub mod local;
 pub mod protocol;
 pub mod protocol_policy;

@@ -211,6 +211,16 @@ pub struct Evidence {
     /// A personal environment overlay (`environments/.local`) was applied.
     #[serde(default)]
     pub personal_overlay: bool,
+    /// The freeze tag that points at this commit (`rigel protocol freeze`), `null` when the
+    /// commit is not frozen.
+    #[serde(default)]
+    pub frozen_tag: Option<String>,
+    /// The newest freeze tag of the repository, even when it is not this commit.
+    #[serde(default)]
+    pub latest_freeze_tag: Option<String>,
+    /// Requirement and test files changed since the newest freeze tag (committed or not).
+    #[serde(default)]
+    pub changed_since_freeze: Vec<String>,
     /// The project's governance policy file, when present.
     #[serde(default)]
     pub policy_file: Option<PolicyFile>,
@@ -414,6 +424,8 @@ pub struct ProtocolOptions {
     pub protocols: Option<Arc<dyn rigel_engine::protocol::ProtocolService>>,
     /// Governance policy (`None`: none applies).
     pub policy: Option<Arc<dyn PolicyHook>>,
+    /// Refuse to run unless the commit carries a freeze tag (`rigel protocol freeze`).
+    pub require_frozen: bool,
 }
 
 impl ProtocolOptions {
@@ -432,6 +444,7 @@ impl ProtocolOptions {
             store: None,
             protocols: None,
             policy: None,
+            require_frozen: false,
         }
     }
 }
@@ -657,6 +670,7 @@ struct Plan {
     planned: Vec<Planned>,
     manual_paths: HashSet<String>,
     git: GitState,
+    freeze: crate::freeze::FreezeStatus,
     protocol: String,
     env_name: Option<String>,
     overlay: bool,
@@ -770,6 +784,19 @@ fn plan(o: &ProtocolOptions) -> Result<Plan, String> {
     }
 
     let git = git_state(&o.root);
+    let freeze = crate::freeze::status(&o.root);
+    if o.require_frozen && freeze.frozen_tag.is_none() {
+        return Err(match &freeze.latest {
+            Some(l) => format!(
+                "this commit has no freeze tag (the latest is `{}`): freeze it with \
+                 `rigel protocol freeze <project> --tag <name>`, or run without --require-frozen",
+                l.name
+            ),
+            None => "this commit has no freeze tag: freeze it with \
+                     `rigel protocol freeze <project> --tag <name>`, or run without --require-frozen"
+                .to_owned(),
+        });
+    }
     let policy_path = o.root.join(".rigel").join("policy.toml");
     let policy_file = std::fs::read(&policy_path).ok().map(|b| PolicyFile {
         path: ".rigel/policy.toml".to_owned(),
@@ -794,6 +821,7 @@ fn plan(o: &ProtocolOptions) -> Result<Plan, String> {
         planned,
         manual_paths,
         git,
+        freeze,
         protocol,
         env_name,
         overlay,
@@ -997,6 +1025,9 @@ pub async fn run_protocol(o: ProtocolOptions) -> Result<ProtocolRun, String> {
         dry_run: dry_run_reason.is_some(),
         dry_run_reason,
         personal_overlay: p.overlay,
+        frozen_tag: p.freeze.frozen_tag.clone(),
+        latest_freeze_tag: p.freeze.latest.as_ref().map(|l| l.name.clone()),
+        changed_since_freeze: p.freeze.changed.clone(),
         policy_file: p.policy_file.clone(),
         environment: p.env_name.clone(),
         tester: o.tester.clone(),
@@ -1280,6 +1311,8 @@ pub struct VerifyReport {
     pub errors: Vec<String>,
     /// SHA-256 of `SHA256SUMS` itself.
     pub fingerprint: String,
+    /// The freeze tag recorded in `evidence.json` (`None`: not frozen, or unreadable).
+    pub frozen_tag: Option<String>,
 }
 
 impl VerifyReport {
@@ -1314,6 +1347,14 @@ impl VerifyReport {
             let _ = writeln!(out, "ERROR    {f}");
         }
         let _ = writeln!(out, "fingerprint: {}", self.fingerprint);
+        match &self.frozen_tag {
+            Some(t) => {
+                let _ = writeln!(out, "frozen protocol: {t}");
+            }
+            None => {
+                let _ = writeln!(out, "frozen protocol: no (this commit has no freeze tag)");
+            }
+        }
         out
     }
 }
@@ -1386,6 +1427,10 @@ pub fn verify(dir: &Path) -> Result<VerifyReport, String> {
         }
     }
     report.unsafe_entries.extend(bad);
+    report.frozen_tag = std::fs::read(dir.join(EVIDENCE_FILE))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| v.get("frozen_tag")?.as_str().map(str::to_owned));
     Ok(report)
 }
 

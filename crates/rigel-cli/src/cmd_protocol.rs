@@ -1,4 +1,4 @@
-//! `rigel protocol run | sign-step | verify`: validation protocol runs and their evidence
+//! `rigel protocol run | sign-step | verify | freeze | status`: validation protocol runs and their evidence
 //! folder (ADR 0041, `docs/validation.md`).
 //!
 //! Exit codes of `run`: 0 every step passed, 1 any deviation, 2 setup error (also for the
@@ -48,6 +48,9 @@ enum ProtocolCommand {
         /// Run scripts and db/message steps even if the folder is not trusted.
         #[arg(long)]
         trust: bool,
+        /// Refuse to run unless this commit carries a freeze tag (`rigel protocol freeze`).
+        #[arg(long)]
+        require_frozen: bool,
         #[command(flatten)]
         policy: cmd_policy::PolicyOpts,
     },
@@ -75,6 +78,31 @@ enum ProtocolCommand {
         /// Evidence folder.
         evidence_dir: PathBuf,
     },
+    /// Freeze the approved protocol: create an annotated git tag on HEAD. Refused unless the
+    /// tree is clean, the tag is new, the project validates and every requirement has a test.
+    /// Nothing is pushed.
+    Freeze {
+        /// Project root.
+        project: PathBuf,
+        /// Name of the tag, e.g. protocol-v1.
+        #[arg(long)]
+        tag: String,
+        /// A message for the tag (who approved it, why).
+        #[arg(long)]
+        message: Option<String>,
+        /// Run git in the folder even if it is not trusted (git reads the repository's
+        /// configuration).
+        #[arg(long)]
+        trust: bool,
+    },
+    /// Show the latest freeze tag, whether HEAD is it, and the files changed since.
+    Status {
+        /// Project root.
+        project: PathBuf,
+        /// Run git in the folder even if it is not trusted.
+        #[arg(long)]
+        trust: bool,
+    },
 }
 
 /// Dispatch `rigel protocol ...`.
@@ -87,6 +115,7 @@ pub async fn run(args: ProtocolArgs, json: bool) -> Result<bool> {
             out,
             folder,
             trust,
+            require_frozen,
             policy,
         } => {
             run_cmd(
@@ -96,11 +125,19 @@ pub async fn run(args: ProtocolArgs, json: bool) -> Result<bool> {
                 out,
                 folder,
                 trust,
+                require_frozen,
                 policy,
                 json,
             )
             .await
         }
+        ProtocolCommand::Freeze {
+            project,
+            tag,
+            message,
+            trust,
+        } => freeze_cmd(project, tag, message, trust, json).await,
+        ProtocolCommand::Status { project, trust } => status_cmd(project, trust, json).await,
         ProtocolCommand::SignStep {
             evidence_dir,
             step,
@@ -144,6 +181,7 @@ async fn run_cmd(
     out: Option<PathBuf>,
     folder: Option<String>,
     trust: bool,
+    require_frozen: bool,
     policy_opts: cmd_policy::PolicyOpts,
     json: bool,
 ) -> Result<bool, String> {
@@ -172,6 +210,7 @@ async fn run_cmd(
     o.environment = Some(environment);
     o.out = out;
     o.folder = folder;
+    o.require_frozen = require_frozen;
     o.trust = decided;
     o.protocols = Some(Arc::new(Protocols));
     o.policy = policy.clone().map(|p| p as Arc<dyn PolicyHook>);
@@ -193,6 +232,8 @@ async fn run_cmd(
                 "evidence": run.dir.display().to_string(),
                 "dry_run": ev.dry_run,
                 "dry_run_reason": ev.dry_run_reason,
+                "frozen_tag": ev.frozen_tag,
+                "changed_since_freeze": ev.changed_since_freeze,
                 "pending": ev.pending(),
                 "fingerprint": run.fingerprint,
                 "policy_refused": refused.len(),
@@ -229,6 +270,10 @@ fn print_summary(ev: &Evidence) {
                 .as_deref()
                 .unwrap_or("uncommitted changes")
         );
+    }
+    match &ev.frozen_tag {
+        Some(t) => println!("Frozen protocol: {t}"),
+        None => println!("Not frozen: this commit has no freeze tag"),
     }
     for s in &ev.steps {
         let mark = match s.result {
@@ -301,4 +346,95 @@ async fn verify_cmd(dir: PathBuf, json: bool) -> Result<bool, String> {
         print!("{}", report.to_text());
     }
     Ok(report.ok())
+}
+
+/// Git reads the repository's configuration (and settings can run programs), so freezing and
+/// the status only run in a folder the user trusts.
+fn require_trust(project: &std::path::Path, trust: bool, what: &str) -> Result<(), String> {
+    if cmd_trust::decide(project, trust) == rigel_engine::Trust::Full {
+        Ok(())
+    } else {
+        Err(format!(
+            "{what} runs git in {}, which is not trusted: run `rigel trust {}` or pass --trust",
+            project.display(),
+            project.display()
+        ))
+    }
+}
+
+async fn freeze_cmd(
+    project: PathBuf,
+    tag: String,
+    message: Option<String>,
+    trust: bool,
+    json: bool,
+) -> Result<bool, String> {
+    require_trust(&project, trust, "freezing")?;
+    let root = project.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        rigel_assure::freeze::freeze(&root, &tag, message.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let out = res.map_err(|r| {
+        format!(
+            "not frozen:\n{}",
+            r.reasons
+                .iter()
+                .map(|x| format!("  - {x}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    })?;
+    if json {
+        json_out::emit("protocol", true, &out, &[]);
+    } else {
+        println!(
+            "frozen: tag {} on {} ({} requirement(s), {} test(s))",
+            out.tag,
+            out.commit.chars().take(12).collect::<String>(),
+            out.requirements,
+            out.tests
+        );
+        println!("protocol digest: sha256:{}", out.sha256);
+        println!(
+            "nothing was pushed. To publish the freeze:\n  {}",
+            out.push_command
+        );
+        println!(
+            "On GitHub, add a tag protection rule (or a ruleset) for this tag name and publish a \
+             release from it: that makes the freeze tamper-resistant."
+        );
+    }
+    Ok(true)
+}
+
+async fn status_cmd(project: PathBuf, trust: bool, json: bool) -> Result<bool, String> {
+    require_trust(&project, trust, "the freeze status")?;
+    let s = tokio::task::spawn_blocking(move || rigel_assure::freeze::status(&project))
+        .await
+        .map_err(|e| e.to_string())?;
+    if json {
+        json_out::emit("protocol", true, &s, &[]);
+        return Ok(true);
+    }
+    println!("{}", s.headline());
+    if let Some(l) = &s.latest {
+        println!("latest freeze tag: {} ({})", l.name, l.commit);
+        if let Some(h) = &s.head {
+            println!(
+                "HEAD {}: {}",
+                h.chars().take(12).collect::<String>(),
+                if s.frozen_tag.is_some() {
+                    "is frozen"
+                } else {
+                    "is not the frozen commit"
+                }
+            );
+        }
+        for f in &s.changed {
+            println!("changed since freeze: {f}");
+        }
+    }
+    Ok(true)
 }

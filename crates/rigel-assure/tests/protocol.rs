@@ -305,6 +305,70 @@ async fn clean_git_tree_is_evidence() {
 }
 
 #[tokio::test]
+async fn freeze_tag_is_recorded_in_the_evidence() {
+    if !git_available() {
+        return;
+    }
+    let s = server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    project(&root, &s.uri());
+    // A project that passes `rigel validate`: no secret value in the file, a real manual step.
+    write(
+        &root,
+        "environments/qa.toml",
+        &format!(
+            "name = \"qa\"\n\n[[variables]]\nkey = \"base_url\"\nvalue = \"{}\"\n\n\
+             [[variables]]\nkey = \"api_key\"\nvalue = \"\"\nsecret = true\n",
+            s.uri()
+        ),
+    );
+    write(
+        &root,
+        "03-check.manual.toml",
+        "name = \"Dashboard\"\nkind = \"manual\"\ninstructions = \"Open the dashboard.\"\n\n\
+         [validation]\nverifies = [\"REQ-2\"]\nphase = \"PQ\"\nexpected = \"Totals match.\"\n",
+    );
+    git(&root, &["init", "-q"]);
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "protocol"]);
+
+    // Not frozen: the report says so, and --require-frozen refuses.
+    let r = run(&root, &tmp.path().join("e1")).await;
+    assert_eq!(r.evidence.frozen_tag, None);
+    let html = std::fs::read_to_string(tmp.path().join("e1").join(REPORT_FILE)).unwrap();
+    assert!(html.contains("Not frozen: this commit has no freeze tag"));
+    let mut o = opts(&root, "Ada Tester");
+    o.environment = Some("qa".into());
+    o.require_frozen = true;
+    let e = run_protocol(o).await.err().unwrap();
+    assert!(e.contains("no freeze tag"), "{e}");
+
+    // Freeze it: the next run records the tag.
+    git(&root, &["config", "user.name", "T"]);
+    git(&root, &["config", "user.email", "t@example.com"]);
+    let r2 = root.clone();
+    let frozen =
+        tokio::task::spawn_blocking(move || rigel_assure::freeze::freeze(&r2, "protocol-v1", None))
+            .await
+            .unwrap();
+    if let Err(e) = &frozen {
+        panic!("{e}");
+    }
+    let mut o = opts(&root, "Ada Tester");
+    o.environment = Some("qa".into());
+    o.out = Some(tmp.path().join("e2"));
+    o.require_frozen = true;
+    let r = run_protocol(o).await.unwrap();
+    assert_eq!(r.evidence.frozen_tag.as_deref(), Some("protocol-v1"));
+    let html = std::fs::read_to_string(tmp.path().join("e2").join(REPORT_FILE)).unwrap();
+    assert!(html.contains("Frozen protocol: protocol-v1"));
+    let report = rigel_assure::protocol::verify(&tmp.path().join("e2")).unwrap();
+    assert_eq!(report.frozen_tag.as_deref(), Some("protocol-v1"));
+    assert!(report.to_text().contains("frozen protocol: protocol-v1"));
+}
+
+#[tokio::test]
 async fn folder_filter_and_default_location() {
     let s = server().await;
     let tmp = tempfile::tempdir().unwrap();

@@ -34,6 +34,7 @@ async fn lists_every_tool() {
             "list_requests",
             "list_requirements",
             "project_overview",
+            "protocol_status",
             "prove",
             "run",
             "run_collection",
