@@ -76,6 +76,33 @@ pub fn http_router(cfg: McpConfig, token: String, ct: CancellationToken) -> axum
         }))
 }
 
+/// Resolve a `--http` address (`host:port`, hostnames allowed) and refuse a
+/// non-loopback one unless `allow_remote` is set. Every resolved address must be
+/// loopback: `localhost` passes; `0.0.0.0`, `::` and LAN addresses do not.
+pub async fn resolve_bind(addr: &str, allow_remote: bool) -> Result<SocketAddr> {
+    let resolved: Vec<SocketAddr> = tokio::net::lookup_host(addr)
+        .await
+        .with_context(|| {
+            format!("cannot resolve {addr:?} (expected host:port, e.g. 127.0.0.1:8808)")
+        })?
+        .collect();
+    let first = *resolved
+        .first()
+        .with_context(|| format!("{addr:?} resolves to no address"))?;
+    if !allow_remote
+        && let Some(bad) = resolved
+            .iter()
+            .find(|a| !a.ip().to_canonical().is_loopback())
+    {
+        anyhow::bail!(
+            "refusing to listen on {bad}: it is not a loopback address, and the MCP HTTP \
+             transport is plain HTTP protected only by a bearer token. Use 127.0.0.1 (or \
+             localhost), or pass --allow-remote to accept that risk."
+        );
+    }
+    Ok(first)
+}
+
 /// Serve streamable HTTP on `addr` (bearer-protected) until Ctrl-C.
 pub async fn serve_http(cfg: McpConfig, addr: SocketAddr, token: String) -> Result<()> {
     let ct = CancellationToken::new();
@@ -94,4 +121,39 @@ pub async fn serve_http(cfg: McpConfig, addr: SocketAddr, token: String) -> Resu
         .await
         .context("HTTP server")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_bind;
+
+    #[tokio::test]
+    async fn loopback_is_accepted() {
+        for a in ["127.0.0.1:0", "localhost:0", "[::1]:0", "127.0.0.2:8808"] {
+            assert!(resolve_bind(a, false).await.is_ok(), "{a}");
+        }
+    }
+
+    #[tokio::test]
+    async fn non_loopback_is_refused_without_allow_remote() {
+        for a in [
+            "0.0.0.0:8808",
+            "[::]:8808",
+            "192.168.1.20:8808",
+            "10.0.0.5:1",
+            "8.8.8.8:80",
+        ] {
+            let e = resolve_bind(a, false).await.unwrap_err().to_string();
+            assert!(e.contains("--allow-remote"), "{a}: {e}");
+            assert!(
+                resolve_bind(a, true).await.is_ok(),
+                "{a} with --allow-remote"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn bad_address_is_an_error() {
+        assert!(resolve_bind("not-an-address", false).await.is_err());
+    }
 }
