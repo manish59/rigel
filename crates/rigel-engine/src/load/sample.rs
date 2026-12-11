@@ -208,6 +208,7 @@ mod tests {
             ],
             body: bytes::Bytes::copy_from_slice(body),
             spool: None,
+            request: None,
             timing: Timing::default(),
         }
     }

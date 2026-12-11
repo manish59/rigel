@@ -21,11 +21,13 @@ serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 regex.workspace = true
+# Already in the lockfile (rigel-engine): evidence hashes and `git` runs off the async threads.
+sha2.workspace = true
+tokio.workspace = true
 # Already in the lockfile (rigel-mcp): the cross-test spec is also an MCP tool argument.
 schemars = "1.2.3"
 
 [dev-dependencies]
 tempfile.workspace = true
 wiremock.workspace = true
-tokio.workspace = true
 rigel-script = { workspace = true, features = ["python"] }

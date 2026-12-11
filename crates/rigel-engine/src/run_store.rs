@@ -1207,6 +1207,7 @@ mod tests {
             }],
             body: bytes::Bytes::from_static(br#"{"a":"EARLY-SECRET","b":"LATE-SECRET"}"#),
             spool: None,
+            request: None,
             timing: Default::default(),
         };
         let r = result("a", true, 1);

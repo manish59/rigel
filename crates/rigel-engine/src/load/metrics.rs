@@ -892,6 +892,7 @@ mod tests {
             }],
             body: bytes::Bytes::from_static(b"{\"error\":\"db down\"}"),
             spool: None,
+            request: None,
             timing: Default::default(),
         };
         for i in 0..40u32 {
