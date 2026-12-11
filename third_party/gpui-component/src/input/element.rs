@@ -670,14 +670,14 @@ impl TextElement {
 
         // Empty to use placeholder, the placeholder is not in the text_wrapper map.
         if state.text.len() == 0 {
-            return display_text
-                .to_string()
-                .split("\n")
-                .map(|line| {
+            let text = display_text.to_string();
+            return placeholder_lines(&text, runs)
+                .into_iter()
+                .map(|(line, line_runs)| {
                     let shaped_line = window.text_system().shape_line(
                         line.to_string().into(),
                         font_size,
-                        &runs,
+                        &line_runs,
                         None,
                     );
                     LineLayout::new().lines(smallvec::smallvec![shaped_line])
@@ -1494,6 +1494,20 @@ impl Element for TextElement {
 /// Get the runs for the given range.
 ///
 /// The range is the byte range of the wrapped line.
+/// Rigel patch 6: split a placeholder into lines, each with only the runs that cover its
+/// own bytes. `runs` cover the whole placeholder; passing them to every line made gpui
+/// slice past the end of the line and panic (multi-line placeholder in an empty editor).
+fn placeholder_lines<'a>(text: &'a str, runs: &[TextRun]) -> Vec<(&'a str, Vec<TextRun>)> {
+    let mut offset = 0;
+    text.split('\n')
+        .map(|line| {
+            let line_runs = runs_for_range(runs, offset, &(0..line.len()));
+            offset += line.len() + 1;
+            (line, line_runs)
+        })
+        .collect()
+}
+
 pub(super) fn runs_for_range(
     runs: &[TextRun],
     line_offset: usize,
@@ -1652,6 +1666,28 @@ mod tests {
         assert_runs(runs_for_range(&runs, 3, &(0..3)), &[1, 2]);
         assert_runs(runs_for_range(&runs, 3, &(2..10)), &[4, 1, 3]);
         assert_runs(runs_for_range(&runs, 9, &(0..8)), &[1, 7]);
+    }
+
+    #[test]
+    fn test_placeholder_lines_give_each_line_only_its_runs() {
+        // One run over a whole multi-line placeholder, as `prepaint` builds it. Each line
+        // must get a run no longer than itself, or gpui panics slicing the line.
+        let text = "Paste JSON here…\n\n→ or drop a file";
+        let run = TextRun {
+            len: text.len(),
+            font: gpui::font(".SystemUIFont"),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let lines = placeholder_lines(text, &[run]);
+        assert_eq!(lines.len(), 3);
+        for (line, runs) in &lines {
+            let total: usize = runs.iter().map(|r| r.len).sum();
+            assert_eq!(total, line.len(), "runs for {line:?}");
+        }
+        assert!(lines[1].1.is_empty());
     }
 
     #[test]

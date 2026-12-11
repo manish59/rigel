@@ -6,6 +6,56 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0-beta.3] - 2026-12-11
+
+### Changed (breaking)
+- MCP: every data-changing action an agent starts (HTTP methods other than GET/HEAD/OPTIONS,
+  database writes, message publishes, e-mail, gRPC and WebSocket sends) asks the user in the
+  chat first (MCP elicitation). A client that cannot ask is refused unless the server was
+  started with `--allow-agent-writes`, which a person sets in the MCP config. Production stays
+  read-only either way.
+- MCP: `rigel mcp --http` listens only on a loopback address; pass `--allow-remote` to listen
+  elsewhere.
+
+### Added
+- `rigel mcp install --client claude|vscode|gemini|cursor|codex|copilot|antigravity|generic`
+  prints or writes (`--write`) the config for each client, with `--trust` and
+  `--allow-agent-writes`. The entry has no absolute paths, so it can be committed.
+- `rigel mcp` with no path finds the project from the current folder like git; with none it
+  starts without a project and offers `create_project`. `--trust-project` trusts the project
+  it found.
+- MCP tools: `send_request` (one unsaved request), `delete_item`, `set_env_var`,
+  `set_folder_order`, and not-equals assertions and unique step names in `create_cross_test`.
+- Validation protocols (GxP / SOX, ADR 0041): requirements, linked automated and manual test
+  cases with IQ/OQ/PQ phases, traceability, protocol runs that write a hashed evidence folder,
+  `rigel protocol sign-step`, `verify` and `freeze` (a git tag recorded in the evidence). The
+  same backend runs in the desktop (Requirements screen, Freeze button, evidence viewer), the
+  CLI and MCP (`validation_guide`, `list_requirements`, `add_requirement`,
+  `update_requirement`, `create_test_case`, `traceability`, `run_protocol`, `protocol_status`,
+  `verify_evidence`). Guide: `docs/validation.md`.
+- The MCP audit log records the client name, version and a per-connection session id from the
+  handshake.
+- Desktop: errors in editors are underlined in red. The Python prelude is compiled once per
+  process, so Python scripts start faster.
+- User guide site (mdBook) published with GitHub Pages.
+
+### Fixed
+- Desktop: no longer crashes when it draws an empty field whose placeholder has more than one
+  line (vendored gpui-component, patch 6).
+- Desktop: an empty project name says "Give the project a name."; a pinned tab's method badge
+  no longer wraps; a tab's tooltip no longer covers its menu; the missing-value check before a
+  run ignores `{{names}}` in a request's docs and saved examples.
+- MCP: `set_env_var` checks its input, not-equals assertions fail safe, and items an agent
+  creates are appended in the desktop's order.
+
+### Security
+- MCP trust: home-folder and filesystem-root projects are never trusted, discovery never walks
+  into or above the home folder, symlinks are refused, and tools are always listed.
+- Agent writes: the approval is a scope enforced on every send (approved method and host pairs
+  and counts, publishes and database writes only when approved); method-override headers count
+  as the method; a write never follows a redirect to another origin; `send_request` only goes
+  to hosts the project already used or an `allowed_hosts` policy lists.
+
 ## [0.9.0-beta.2] - 2026-12-10
 
 ### Changed (breaking)

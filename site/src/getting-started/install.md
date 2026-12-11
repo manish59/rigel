@@ -36,7 +36,7 @@ Useful options (macOS and Linux):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/manish59/rigel/main/scripts/install.sh | sh -s -- --cli-only
-curl -fsSL https://raw.githubusercontent.com/manish59/rigel/main/scripts/install.sh | sh -s -- --version 0.9.0-beta.2
+curl -fsSL https://raw.githubusercontent.com/manish59/rigel/main/scripts/install.sh | sh -s -- --version 0.9.0-beta.3
 curl -fsSL https://raw.githubusercontent.com/manish59/rigel/main/scripts/install.sh | sh -s -- --uninstall
 ```
 

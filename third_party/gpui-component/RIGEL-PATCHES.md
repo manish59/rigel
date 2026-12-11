@@ -34,3 +34,9 @@ Vendored from crates.io (Apache-2.0) and wired in through `[patch.crates-io]` in
    top level; inside a deferred layer it queues its child on the enclosing layer, which lays it out
    and paints it after its own content (on top, and it takes the mouse). Rigel's own overlays use
    it too (`gpui_component::layer::deferred`).
+
+6. `src/input/element.rs`: `layout_lines` shaped every line of an empty input's placeholder
+   with the runs for the whole placeholder. With a placeholder of more than one line the run
+   was longer than the line, and gpui's text system sliced past the end of the line and
+   panicked (Rigel crashed on macOS, 2026-12-10). `placeholder_lines` now gives each line
+   only the runs over its own bytes (test `test_placeholder_lines_give_each_line_only_its_runs`).
