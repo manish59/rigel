@@ -23,7 +23,10 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use thiserror::Error;
 
-pub use build::{Draft, HostChoice, SecretSink, Written, build, default_name, name_problem, write};
+pub use build::{
+    Draft, HostChoice, SecretSink, Written, build, default_name, is_service_host, name_problem,
+    write,
+};
 pub use images::{image_name, is_local_host, product_of};
 pub use yaml::{MAX_FILE_BYTES, Scrubbed, interpolate};
 
@@ -35,7 +38,8 @@ pub enum ComposeError {
     TooBig(String),
     /// Too many anchors, aliases or nesting levels.
     #[error(
-        "{0} has too many YAML anchors or aliases, or is nested too deeply. Rigel does not read it."
+        "{0} has too many YAML anchors or aliases, is nested too deeply, or its variables expand \
+         to too much text. Rigel does not read it."
     )]
     Bomb(String),
     /// Not valid YAML.
@@ -175,35 +179,53 @@ impl Product {
 }
 
 /// A text that may hold a password. Its `Debug` never shows it, and its bytes are
-/// overwritten when it is dropped (best effort: copies the program already made, and the
-/// allocator's freed memory, are out of reach).
+/// overwritten when it is dropped (best effort: see ADR 0042 for the copies out of reach).
 #[derive(Clone, PartialEq, Eq)]
-pub struct Redacted(String);
+pub struct Redacted {
+    text: String,
+    /// Variables that had no value and stand in the text as `{{NAME}}`.
+    unresolved: Vec<String>,
+}
 
 impl Drop for Redacted {
     fn drop(&mut self) {
-        yaml::wipe(&mut self.0);
+        yaml::wipe(&mut self.text);
     }
 }
 
 impl Redacted {
     pub(crate) fn new(s: String) -> Self {
-        Self(s)
+        Self {
+            text: s,
+            unresolved: Vec::new(),
+        }
+    }
+
+    /// Record which of `names` (variables read without a value) appear in the text as
+    /// `{{NAME}}`. Only those count as unset: a password that contains `{{` literally is
+    /// kept as it is.
+    pub(crate) fn mark(&mut self, names: &BTreeSet<String>) {
+        self.unresolved = names
+            .iter()
+            .filter(|n| self.text.contains(&format!("{{{{{n}}}}}")))
+            .cloned()
+            .collect();
     }
 
     /// The text (only for writing it to the vault).
     pub fn reveal(&self) -> &str {
-        &self.0
+        &self.text
     }
 
     /// The variable name when the whole value is one unset `${VAR}`.
     pub fn variable(&self) -> Option<&str> {
-        whole_variable(&self.0)
+        let n = whole_variable(&self.text)?;
+        self.unresolved.iter().any(|u| u == n).then_some(n)
     }
 
     /// The value has an unset variable inside a longer text (it cannot be stored).
     pub fn is_partial(&self) -> bool {
-        self.variable().is_none() && self.0.contains("{{")
+        !self.unresolved.is_empty() && self.variable().is_none()
     }
 }
 
@@ -461,14 +483,20 @@ pub fn parse(
     dotenv: &str,
     read_env_file: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Compose, ComposeError> {
-    let env = yaml::ScrubbedMap(yaml::parse_dotenv(dotenv));
-    let mut doc = yaml::parse_yaml(base, name)?;
+    let bomb = |what: &str| ComposeError::Bomb(what.to_owned());
+    let unresolved = yaml::Unresolved::default();
+    let mut spent = 0usize;
+    let env = yaml::ScrubbedMap(
+        yaml::parse_dotenv(dotenv, &mut spent, &unresolved).map_err(|_| bomb("the .env file"))?,
+    );
+    let mut doc = yaml::ScrubbedValue(yaml::parse_yaml(base, name)?);
     let mut services = take_services(&mut doc);
     for (i, text) in overrides.iter().enumerate() {
-        let mut o = yaml::parse_yaml(text, &format!("the override file {}", i + 1))?;
-        for (k, v) in take_services(&mut o) {
+        let what = format!("the override file {}", i + 1);
+        let mut o = yaml::ScrubbedValue(yaml::parse_yaml(text, &what)?);
+        for (k, mut v) in take_services(&mut o) {
             match services.iter_mut().find(|(n, _)| *n == k) {
-                Some((_, base)) => yaml::merge_service(base, v),
+                Some((_, base)) => yaml::merge_service(&mut base.0, std::mem::take(&mut v.0)),
                 None => services.push((k, v)),
             }
         }
@@ -484,7 +512,13 @@ pub fn parse(
         warnings.push(format!("Only the first {MAX_SERVICES} services are read."));
         services.truncate(MAX_SERVICES);
     }
-    let lookup = |n: &str| env.get(n).cloned();
+    let lookup = |n: &str| {
+        let v = env.get(n).cloned();
+        if v.is_none() {
+            unresolved.record(n);
+        }
+        v
+    };
     let active: BTreeSet<String> = env
         .get("COMPOSE_PROFILES")
         .map(|p| {
@@ -496,15 +530,21 @@ pub fn parse(
         .unwrap_or_default();
     let mut out = Vec::new();
     for (service, mut svc) in services {
-        yaml::interpolate_tree(&mut svc, &lookup);
-        out.push(read_service(
+        yaml::interpolate_tree(&mut svc, &lookup, &mut spent).map_err(|_| bomb(name))?;
+        let info = read_service(
             service,
             &svc,
             &active,
             &lookup,
             read_env_file,
-            &mut warnings,
-        ));
+            &mut ReadState {
+                spent: &mut spent,
+                unresolved: &unresolved,
+                warnings: &mut warnings,
+            },
+        )
+        .map_err(|_| bomb("an env_file"))?;
+        out.push(info);
     }
     Ok(Compose {
         file: PathBuf::from(name),
@@ -515,7 +555,7 @@ pub fn parse(
 }
 
 /// The `services` map of a document as `(name, normalized service)` pairs.
-fn take_services(doc: &mut Value) -> Vec<(String, Value)> {
+fn take_services(doc: &mut Value) -> Vec<(String, yaml::ScrubbedValue)> {
     let Some(Value::Object(map)) = doc.get_mut("services").map(Value::take) else {
         return Vec::new();
     };
@@ -525,9 +565,17 @@ fn take_services(doc: &mut Value) -> Vec<(String, Value)> {
                 v = Value::Object(serde_json::Map::new());
             }
             yaml::normalize_service(&mut v);
-            (k, v)
+            (k, yaml::ScrubbedValue(v))
         })
         .collect()
+}
+
+/// What reading the services shares: the text budget, the variables without a value and
+/// the notes.
+struct ReadState<'a> {
+    spent: &'a mut usize,
+    unresolved: &'a yaml::Unresolved,
+    warnings: &'a mut Vec<String>,
 }
 
 fn read_service(
@@ -536,8 +584,8 @@ fn read_service(
     active: &BTreeSet<String>,
     lookup: &dyn Fn(&str) -> Option<String>,
     read_env_file: &dyn Fn(&str) -> Option<String>,
-    warnings: &mut Vec<String>,
-) -> ServiceInfo {
+    st: &mut ReadState<'_>,
+) -> Result<ServiceInfo, yaml::TooMuch> {
     let image = svc
         .get("image")
         .and_then(yaml::scalar_text)
@@ -556,18 +604,27 @@ fn read_service(
         found: None,
     };
     let Some(product) = images::product_of(&image) else {
-        return info;
+        return Ok(info);
     };
     if svc.get("extends").is_some() {
-        warnings.push(format!("`{service}` uses `extends`: it is not followed."));
+        st.warnings
+            .push(format!("`{service}` uses `extends`: it is not followed."));
     }
     // env_file first, then `environment` on top (the same order Docker uses).
-    let mut env: BTreeMap<String, String> = BTreeMap::new();
+    let mut env = yaml::ScrubbedMap(BTreeMap::new());
     let mut notes = Vec::new();
     if let Some(Value::Array(files)) = svc.get("env_file") {
         for f in files.iter().filter_map(Value::as_str) {
             match read_env_file(f) {
-                Some(text) => env.extend(yaml::parse_env_file(&text, lookup)),
+                Some(text) => {
+                    let text = Scrubbed::new(text);
+                    env.extend(yaml::parse_env_file(
+                        &text,
+                        lookup,
+                        st.spent,
+                        st.unresolved,
+                    )?);
+                }
                 None => notes.push(format!("The env_file `{f}` was not read.")),
             }
         }
@@ -579,12 +636,20 @@ fn read_service(
             }
         }
     }
-    let command = svc
+    let mut command = svc
         .get("command")
         .map(images::command_tokens)
         .unwrap_or_default();
     let ports = images::read_ports(svc.get("ports"), &mut notes);
     let mut found = images::analyse(product, &env, &command, &ports, notes);
+    command.iter_mut().for_each(yaml::wipe);
+    let names = st.unresolved.names();
+    for r in [found.password.as_mut(), found.token.as_mut()]
+        .into_iter()
+        .flatten()
+    {
+        r.mark(&names);
+    }
     // smtp4dev listens on 25 (the others on 1025); the first guess is 1025.
     if product == Product::Smtp
         && found.published.is_none()
@@ -593,7 +658,7 @@ fn read_service(
         found.container_port = 25;
     }
     info.found = Some(found);
-    info
+    Ok(info)
 }
 
 impl Compose {

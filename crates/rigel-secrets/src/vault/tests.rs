@@ -664,3 +664,15 @@ fn a_retry_key_during_a_stuck_call_makes_the_next_read_ask_again() {
     assert!(store.get(&SecretKey::new("proj", None, "a")).is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
+
+#[test]
+fn set_new_is_create_only_and_contains_ignores_case() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = store_with(dir.path(), 1);
+    let key = k("p", None, "DB_PASSWORD");
+    assert!(!store.contains(&key).unwrap());
+    assert!(store.set_new(&key, "one").unwrap());
+    assert!(!store.set_new(&k("p", None, "db_password"), "two").unwrap());
+    assert!(store.contains(&k("p", None, "db_Password")).unwrap());
+    assert_eq!(store.get(&key).unwrap().as_deref(), Some("one"));
+}

@@ -1,6 +1,6 @@
 # Task: import connections from a Docker Compose file
 
-Decision: [ADR 0039](../decisions/0039-import-connections-from-docker-compose.md). Feature id
+Decision: [ADR 0042](../decisions/0042-import-connections-from-docker-compose.md). Feature id
 `conn.import-compose`.
 
 ## Why
@@ -13,7 +13,7 @@ login. Importing them removes the slowest and most error-prone step of setting u
   `crates/rigel-import/Cargo.toml`.
 - `apps/rigel-desktop/src/panels/conn_window/compose.rs` and the few lines that open it from
   `conn_window/mod.rs` and `conn_window/edit.rs` (the New connection picker's button).
-- This spec, ADR 0039, the `conn.import-compose` row in `docs/features.toml`.
+- This spec, ADR 0042, the `conn.import-compose` row in `docs/features.toml`.
 
 ## Behaviour
 1. **Entry.** The Import button of the Connections sidebar header and the New connection
@@ -29,9 +29,11 @@ login. Importing them removes the slowest and most error-prone step of setting u
 4. **Preview.** Every service: kind, address, user, database, password status, tick box and
    editable name; unknown images greyed ("Not a supported service"); inactive profiles
    marked and unticked. Names that clash are refused in place.
-5. **Address.** `localhost:<published>` or `<service>:<container port>`; the second (and a
-   Kafka host this computer cannot find) can add a `[hosts]` alias to the active
-   environment's personal overlay.
+5. **Address.** `localhost:<published>` or `<service>:<container port>`; the second can add
+   a `[hosts]` alias (service name = letters, digits, `_`, `-`) to the active environment's
+   personal overlay. A Kafka host the broker announces and this computer cannot find gets
+   no alias (the operating system resolves it): the row says so with **Copy hosts line** and
+   the `advertised.listeners` guidance.
 6. **Secrets.** Literal passwords go to the project vault as `DB_<CONNECTION>_PASSWORD`
    (databases) or `<CONNECTION>_PASSWORD`, unique among the batch, the vault and existing
    connections; files hold `password_var` only; the preview says "password -> saved to vault"; a bare unset `${VAR}` becomes `password_var = "VAR"`.

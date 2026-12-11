@@ -25,21 +25,33 @@ fn found<'a>(c: &'a Compose, name: &str) -> &'a Found {
 struct FakeVault {
     values: BTreeMap<String, String>,
     fail_on: Option<String>,
+    unreadable: bool,
+    stuck: bool,
 }
 
 impl SecretSink for FakeVault {
-    fn put(&mut self, name: &str, value: &str) -> Result<(), String> {
+    fn put_new(&mut self, name: &str, value: &str) -> Result<bool, String> {
         if self.fail_on.as_deref() == Some(name) {
             return Err("the vault is locked".into());
         }
+        if self.values.keys().any(|k| k.eq_ignore_ascii_case(name)) {
+            return Ok(false);
+        }
         self.values.insert(name.to_owned(), value.to_owned());
-        Ok(())
+        Ok(true)
     }
-    fn exists(&self, name: &str) -> bool {
-        self.values.contains_key(name)
+    fn exists(&self, name: &str) -> Result<bool, String> {
+        if self.unreadable {
+            return Err("the key is locked".into());
+        }
+        Ok(self.values.keys().any(|k| k.eq_ignore_ascii_case(name)))
     }
-    fn forget(&mut self, name: &str) {
+    fn forget(&mut self, name: &str) -> Result<(), String> {
+        if self.stuck {
+            return Err("locked".into());
+        }
         self.values.remove(name);
+        Ok(())
     }
 }
 
@@ -451,7 +463,14 @@ fn every_known_product_builds_a_valid_file() {
     }
     let d = draft(&c, "files", "files");
     assert_eq!(d.table["endpoint"].as_str(), Some("http://localhost:9100"));
-    assert_eq!(d.table["access_key"].as_str(), Some("admin"));
+    // The access key is a credential: vault, not file.
+    assert!(d.table.get("access_key").is_none());
+    assert_eq!(d.table["access_key_var"].as_str(), Some("FILES_ACCESS_KEY"));
+    assert!(
+        d.secrets
+            .iter()
+            .any(|(n, v)| n == "FILES_ACCESS_KEY" && v.reveal() == "admin")
+    );
     assert_eq!(d.table["secret_key_var"].as_str(), Some("FILES_PASSWORD"));
     let d = draft(&c, "rabbit", "rabbit");
     assert_eq!(d.table["username"].as_str(), Some("bunny"));
@@ -760,4 +779,111 @@ fn smtp_catchers_map_to_their_ports() {
     let d = build(svc(&c, "s4b"), "s4b", HostChoice::ServiceName, false).unwrap();
     assert_eq!(d.table["port"].as_integer(), Some(25));
     assert!(rigel_model::connection::missing_required("smtp", &d.table).is_empty());
+}
+
+#[test]
+fn an_unreadable_vault_stops_the_import_with_a_clear_message() {
+    let c = parse_one(FULL, "");
+    let dir = tempfile::tempdir().unwrap();
+    let mut vault = FakeVault {
+        unreadable: true,
+        ..Default::default()
+    };
+    let e = write(
+        dir.path(),
+        &[draft(&c, "db", "orders-db")],
+        &[],
+        &mut vault,
+        None,
+    )
+    .unwrap_err();
+    assert!(e.starts_with("The project vault cannot be opened"), "{e}");
+    assert!(!dir.path().join("databases").exists());
+}
+
+#[test]
+fn the_unique_suffix_search_is_capped() {
+    let c = parse_one(FULL, "");
+    let dir = tempfile::tempdir().unwrap();
+    let mut vault = FakeVault::default();
+    vault
+        .values
+        .insert("DB_ORDERS_DB_PASSWORD".into(), "x".into());
+    for i in 2..=200 {
+        vault
+            .values
+            .insert(format!("DB_ORDERS_DB_PASSWORD_{i}"), "x".into());
+    }
+    let e = write(
+        dir.path(),
+        &[draft(&c, "db", "orders-db")],
+        &[],
+        &mut vault,
+        None,
+    )
+    .unwrap_err();
+    assert!(e.contains("Too many secrets"), "{e}");
+}
+
+#[test]
+fn a_failure_reports_secrets_it_could_not_remove() {
+    let c = parse_one(FULL, "");
+    let dir = tempfile::tempdir().unwrap();
+    // The second file clashes on disk after the first secrets were stored.
+    std::fs::create_dir_all(dir.path().join("databases")).unwrap();
+    let drafts = vec![draft(&c, "db", "orders-db"), draft(&c, "cache", "cache")];
+    let mut vault = FakeVault {
+        stuck: true,
+        fail_on: Some("DB_CACHE_PASSWORD".into()),
+        ..Default::default()
+    };
+    let e = write(dir.path(), &drafts, &[], &mut vault, None).unwrap_err();
+    assert!(
+        e.contains("1 secret could not be removed again: DB_ORDERS_DB_PASSWORD"),
+        "{e}"
+    );
+    assert!(!e.contains("s3cret-pg"));
+}
+
+#[test]
+fn a_password_with_literal_braces_is_kept_but_an_unset_variable_is_not() {
+    let y = "services:\n  a:\n    image: postgres\n    ports: ['5432:5432']\n    environment:\n      POSTGRES_PASSWORD: 'p{{x}}w'\n  b:\n    image: postgres\n    ports: ['5433:5432']\n    environment:\n      POSTGRES_PASSWORD: ${UNSET_PW}\n  c:\n    image: postgres\n    ports: ['5434:5432']\n    environment:\n      POSTGRES_PASSWORD: pre-${UNSET_PW}\n";
+    let c = parse_one(y, "");
+    let a = found(&c, "a").password.as_ref().unwrap();
+    assert!(a.variable().is_none() && !a.is_partial());
+    assert_eq!(a.reveal(), "p{{x}}w");
+    assert_eq!(
+        found(&c, "b").password.as_ref().unwrap().variable(),
+        Some("UNSET_PW")
+    );
+    assert!(found(&c, "c").password.as_ref().unwrap().is_partial());
+}
+
+#[test]
+fn only_plain_service_names_get_an_alias() {
+    assert!(is_service_host("db_1-x"));
+    assert!(!is_service_host("a.b"));
+    let c = parse_one(
+        "services:\n  my.db:\n    image: postgres\n    environment:\n      POSTGRES_PASSWORD: p\n",
+        "",
+    );
+    let d = build(svc(&c, "my.db"), "x", HostChoice::ServiceName, true).unwrap();
+    assert_eq!(d.alias, None);
+}
+
+#[test]
+fn a_huge_chain_of_variables_in_dotenv_is_a_bomb_not_a_hang() {
+    let mut env = String::from("A0=xxxxxxxxxxxxxxxx\n");
+    for i in 1..40 {
+        env.push_str(&format!("A{i}=${{A{}}}${{A{}}}\n", i - 1, i - 1));
+    }
+    let e = parse(
+        "c.yaml",
+        "services:\n  a:\n    image: redis\n",
+        &[],
+        &env,
+        &no_files,
+    )
+    .unwrap_err();
+    assert!(matches!(e, ComposeError::Bomb(_)), "{e}");
 }

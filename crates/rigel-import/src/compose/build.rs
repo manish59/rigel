@@ -21,13 +21,15 @@ pub enum HostChoice {
 
 /// Where passwords go: the project vault (a fake one in tests).
 pub trait SecretSink {
-    /// Store a secret under `name` (project level, every environment).
-    fn put(&mut self, name: &str, value: &str) -> Result<(), String>;
-    /// Whether a secret called `name` is already stored (the import never overwrites one).
-    fn exists(&self, name: &str) -> bool;
-    /// Remove a secret that [`SecretSink::put`] stored in this import (a later step
-    /// failed). Only called for names [`SecretSink::exists`] said were free.
-    fn forget(&mut self, name: &str);
+    /// Store a secret under `name` (project level, every environment) only when none of that
+    /// name exists, in one step: `Ok(true)` stored, `Ok(false)` one was already there.
+    fn put_new(&mut self, name: &str, value: &str) -> Result<bool, String>;
+    /// Whether a secret called `name` is already stored (ASCII case ignored; the import never
+    /// overwrites one). An error means the vault cannot be read.
+    fn exists(&self, name: &str) -> Result<bool, String>;
+    /// Remove a secret that [`SecretSink::put_new`] stored in this import (a later step
+    /// failed). Only called for names this import created.
+    fn forget(&mut self, name: &str) -> Result<(), String>;
 }
 
 /// One connection to create.
@@ -89,6 +91,14 @@ pub fn name_problem(name: &str, taken: &[String], others: &[&str]) -> Option<Str
         return Some("Two connections cannot have the same name.".into());
     }
     None
+}
+
+/// A service name Compose accepts as a host name: letters, digits, `_` and `-` (no dots).
+pub fn is_service_host(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
 }
 
 /// A usable first name for a service: letters, digits, `-` and `_` only.
@@ -210,7 +220,8 @@ pub fn build(
             IpAddr::V4(Ipv4Addr::LOCALHOST),
         ));
     }
-    let alias_host = (host == HostChoice::ServiceName).then(|| service.service.clone());
+    let alias_host = (host == HostChoice::ServiceName && is_service_host(&service.service))
+        .then(|| service.service.clone());
     if host == HostChoice::ServiceName && port != f.published.unwrap_or(port) {
         warnings.push(format!(
             "Docker publishes this service on port {} of this computer, not {}. The alias \
@@ -323,8 +334,10 @@ fn fill(
                 f.region.clone().unwrap_or_else(|| "us-east-1".to_owned()),
             );
             put(t, "path_style", true);
+            // An access key is a credential: it goes to the vault like the secret key.
             if let Some(u) = &f.user {
-                put(t, "access_key", u.as_str());
+                let key = Redacted::new(u.clone());
+                pw("access_key", &key, t, "access_key_var");
             }
             if let Some(p) = &f.password {
                 pw("password", p, t, "secret_key_var");
@@ -393,7 +406,7 @@ fn unique_secret_names(
     drafts: &mut [Draft],
     connections: &Path,
     sink: &dyn SecretSink,
-) -> Vec<String> {
+) -> Result<Vec<String>, String> {
     let mut taken = existing_refs(connections);
     // A name a draft only refers to (an unset `${VAR}`) must not be stored over by another.
     for d in drafts.iter() {
@@ -411,8 +424,15 @@ fn unique_secret_names(
             let old = d.secrets[i].0.clone();
             let mut new = old.clone();
             let mut n = 1;
-            while taken.contains(&new.to_ascii_uppercase()) || sink.exists(&new) {
+            while taken.contains(&new.to_ascii_uppercase()) || sink_has(sink, &new)? {
                 n += 1;
+                if n > MAX_SUFFIX {
+                    return Err(format!(
+                        "Too many secrets are already named like {old}. Remove some or rename \
+                         `{}`.",
+                        d.name
+                    ));
+                }
                 let suffix = format!("_{n}");
                 let mut base = old.clone();
                 base.truncate(64usize.saturating_sub(suffix.len()));
@@ -429,7 +449,37 @@ fn unique_secret_names(
             }
         }
     }
-    notes
+    Ok(notes)
+}
+
+/// The most `_N` suffixes tried to find a free secret name.
+const MAX_SUFFIX: usize = 100;
+
+fn sink_has(sink: &dyn SecretSink, name: &str) -> Result<bool, String> {
+    sink.exists(name)
+        .map_err(|e| format!("The project vault cannot be opened: {e}"))
+}
+
+/// Remove what a failed import created. Returns a sentence about secrets that could not
+/// be removed (empty when all went).
+fn undo(sink: &mut dyn SecretSink, stored: &[String], files: &[PathBuf]) -> String {
+    for p in files {
+        let _ = std::fs::remove_file(p);
+    }
+    let left: Vec<&str> = stored
+        .iter()
+        .filter(|n| sink.forget(n).is_err())
+        .map(String::as_str)
+        .collect();
+    match left.len() {
+        0 => String::new(),
+        n => format!(
+            " {n} secret{} could not be removed again: {}. Delete {} from the project's secrets.",
+            if n == 1 { "" } else { "s" },
+            left.join(", "),
+            if n == 1 { "it" } else { "them" },
+        ),
+    }
 }
 
 /// Create the connection files and store their secrets. Every name is checked first (valid,
@@ -463,20 +513,23 @@ pub fn write(
         }
     }
     let mut drafts: Vec<Draft> = drafts.to_vec();
-    let notes = unique_secret_names(&mut drafts, connections, &*sink);
+    let notes = unique_secret_names(&mut drafts, connections, &*sink)?;
     let drafts = &drafts[..];
     let mut stored: Vec<String> = Vec::new();
     for d in drafts {
         for (n, v) in &d.secrets {
-            // Checked again right before storing: never replace a value.
-            let put = if sink.exists(n) {
-                Err("that name was just taken".to_owned())
-            } else {
-                sink.put(n, v.reveal())
+            // Create-only in one step: never replace a value.
+            let put = match sink.put_new(n, v.reveal()) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err("that name was just taken".to_owned()),
+                Err(e) => Err(e),
             };
             if let Err(e) = put {
-                stored.iter().for_each(|s| sink.forget(s));
-                return Err(format!("Cannot save the secret for `{}`: {e}", d.name));
+                let more = undo(sink, &stored, &[]);
+                return Err(format!(
+                    "Cannot save the secret for `{}`: {e}.{more}",
+                    d.name
+                ));
             }
             stored.push(n.clone());
         }
@@ -489,11 +542,8 @@ pub fn write(
         match save_one(connections, d) {
             Ok(p) => out.files.push(p),
             Err(e) => {
-                out.files.iter().for_each(|p| {
-                    let _ = std::fs::remove_file(p);
-                });
-                stored.iter().for_each(|s| sink.forget(s));
-                return Err(format!("{}: {e}", d.name));
+                let more = undo(sink, &stored, &out.files);
+                return Err(format!("{}: {e}{more}", d.name));
             }
         }
     }
@@ -520,20 +570,27 @@ pub fn write(
 }
 
 fn save_one(connections: &Path, d: &Draft) -> Result<PathBuf, String> {
-    match family_of(d.area) {
-        Some(family) => connection::save(connections, family, &d.name, &d.table, true),
-        None => save_database(connections, &d.name, &d.table),
-    }
+    let dir = match family_of(d.area) {
+        Some(family) => {
+            if !family.kinds().contains(&d.kind) {
+                return Err(format!("unknown {} kind `{}`", family.dir(), d.kind));
+            }
+            family.dir()
+        }
+        None => "databases",
+    };
+    create_file(connections, dir, &d.name, &d.table)
 }
 
-/// `databases/<name>.toml`, never over an existing file.
-fn save_database(root: &Path, name: &str, t: &toml::Table) -> Result<PathBuf, String> {
+/// `<root>/<dir>/<name>.toml`, created in one step and never over an existing file; a file
+/// that could not be written completely is removed again.
+fn create_file(root: &Path, dir: &str, name: &str, t: &toml::Table) -> Result<PathBuf, String> {
     use std::io::Write as _;
     if !connection::valid_name(name) {
         return Err(format!("invalid connection name `{name}`"));
     }
     connection::check_save(t)?;
-    let dir = root.join("databases");
+    let dir = root.join(dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = dir.join(format!("{name}.toml"));
     let text = toml::to_string(t).map_err(|e| e.to_string())?;
@@ -548,7 +605,10 @@ fn save_database(root: &Path, name: &str, t: &toml::Table) -> Result<PathBuf, St
                 format!("{}: {e}", path.display())
             }
         })?;
-    f.write_all(text.as_bytes())
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Err(e) = f.write_all(text.as_bytes()).and_then(|()| f.flush()) {
+        drop(f);
+        let _ = std::fs::remove_file(&path);
+        return Err(format!("{}: {e}", path.display()));
+    }
     Ok(path)
 }

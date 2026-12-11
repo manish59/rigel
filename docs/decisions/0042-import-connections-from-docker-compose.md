@@ -1,4 +1,4 @@
-# 0039: Import connections from a Docker Compose file
+# 0042: Import connections from a Docker Compose file
 
 Date: 2026-12-10. Status: accepted (owner request, 2026-12-10). Builds on
 [0037](0037-secrets-vault-with-one-master-key.md) (vault) and
@@ -33,7 +33,10 @@ reason a first test fails.
   cancelled or the window closes.
 - **Bounded.** Files over 1 MiB are refused; YAML depth (24), node count, anchors (200),
   aliases (200), alias replay (50,000 events; one anchor may be used by up to 200 services) and merge keys are capped; `include:`
-  and `extends` are not followed (a note says so).
+  and `extends` are not followed (a note says so). Interpolated text is bounded too: one
+  value may grow to 64 KiB and all values of one read to 8 MiB (a chain of `.env` variables
+  that each repeat the last would otherwise grow exponentially); past that the file is
+  refused like an alias bomb.
 - **Known images only.** The image name is matched without registry, tag and digest
   (`quay.io/minio/minio:RELEASE...` is `minio/minio`). Known: PostgreSQL (also PostGIS,
   pgvector, Timescale, Bitnami), MySQL, MariaDB, SQL Server, MongoDB, Redis and Valkey,
@@ -97,6 +100,25 @@ events and stops with an error, which Rigel reports as "too many anchors or alia
 syntax error shows only the line and column, never the parser's text (it can quote a
 password). The
 limits above are far below what a real compose file needs (a few dozen anchors at most).
+
+## Credentials: what goes to the vault
+
+Passwords and other credentials go to the vault; everything that is not secret stays in
+the connection file. Credentials: every password, a NATS token, a MinIO access key and
+secret key (`access_key_var`, `secret_key_var`). Not credentials, so plain in the file: host,
+port, database name, user or username of a database or broker, region, vhost. DynamoDB Local
+accepts any key; the dummy key it needs is stored the same way as a password.
+
+## Memory
+
+Values read from the files are held in types that overwrite their bytes when dropped
+(`Redacted`, the file texts, the `.env` map, per-service environments, the parsed YAML
+trees, command words). This is best effort. Copies that remain out of reach: reallocations
+made by the allocator and the parser while building strings, the copy the `SecretStore`
+keeps while it saves, and the operating system's file dialog remembering the last folder.
+`VaultSink::exists` asks `SecretStore::contains`, which does not hand a value out. A secret
+is stored with `SecretStore::set_new`, one create-only step inside the vault's own lock,
+so two Rigel windows cannot overwrite each other's entry.
 
 ## Consequences
 

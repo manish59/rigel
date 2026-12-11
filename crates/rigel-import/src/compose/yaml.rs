@@ -1,7 +1,8 @@
 //! Reading a Compose file safely: bounded YAML parsing, Docker's merge rules for override
 //! files, `.env` files and `${VAR}` interpolation.
 
-use std::collections::BTreeMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
@@ -9,6 +10,31 @@ use super::ComposeError;
 
 /// The largest compose, override or `.env` file read (bytes).
 pub const MAX_FILE_BYTES: usize = 1 << 20;
+
+/// The longest text one interpolated value may grow to (bytes).
+pub const MAX_VALUE_BYTES: usize = 64 << 10;
+
+/// The most text all interpolated values of one read may add up to (bytes).
+pub const MAX_TOTAL_BYTES: usize = 8 << 20;
+
+/// An interpolated value grew past [`MAX_VALUE_BYTES`], or all of them past
+/// [`MAX_TOTAL_BYTES`] (a chain of variables that each repeat the last one).
+#[derive(Debug)]
+pub(super) struct TooMuch;
+
+/// The variable names that had no value anywhere (they became `{{NAME}}`).
+#[derive(Default)]
+pub(super) struct Unresolved(RefCell<BTreeSet<String>>);
+
+impl Unresolved {
+    pub(super) fn record(&self, name: &str) {
+        self.0.borrow_mut().insert(name.to_owned());
+    }
+
+    pub(super) fn names(&self) -> BTreeSet<String> {
+        self.0.borrow().clone()
+    }
+}
 
 /// Sequence keys of a service that an override file adds to (the others are replaced).
 const APPENDED: &[&str] = &["ports", "expose", "env_file", "profiles"];
@@ -19,6 +45,44 @@ pub(super) fn wipe(s: &mut String) {
     let mut bytes = std::mem::take(s).into_bytes();
     bytes.fill(0);
     std::hint::black_box(&bytes);
+}
+
+/// Overwrite every string of a parsed document or tree (keys too) and empty it.
+pub(super) fn wipe_value(v: &mut Value) {
+    match std::mem::take(v) {
+        Value::String(mut s) => wipe(&mut s),
+        Value::Array(a) => a.into_iter().for_each(|mut x| wipe_value(&mut x)),
+        Value::Object(m) => {
+            for (k, mut x) in m {
+                let mut k = k;
+                wipe(&mut k);
+                wipe_value(&mut x);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A parsed document or service whose strings are overwritten on drop (best effort).
+pub(super) struct ScrubbedValue(pub Value);
+
+impl std::ops::Deref for ScrubbedValue {
+    type Target = Value;
+    fn deref(&self) -> &Value {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ScrubbedValue {
+    fn deref_mut(&mut self) -> &mut Value {
+        &mut self.0
+    }
+}
+
+impl Drop for ScrubbedValue {
+    fn drop(&mut self) {
+        wipe_value(&mut self.0);
+    }
 }
 
 /// Text read from a file that may hold passwords; its bytes are overwritten on drop (best
@@ -57,6 +121,12 @@ impl std::ops::Deref for ScrubbedMap {
     type Target = BTreeMap<String, String>;
     fn deref(&self) -> &Self::Target {
         &self.0
+    }
+}
+
+impl std::ops::DerefMut for ScrubbedMap {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
     }
 }
 
@@ -116,16 +186,23 @@ pub(super) fn parse_yaml(text: &str, what: &str) -> Result<Value, ComposeError> 
 
 /// Parse a `.env` file: `KEY=value`, `export KEY=value`, quotes, comments. Later lines may
 /// refer to earlier ones with `${NAME}`.
-pub(super) fn parse_dotenv(text: &str) -> BTreeMap<String, String> {
-    parse_dotenv_with(text, &|_| None)
+pub(super) fn parse_dotenv(
+    text: &str,
+    spent: &mut usize,
+    unresolved: &Unresolved,
+) -> Result<BTreeMap<String, String>, TooMuch> {
+    parse_dotenv_with(text, &|_| None, spent, unresolved)
 }
 
 /// Like [`parse_dotenv`], with `outer` answering names the file does not define itself (an
-/// `env_file` reads the project `.env`, as Docker does).
+/// `env_file` reads the project `.env`, as Docker does). A value over [`MAX_VALUE_BYTES`] or
+/// a total over [`MAX_TOTAL_BYTES`] (counted in `spent`) is refused.
 pub(super) fn parse_dotenv_with(
     text: &str,
     outer: &dyn Fn(&str) -> Option<String>,
-) -> BTreeMap<String, String> {
+    spent: &mut usize,
+    unresolved: &Unresolved,
+) -> Result<BTreeMap<String, String>, TooMuch> {
     let mut out: BTreeMap<String, String> = BTreeMap::new();
     for line in text.lines() {
         let line = line.trim();
@@ -145,25 +222,41 @@ pub(super) fn parse_dotenv_with(
             continue;
         }
         let rest = rest.trim_start();
+        let lookup = |n: &str| {
+            out.get(n).cloned().or_else(|| outer(n)).or_else(|| {
+                unresolved.record(n);
+                None
+            })
+        };
         let value = if let Some(r) = rest.strip_prefix('\'') {
             r.split('\'').next().unwrap_or("").to_owned()
         } else if let Some(r) = rest.strip_prefix('"') {
-            let raw = unescape_double(r);
-            interpolate(&raw, &|n| out.get(n).cloned().or_else(|| outer(n)), 0)
+            expand(&unescape_double(r), &lookup, spent)?
         } else {
             let cut = rest
                 .match_indices('#')
                 .find(|(i, _)| *i == 0 || rest[..*i].ends_with(char::is_whitespace))
                 .map_or(rest, |(i, _)| &rest[..i]);
-            interpolate(
-                cut.trim_end(),
-                &|n| out.get(n).cloned().or_else(|| outer(n)),
-                0,
-            )
+            expand(cut.trim_end(), &lookup, spent)?
         };
         out.insert(key.to_owned(), value);
     }
-    out
+    Ok(out)
+}
+
+/// Interpolate `s`, refusing a result over the budgets.
+pub(super) fn expand(
+    s: &str,
+    vars: &dyn Fn(&str) -> Option<String>,
+    spent: &mut usize,
+) -> Result<String, TooMuch> {
+    let over = Cell::new(false);
+    let r = interpolate_capped(s, vars, 0, &over);
+    *spent = spent.saturating_add(r.len());
+    if over.get() || r.len() > MAX_VALUE_BYTES || *spent > MAX_TOTAL_BYTES {
+        return Err(TooMuch);
+    }
+    Ok(r)
 }
 
 /// The text of a double-quoted `.env` value up to the closing quote, escapes resolved.
@@ -191,8 +284,12 @@ fn unescape_double(r: &str) -> String {
 pub(super) fn parse_env_file(
     text: &str,
     outer: &dyn Fn(&str) -> Option<String>,
-) -> Vec<(String, String)> {
-    parse_dotenv_with(text, outer).into_iter().collect()
+    spent: &mut usize,
+    unresolved: &Unresolved,
+) -> Result<Vec<(String, String)>, TooMuch> {
+    Ok(parse_dotenv_with(text, outer, spent, unresolved)?
+        .into_iter()
+        .collect())
 }
 
 /// Replace `$$`, `$VAR`, `${VAR}`, `${VAR:-default}`, `${VAR-default}`, `${VAR:+alt}`,
@@ -200,6 +297,17 @@ pub(super) fn parse_env_file(
 /// becomes `{{VAR}}`: a Rigel variable the person fills in. The process environment is
 /// never read.
 pub fn interpolate(s: &str, vars: &dyn Fn(&str) -> Option<String>, depth: u8) -> String {
+    interpolate_capped(s, vars, depth, &Cell::new(false))
+}
+
+/// [`interpolate`] that stops growing its result past [`MAX_VALUE_BYTES`] and says so in
+/// `over`.
+fn interpolate_capped(
+    s: &str,
+    vars: &dyn Fn(&str) -> Option<String>,
+    depth: u8,
+    over: &Cell<bool>,
+) -> String {
     if depth > 8 || !s.contains('$') {
         return s.to_owned();
     }
@@ -207,6 +315,10 @@ pub fn interpolate(s: &str, vars: &dyn Fn(&str) -> Option<String>, depth: u8) ->
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
     while i < chars.len() {
+        if out.len() > MAX_VALUE_BYTES {
+            over.set(true);
+            break;
+        }
         if chars[i] != '$' {
             out.push(chars[i]);
             i += 1;
@@ -220,7 +332,7 @@ pub fn interpolate(s: &str, vars: &dyn Fn(&str) -> Option<String>, depth: u8) ->
             Some('{') => match closing_brace(&chars, i + 2) {
                 Some(end) => {
                     let inner: String = chars[i + 2..end].iter().collect();
-                    out.push_str(&expand_braced(&inner, vars, depth));
+                    out.push_str(&expand_braced(&inner, vars, depth, over));
                     i = end + 1;
                 }
                 None => {
@@ -274,7 +386,12 @@ fn closing_brace(chars: &[char], from: usize) -> Option<usize> {
     None
 }
 
-fn expand_braced(inner: &str, vars: &dyn Fn(&str) -> Option<String>, depth: u8) -> String {
+fn expand_braced(
+    inner: &str,
+    vars: &dyn Fn(&str) -> Option<String>,
+    depth: u8,
+    over: &Cell<bool>,
+) -> String {
     let name_end = inner
         .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .unwrap_or(inner.len());
@@ -285,7 +402,7 @@ fn expand_braced(inner: &str, vars: &dyn Fn(&str) -> Option<String>, depth: u8) 
     let value = vars(name);
     let non_empty = value.as_deref().is_some_and(|v| !v.is_empty());
     let unresolved = || format!("{{{{{name}}}}}");
-    let arg = |n: usize| interpolate(&op[n..], vars, depth + 1);
+    let arg = |n: usize| interpolate_capped(&op[n..], vars, depth + 1, over);
     match op {
         "" => value.unwrap_or_else(unresolved),
         _ if op.starts_with(":-") => {
@@ -323,17 +440,31 @@ fn expand_braced(inner: &str, vars: &dyn Fn(&str) -> Option<String>, depth: u8) 
 }
 
 /// Interpolate every string value of `v` (not the keys).
-pub(super) fn interpolate_tree(v: &mut Value, vars: &dyn Fn(&str) -> Option<String>) {
+pub(super) fn interpolate_tree(
+    v: &mut Value,
+    vars: &dyn Fn(&str) -> Option<String>,
+    spent: &mut usize,
+) -> Result<(), TooMuch> {
     match v {
         Value::String(s) => {
             if s.contains('$') {
-                *s = interpolate(s, vars, 0);
+                let mut old = std::mem::replace(s, expand(s, vars, spent)?);
+                wipe(&mut old);
             }
         }
-        Value::Array(a) => a.iter_mut().for_each(|x| interpolate_tree(x, vars)),
-        Value::Object(o) => o.values_mut().for_each(|x| interpolate_tree(x, vars)),
+        Value::Array(a) => {
+            for x in a {
+                interpolate_tree(x, vars, spent)?;
+            }
+        }
+        Value::Object(o) => {
+            for x in o.values_mut() {
+                interpolate_tree(x, vars, spent)?;
+            }
+        }
         _ => {}
     }
+    Ok(())
 }
 
 /// A scalar as text (numbers and booleans too); `None` for null, lists and maps.
@@ -462,9 +593,33 @@ mod tests {
     }
 
     #[test]
+    fn exponential_dotenv_chains_are_refused_not_expanded() {
+        let mut text = String::from("A0=xxxxxxxxxxxxxxxx\n");
+        for i in 1..40 {
+            text.push_str(&format!("A{i}=${{A{}}}${{A{}}}\n", i - 1, i - 1));
+        }
+        let t = std::time::Instant::now();
+        assert!(parse_dotenv(&text, &mut 0, &Unresolved::default()).is_err());
+        assert!(t.elapsed() < std::time::Duration::from_secs(2));
+        // Many references to one big value stay under the total budget or are refused.
+        let big = "y".repeat(60 << 10);
+        let mut text = format!("B={big}\n");
+        for i in 0..200 {
+            text.push_str(&format!("C{i}=${{B}}\n"));
+        }
+        assert!(parse_dotenv(&text, &mut 0, &Unresolved::default()).is_err());
+    }
+
+    #[test]
     fn env_files_see_the_outer_variables() {
         let outer = |n: &str| (n == "P").then(|| "from-dotenv".to_owned());
-        let m = parse_dotenv_with("A=${P}\nB=${Q:-d}\n", &outer);
+        let m = parse_dotenv_with(
+            "A=${P}\nB=${Q:-d}\n",
+            &outer,
+            &mut 0,
+            &Unresolved::default(),
+        )
+        .unwrap();
         assert_eq!(m["A"], "from-dotenv");
         assert_eq!(m["B"], "d");
     }
@@ -473,7 +628,10 @@ mod tests {
     fn dotenv_reads_quotes_comments_and_references() {
         let m = parse_dotenv(
             "# c\nA=1\nexport B = two # note\nC=\"x y\\n$A\"\nD='lit $A'\nE=a#b\nbad line\nF=${A}${B}\n",
-        );
+            &mut 0,
+            &Unresolved::default(),
+        )
+        .unwrap();
         assert_eq!(m["A"], "1");
         assert_eq!(m["B"], "two");
         assert_eq!(m["C"], "x y\n1");

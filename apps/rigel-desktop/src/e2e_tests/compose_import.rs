@@ -39,8 +39,10 @@ services:
       KAFKA_CFG_ADVERTISED_LISTENERS: EXTERNAL://localhost:9094
 "#;
 
-fn project(files: &[(&str, &str)]) -> PathBuf {
-    let root = tempfile::tempdir().unwrap().keep();
+/// A project folder; the `TempDir` must stay alive as long as the test uses it.
+fn project(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
     crate::test_project::make_bare(&root);
     std::fs::create_dir_all(root.join("environments")).unwrap();
     std::fs::write(root.join("environments/dev.toml"), "name = \"dev\"\n").unwrap();
@@ -49,7 +51,7 @@ fn project(files: &[(&str, &str)]) -> PathBuf {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, text).unwrap();
     }
-    root
+    (tmp, root)
 }
 
 fn open(cx: &mut TestAppContext, root: PathBuf) -> (Entity<ConnWindow>, &mut VisualTestContext) {
@@ -106,7 +108,7 @@ fn read(root: &Path, rel: &str) -> String {
 /// The preview lists every service: known ones ticked, unknown ones greyed and never ticked.
 #[gpui::test]
 fn the_preview_lists_known_and_unknown_services(cx: &mut TestAppContext) {
-    let root = project(&[("compose.yaml", COMPOSE)]);
+    let (_tmp, root) = project(&[("compose.yaml", COMPOSE)]);
     let (win, vcx) = open(cx, root);
     start(&win, vcx);
     let rows = win.read_with(vcx, |w, _| w.compose_rows());
@@ -129,7 +131,7 @@ fn the_preview_lists_known_and_unknown_services(cx: &mut TestAppContext) {
 /// Adding writes the files and the vault entry; no file holds the password.
 #[gpui::test]
 fn adding_writes_files_and_stores_the_password_in_the_vault(cx: &mut TestAppContext) {
-    let root = project(&[("compose.yaml", COMPOSE)]);
+    let (_tmp, root) = project(&[("compose.yaml", COMPOSE)]);
     let (win, vcx) = open(cx, root.clone());
     start(&win, vcx);
     click(vcx, "compose-create");
@@ -254,7 +256,7 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
 /// Cancel drops everything read, the `.env` choice included.
 #[gpui::test]
 fn cancel_forgets_the_files_and_the_env_choice(cx: &mut TestAppContext) {
-    let root = project(&[("compose.yaml", COMPOSE)]);
+    let (_tmp, root) = project(&[("compose.yaml", COMPOSE)]);
     let (win, vcx) = open(cx, root);
     start(&win, vcx);
     assert!(win.read_with(vcx, |w, _| w.compose_holds_values()));
@@ -266,7 +268,7 @@ fn cancel_forgets_the_files_and_the_env_choice(cx: &mut TestAppContext) {
 /// A name that exists is refused where it is typed and nothing is written.
 #[gpui::test]
 fn a_name_that_clashes_is_refused(cx: &mut TestAppContext) {
-    let root = project(&[
+    let (_tmp, root) = project(&[
         ("compose.yaml", COMPOSE),
         (
             "connections/messaging/db.toml",

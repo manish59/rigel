@@ -119,6 +119,22 @@ pub trait SecretStore: Send + Sync {
     fn set(&self, key: &SecretKey, value: &str) -> Result<()>;
     /// Remove a secret; removing a missing one is not an error.
     fn delete(&self, key: &SecretKey) -> Result<()>;
+    /// Whether a secret with this key exists, the name compared without regard to ASCII case.
+    /// The default asks [`SecretStore::get`] (and so copies the value); stores override it to
+    /// answer without handing the value out.
+    fn contains(&self, key: &SecretKey) -> Result<bool> {
+        Ok(self.get(key)?.is_some())
+    }
+    /// Store a secret only when no secret of that name (ASCII case ignored) exists: `Ok(true)`
+    /// when stored, `Ok(false)` when one was already there (left as it was). Stores make the
+    /// check and the write one step; the default does not (a race is possible).
+    fn set_new(&self, key: &SecretKey, value: &str) -> Result<bool> {
+        if self.contains(key)? {
+            return Ok(false);
+        }
+        self.set(key, value)?;
+        Ok(true)
+    }
     /// Drop anything cached for a project scope (call when a project closes).
     fn invalidate(&self, _scope: &str) {}
     /// Forget a remembered "key unavailable" failure so the next call asks the OS again.
@@ -171,6 +187,23 @@ impl SecretStore for MemoryStore {
         map.remove(key);
         Ok(())
     }
+    fn contains(&self, key: &SecretKey) -> Result<bool> {
+        let map = self.0.lock().map_err(|_| SecretError::Poisoned)?;
+        Ok(map.keys().any(|k| same_key(k, key)))
+    }
+    fn set_new(&self, key: &SecretKey, value: &str) -> Result<bool> {
+        let mut map = self.0.lock().map_err(|_| SecretError::Poisoned)?;
+        if map.keys().any(|k| same_key(k, key)) {
+            return Ok(false);
+        }
+        map.insert(key.clone(), value.to_owned());
+        Ok(true)
+    }
+}
+
+/// The same scope and environment and a name that differs at most in ASCII case.
+fn same_key(a: &SecretKey, b: &SecretKey) -> bool {
+    a.scope == b.scope && a.environment == b.environment && a.name.eq_ignore_ascii_case(&b.name)
 }
 
 /// Fill secret variables whose value is blank from the store into `out`.
@@ -336,6 +369,26 @@ mod tests {
         );
         let dev = s.get(&SecretKey::new("c", Some("dev"), "t")).unwrap();
         assert_eq!(dev.as_deref(), Some("d"));
+    }
+
+    #[test]
+    fn set_new_never_replaces_and_ignores_name_case() {
+        let m = MemoryStore::new();
+        let k = SecretKey::new("p", None, "DB_PASSWORD");
+        assert!(m.set_new(&k, "first").unwrap());
+        assert!(
+            !m.set_new(&SecretKey::new("p", None, "db_password"), "second")
+                .unwrap()
+        );
+        assert!(
+            m.contains(&SecretKey::new("p", None, "Db_Password"))
+                .unwrap()
+        );
+        assert!(
+            !m.contains(&SecretKey::new("other", None, "DB_PASSWORD"))
+                .unwrap()
+        );
+        assert_eq!(m.get(&k).unwrap().as_deref(), Some("first"));
     }
 
     #[test]

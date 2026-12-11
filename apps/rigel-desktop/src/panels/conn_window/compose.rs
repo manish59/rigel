@@ -69,21 +69,23 @@ struct VaultSink {
 }
 
 impl SecretSink for VaultSink {
-    fn put(&mut self, name: &str, value: &str) -> Result<(), String> {
+    fn put_new(&mut self, name: &str, value: &str) -> Result<bool, String> {
         self.store
-            .set(&SecretKey::new(&self.scope, None, name), value)
+            .set_new(&SecretKey::new(&self.scope, None, name), value)
             .map_err(|e| e.to_string())
     }
 
-    fn exists(&self, name: &str) -> bool {
-        // When the vault cannot be asked, assume the name is taken (never overwrite).
+    fn exists(&self, name: &str) -> Result<bool, String> {
+        // Asks without taking the value out of the vault.
         self.store
-            .get(&SecretKey::new(&self.scope, None, name))
-            .map_or(true, |v| v.is_some())
+            .contains(&SecretKey::new(&self.scope, None, name))
+            .map_err(|e| e.to_string())
     }
 
-    fn forget(&mut self, name: &str) {
-        let _ = self.store.delete(&SecretKey::new(&self.scope, None, name));
+    fn forget(&mut self, name: &str) -> Result<(), String> {
+        self.store
+            .delete(&SecretKey::new(&self.scope, None, name))
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -92,7 +94,8 @@ impl SecretSink for VaultSink {
 /// (docs/host-aliases.md).
 fn needs_alias(r: &Row) -> Option<String> {
     r.svc.found.as_ref()?;
-    (r.host == HostChoice::ServiceName).then(|| r.svc.service.clone())
+    (r.host == HostChoice::ServiceName && compose::is_service_host(&r.svc.service))
+        .then(|| r.svc.service.clone())
 }
 
 /// A file's name for display: no folders.
@@ -125,6 +128,9 @@ impl ConnWindow {
         let Some(root) = self.here.as_ref().map(|h| h.root.clone()) else {
             return;
         };
+        if self.composing_write() {
+            return;
+        }
         self.close_editors(cx);
         self.note = None;
         self.picking = false;
@@ -180,8 +186,16 @@ impl ConnWindow {
         self.file_gen
     }
 
+    /// The connections are being written: nothing else may change the screen.
+    fn composing_write(&self) -> bool {
+        self.compose.as_ref().is_some_and(|c| c.writing)
+    }
+
     /// Ask for a compose file.
     pub fn choose_compose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composing_write() {
+            return;
+        }
         let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
@@ -205,6 +219,9 @@ impl ConnWindow {
 
     /// Ask for a `.env` file (any file, anywhere; it is only read).
     pub fn choose_dotenv(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composing_write() {
+            return;
+        }
         let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
@@ -229,13 +246,22 @@ impl ConnWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.set_env_source(path.map_or(EnvSource::Nothing, EnvSource::File), window, cx);
+    }
+
+    /// Use the `.env` beside the compose file again.
+    pub fn use_env_beside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_env_source(EnvSource::Beside, window, cx);
+    }
+
+    fn set_env_source(&mut self, env: EnvSource, window: &mut Window, cx: &mut Context<Self>) {
         let Some(c) = self.compose.as_mut() else {
             return;
         };
         if c.writing {
             return;
         }
-        c.env = path.map_or(EnvSource::Nothing, EnvSource::File);
+        c.env = env;
         if let Some(file) = c.file.clone() {
             self.open_compose(file, window, cx);
         } else {
@@ -245,6 +271,9 @@ impl ConnWindow {
 
     /// Read `path` (off the UI thread) and show its services.
     pub fn open_compose(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composing_write() {
+            return;
+        }
         let generation = self.bump_compose();
         if let Some(c) = self.compose.as_mut() {
             c.busy = true;
@@ -442,8 +471,13 @@ impl ConnWindow {
             };
             this.update(cx, |this, cx| {
                 // Cancel is off while writing, so the screen is normally still the same.
-                // Either way the files exist now: list them and say what happened.
+                // Either way the files exist now: list them and say what happened. The
+                // screen is only closed when it is still the one that wrote.
                 let same = this.compose_gen() == generation && this.compose.is_some();
+                if let Some(c) = this.compose.as_mut() {
+                    c.busy = false;
+                    c.writing = false;
+                }
                 match r {
                     Ok(w) => {
                         let mut text = format!(
@@ -461,15 +495,13 @@ impl ConnWindow {
                             text.push(' ');
                             text.push_str(m);
                         }
-                        if this.compose.take().is_some() {
+                        if same && this.compose.take().is_some() {
                             cx.emit(ConnWindowEvent::Editor(false));
                         }
                         this.note = Some((true, text));
                     }
                     Err(e) => {
                         if same && let Some(c) = this.compose.as_mut() {
-                            c.busy = false;
-                            c.writing = false;
                             c.error = Some(e);
                         } else {
                             this.note = Some((false, e));
@@ -560,6 +592,7 @@ impl ConnWindow {
                         false,
                         p,
                     )
+                    .when(c.writing, |b| b.opacity(0.4))
                     .on_click(cx.listener(|this, _, window, cx| this.choose_compose(window, cx))),
                 ),
             )
@@ -575,6 +608,7 @@ impl ConnWindow {
                             false,
                             p,
                         )
+                        .when(c.writing, |b| b.opacity(0.4))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.choose_dotenv(window, cx)),
                         ),
@@ -589,10 +623,26 @@ impl ConnWindow {
                             false,
                             p,
                         )
+                        .when(c.writing, |b| b.opacity(0.4))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.use_dotenv(None, window, cx)),
                         ),
-                    ),
+                    )
+                    .children((c.env != EnvSource::Beside).then(|| {
+                        button(
+                            "compose-env-beside",
+                            "Use the .env beside it",
+                            None,
+                            BtnKind::Ghost,
+                            BtnSize::Sm,
+                            false,
+                            p,
+                        )
+                        .when(c.writing, |b| b.opacity(0.4))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.use_env_beside(window, cx)),
+                        )
+                    })),
             );
         let others: Vec<String> = c
             .also_read
@@ -767,7 +817,9 @@ impl ConnWindow {
             );
         }
         let mut facts = Vec::new();
-        if let Some(u) = &f.user {
+        if f.product == compose::Product::Minio {
+            facts.push("access key \u{2192} saved to vault".to_owned());
+        } else if let Some(u) = &f.user {
             facts.push(format!("user {u}"));
         }
         if let Some(d) = &f.database {
