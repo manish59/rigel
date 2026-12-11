@@ -160,14 +160,31 @@ the title bar's Save all count shows only while something is unsaved).
   `[validation]` table in the file. Code: `panels/request/validation.rs`.
 - **Manual step.** New item > "Manual step" creates `<name>.manual.toml`. Opening it shows
   `panels/manual.rs` instead of the request bar and panels: name, Instructions and the
-  Validation panel. Send is off for it; a tester does the step when a protocol runs (V5b).
+  Validation panel. Send is off for it; a tester does the step when a protocol runs (see Protocol runs below).
 - **Requirements screen.** Project menu > "Requirements..." (or the command palette,
   "Requirements: list and traceability"). `panels/requirements/`: a table you can add, edit
   (the id is fixed once created) and delete, written with `save_requirements`; beside it the
-  traceability of each requirement (its tests, click to open; status "Untested" or "Not run",
-  there are no results yet) and the problems from `rigel_assure::trace`. The files are read
+  traceability of each requirement (its tests, click to open; status "Untested", "Not run",
+  "Passed" or "Failed" from the latest protocol run, labeled with its time) and the problems from `rigel_assure::trace`. The files are read
   and written off the UI thread when the screen opens, after each change and on Refresh.
-- QA: suite V (`qa/v.rs`), `scripts/qa/run.sh V1.1 V1.2`.
+- **Protocol runs** (`panels/requirements/protocol_ui.rs`, view model in `evidence.rs`).
+  "Run protocol" in the Requirements header (or the palette, "Protocol: run") opens a card:
+  Environment (the current one preselected), Tester (required, remembered in
+  `protocol-tester.txt` in the config folder) and an optional folder. It warns when the
+  project is not trusted (a "Trust this project" button uses the app's own trust flow and the
+  run stays off until then), when the run will be a dry run (git state read off the UI thread,
+  with the reason) and when the environment is production (read-only). The run happens off
+  the UI thread (`rigel_assure::protocol::run_protocol`, trust Full) and opens the evidence:
+  a verdict banner (PASS, FAIL, INCOMPLETE: N manual pending, DRY RUN: NOT EVIDENCE with the
+  reason), the folder with Open folder, the fingerprint with Copy, Verify, steps grouped
+  Automated and Manual (result chip, verified ids, expected, actual), deviations and the
+  setup steps (collapsed). A pending manual step shows its instructions, a comment, Attach
+  screenshot and Pass / Fail; Record calls `sign_step` on a blocking thread, then the step is
+  locked and the view shows the returned record. Errors (already recorded, changed folder,
+  lock held) show under the step. "Past runs" lists `.rigel/evidence/*` (newest first, with
+  the verdict); clicking one opens it with the same view, so pending steps can still be signed.
+  Not yet in the app: the governance policy hook and websocket / gRPC steps (the CLI has both).
+- QA: suite V (`qa/v.rs`), `scripts/qa/run.sh V1.1 V1.2 V2.1`.
 
 ## Real vs placeholder
 

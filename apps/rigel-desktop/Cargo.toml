@@ -80,6 +80,7 @@ futures-util.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+wiremock.workspace = true
 rigel-testkit = { path = "../../crates/rigel-testkit" }
 gpui = { version = "=0.2.2", default-features = false, features = ["font-kit", "wayland", "x11", "runtime_shaders", "test-support"] }
 

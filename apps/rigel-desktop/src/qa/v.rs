@@ -22,6 +22,11 @@ pub fn cases() -> Vec<Case> {
             "Manual step: new item, instructions, validation, save",
             v1_2
         ),
+        (
+            "V2.1",
+            "Protocol: run, sign a manual step, verify the evidence",
+            v2_1
+        ),
     ]
 }
 
@@ -199,4 +204,87 @@ async fn v1_2(q: &mut Qa, cx: &mut AsyncWindowContext) {
     q.contains("with the requirement id", &file, "REQ-007");
     q.contains("and the instructions", &file, "Open the dashboard");
     q.contains("as a manual step", &file, "manual");
+}
+
+/// The evidence on screen: pending steps, and the index of the manual step.
+fn on_screen(q: &mut Qa, cx: &mut AsyncWindowContext) -> Option<(usize, Option<usize>)> {
+    q.read(cx, |v, cx| {
+        v.tools
+            .requirements
+            .read(cx)
+            .shown_evidence()
+            .map(|e| (e.pending(), e.steps.iter().position(|s| s.is_manual())))
+    })
+    .flatten()
+}
+
+async fn v2_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
+    setup_items(q);
+    q.open_collection(cx).await;
+    let root = project_root(q, cx);
+    let text = "[[requirement]]\nid = \"REQ-001\"\ntext = \"Totals on the dashboard are correct.\"\nrisk = \"high\"\n";
+    if let Err(e) = std::fs::write(root.join("requirements.toml"), text) {
+        q.fail(format!("setup: requirements.toml: {e}"));
+        return;
+    }
+    if !q.palette(cx, "Protocol: run").await {
+        return;
+    }
+    q.wait(cx, "the run card", 15, |v, cx| {
+        v.tools.open == Some(crate::panels::host::Tool::Requirements)
+            && v.tools.requirements.read(cx).data().reqs.len() == 1
+    })
+    .await;
+    sleep(cx, 500).await;
+    if !q.shown(cx, "pr-start").await {
+        q.fail("the Run protocol card did not open".to_owned());
+        return;
+    }
+    q.click(cx, "pr-tester").await;
+    q.type_text(cx, "Ada Tester");
+    sleep(cx, 300).await;
+    // An untrusted project is asked to trust first (the app's own trust decision).
+    if q.shown(cx, "pr-trust").await {
+        q.shot(cx, "untrusted").await;
+        q.click(cx, "pr-trust").await;
+        sleep(cx, 600).await;
+    }
+    q.shot(cx, "card").await;
+    q.click(cx, "pr-start").await;
+    q.wait(cx, "the evidence", 60, |v, cx| {
+        v.tools.requirements.read(cx).shown_evidence().is_some()
+    })
+    .await;
+    sleep(cx, 500).await;
+    q.shot(cx, "evidence").await;
+    let Some((pending, Some(ix))) = on_screen(q, cx) else {
+        q.fail("the run has no manual step".to_owned());
+        return;
+    };
+    q.eq("one manual step is pending", pending, 1);
+    q.click(cx, &format!("step-pass-{ix}")).await;
+    q.wait(cx, "the step to be recorded", 20, |v, cx| {
+        v.tools
+            .requirements
+            .read(cx)
+            .shown_evidence()
+            .is_some_and(|e| e.pending() == 0)
+    })
+    .await;
+    sleep(cx, 400).await;
+    q.shot(cx, "signed").await;
+    q.click(cx, "ev-verify").await;
+    q.wait(cx, "the verification", 20, |v, cx| {
+        v.tools.requirements.read(cx).verified() == Some(true)
+    })
+    .await;
+    sleep(cx, 300).await;
+    q.shot(cx, "verified").await;
+    q.click(cx, "proto-back").await;
+    sleep(cx, 800).await;
+    q.shot(cx, "traceability").await;
+    let runs = q
+        .read(cx, |v, cx| v.tools.requirements.read(cx).data().runs.len())
+        .unwrap_or(0);
+    q.eq("the run is listed as a past run", runs, 1);
 }

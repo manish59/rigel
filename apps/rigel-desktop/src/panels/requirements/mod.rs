@@ -1,8 +1,14 @@
 //! Requirements: the project's `requirements.toml` as a table you can edit, and the
 //! traceability of each requirement (which tests verify it, and whether it is covered).
-//! There are no run results here yet, so a tested requirement reads "Not run" (ADR 0041).
+//! A tested requirement shows the result of the latest protocol run (or "Not run" before
+//! one). "Run protocol" runs the tests, collects manual steps and shows the evidence
+//! (ADR 0041; `protocol_ui.rs`).
 
+pub mod evidence;
 pub mod model;
+mod protocol_ui;
+
+pub use protocol_ui::{EnvChoice, ProtocolCtx};
 
 use std::path::PathBuf;
 
@@ -21,6 +27,8 @@ use model::{Loaded, Place};
 pub enum RequirementsEvent {
     /// Open a test item (top-level folder below the project root, path inside it).
     Open(Place),
+    /// The user asked to trust the project (a protocol run needs it).
+    Trust,
 }
 
 impl EventEmitter<RequirementsEvent> for RequirementsView {}
@@ -47,6 +55,12 @@ pub struct RequirementsView {
     generation: u64,
     /// The last save or delete failed: why.
     error: Option<String>,
+    /// Environments and trust of the open project (for "Run protocol").
+    ctx: ProtocolCtx,
+    /// What is shown: the requirements, the run card or the evidence of a run.
+    screen: protocol_ui::Screen,
+    /// The tester's name, shared by the run card and the manual steps.
+    tester: Option<Entity<InputState>>,
 }
 
 impl RequirementsView {
@@ -60,6 +74,9 @@ impl RequirementsView {
             confirm_delete: None,
             generation: 0,
             error: None,
+            ctx: ProtocolCtx::default(),
+            screen: protocol_ui::Screen::Main,
+            tester: None,
         }
     }
 
@@ -69,6 +86,7 @@ impl RequirementsView {
             self.data = Loaded::default();
             self.form = None;
             self.confirm_delete = None;
+            self.screen = protocol_ui::Screen::Main;
         }
         self.project = root;
         self.error = None;
@@ -245,6 +263,9 @@ fn heading(text: &str, p: Palette) -> gpui::Div {
 
 impl Render for RequirementsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !matches!(self.screen, protocol_ui::Screen::Main) {
+            return self.render_protocol(window, cx);
+        }
         let p = pal(cx);
         let rows = model::rows(&self.data);
         let untested = rows
@@ -286,6 +307,19 @@ impl Render for RequirementsView {
             .child(
                 icon_btn("req-refresh", "@refresh-cw", "Read the files again", p)
                     .on_click(cx.listener(|t, _, _, cx| t.reload(cx))),
+            )
+            .child(
+                button(
+                    "proto-run",
+                    "Run protocol",
+                    Some("play"),
+                    BtnKind::Secondary,
+                    BtnSize::Md,
+                    false,
+                    p,
+                )
+                .when(self.project.is_none(), |d| d.opacity(0.5))
+                .on_click(cx.listener(|t, _, w, cx| t.open_run_dialog(w, cx))),
             )
             .child(
                 button(
@@ -436,6 +470,14 @@ impl Render for RequirementsView {
         // Right: traceability and problems.
         let mut right = div().flex().flex_col().gap(s(8.)).p(s(14.));
         right = right.child(heading("Traceability", p));
+        if let Some(l) = &self.data.run_label {
+            right = right.child(
+                div()
+                    .text_size(s(font::XS))
+                    .text_color(p.c(p.faint))
+                    .child(l.clone()),
+            );
+        }
         if rows.is_empty() {
             right = right.child(
                 div()
@@ -487,6 +529,7 @@ impl Render for RequirementsView {
             right = right.child(card);
         }
 
+        right = right.child(self.render_past_runs(p, cx));
         let problems = &self.data.trace.problems;
         right = right.child(div().mt(s(8.)).child(heading("Problems", p)));
         if problems.is_empty() {
@@ -571,6 +614,7 @@ impl Render for RequirementsView {
                         right,
                     ))),
             )
+            .into_any_element()
     }
 }
 
