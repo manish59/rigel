@@ -408,9 +408,9 @@ fn write_examples(root: &Path) -> Result<(), WorkspaceError> {
     get.seq = 1;
     get.params = vec![rigel_model::KeyValue::new("hello", "world")];
     get.scripts.tests = js(r#"
-pm.test("status is 200", () => pm.response.to.have.status(200));
-pm.test("echoes the query", () => {
-  pm.expect(pm.response.json().args).to.deep.equal({ hello: "world" });
+rigel.test("status is 200", () => rigel.response.to.have.status(200));
+rigel.test("echoes the query", () => {
+  rigel.expect(rigel.response.json().args).to.deep.equal({ hello: "world" });
 });
 "#);
     save_request(&root.join("examples/get.req.toml"), &get)?;
@@ -420,10 +420,10 @@ pm.test("echoes the query", () => {
     post.body = Body::Json {
         text: "{\n  \"id\": \"{{$guid}}\",\n  \"user\": \"{{user}}\"\n}\n".into(),
     };
-    post.scripts.pre_request = js(r#"pm.environment.set("user", "ada");"#);
+    post.scripts.pre_request = js(r#"rigel.environment.set("user", "ada");"#);
     post.scripts.tests = js(r#"
-pm.test("server received our JSON", () => {
-  pm.expect(pm.response.json().json.user).to.equal("ada");
+rigel.test("server received our JSON", () => {
+  rigel.expect(rigel.response.json().json.user).to.equal("ada");
 });
 "#);
     save_request(&root.join("examples/post.req.toml"), &post)?;

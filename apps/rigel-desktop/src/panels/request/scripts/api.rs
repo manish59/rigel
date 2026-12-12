@@ -1,6 +1,8 @@
-//! Static `pm.*` API surface and the completion provider over it.
+//! Static `rigel.*` API surface and the completion provider over it.
 //!
-//! The list mirrors what `rigel-script`'s prelude exposes. A test checks that
+//! The list is written with `rigel.`, Rigel's own name for the scripting API;
+//! typing `pm.` (the Postman alias of the same object) completes the same list
+//! spelled with `pm.`. The list mirrors what `rigel-script`'s prelude exposes. A test checks that
 //! every member name still appears in the prelude sources, so the list cannot
 //! silently drift.
 
@@ -23,88 +25,88 @@ const fn it(label: &'static str, insert: &'static str, detail: &'static str) -> 
     }
 }
 
-/// Every completable symbol, in display order for ties.
+/// Every completable symbol, in display order for ties (spelled with `rigel.`).
 #[rustfmt::skip]
 pub const API: &[ApiItem] = &[
-    it("pm.test", "pm.test(\"\", () => {\n  \n});", "Define a test"),
-    it("pm.test.skip", "pm.test.skip(\"\")", "Record a skipped test"),
-    it("pm.expect", "pm.expect()", "Chai-style assertion"),
-    it("pm.environment.get", "pm.environment.get(\"\")", "Read a value (environment or earlier steps)"),
-    it("pm.environment.set", "pm.environment.set(\"\", \"\")", "Pass a value to the next steps (not saved to the environment file)"),
-    it("pm.environment.unset", "pm.environment.unset(\"\")", "Forget a value passed from earlier steps"),
-    it("pm.environment.has", "pm.environment.has(\"\")", "Whether the value exists"),
-    it("pm.environment.clear", "pm.environment.clear()", "Forget the values passed from earlier steps"),
-    it("pm.environment.toObject", "pm.environment.toObject()", "All values as an object"),
-    it("pm.environment.replaceIn", "pm.environment.replaceIn(\"\")", "Resolve {{vars}} in a string"),
-    it("pm.environment.name", "pm.environment.name", "Active environment name"),
-    it("pm.globals.get", "pm.globals.get(\"\")", "Read a value (Postman alias; same lookup as pm.environment)"),
-    it("pm.globals.set", "pm.globals.set(\"\", \"\")", "Pass a value to the next steps (Postman alias)"),
-    it("pm.globals.unset", "pm.globals.unset(\"\")", "Forget a value passed from earlier steps (Postman alias)"),
-    it("pm.globals.has", "pm.globals.has(\"\")", "Whether the value exists (Postman alias)"),
-    it("pm.globals.clear", "pm.globals.clear()", "Forget the values set through this alias"),
-    it("pm.globals.toObject", "pm.globals.toObject()", "All values as an object (Postman alias)"),
-    it("pm.collectionVariables.get", "pm.collectionVariables.get(\"\")", "Read a value (Postman alias; same lookup as pm.environment)"),
-    it("pm.collectionVariables.set", "pm.collectionVariables.set(\"\", \"\")", "Pass a value to the next steps (Postman alias)"),
-    it("pm.collectionVariables.unset", "pm.collectionVariables.unset(\"\")", "Forget a value passed from earlier steps (Postman alias)"),
-    it("pm.collectionVariables.has", "pm.collectionVariables.has(\"\")", "Whether the value exists (Postman alias)"),
-    it("pm.collectionVariables.clear", "pm.collectionVariables.clear()", "Forget the values set through this alias"),
-    it("pm.collectionVariables.toObject", "pm.collectionVariables.toObject()", "All values as an object (Postman alias)"),
-    it("pm.variables.get", "pm.variables.get(\"\")", "Read a value (earlier steps, then the environment)"),
-    it("pm.variables.set", "pm.variables.set(\"\", \"\")", "Pass a value to the next steps"),
-    it("pm.variables.unset", "pm.variables.unset(\"\")", "Forget a value passed from earlier steps"),
-    it("pm.variables.has", "pm.variables.has(\"\")", "Whether the variable resolves"),
-    it("pm.variables.toObject", "pm.variables.toObject()", "All resolved variables"),
-    it("pm.variables.replaceIn", "pm.variables.replaceIn(\"\")", "Resolve {{vars}} in a string"),
-    it("pm.iterationData.get", "pm.iterationData.get(\"\")", "Read a data-file value"),
-    it("pm.iterationData.has", "pm.iterationData.has(\"\")", "Whether the data key exists"),
-    it("pm.iterationData.toObject", "pm.iterationData.toObject()", "The current data row"),
-    it("pm.iterationData.toJSON", "pm.iterationData.toJSON()", "The current data row"),
-    it("pm.request.method", "pm.request.method", "HTTP method (settable)"),
-    it("pm.request.url", "pm.request.url", "URL object (query, path helpers)"),
-    it("pm.request.url.query.get", "pm.request.url.query.get(\"\")", "Read a query parameter"),
-    it("pm.request.url.query.add", "pm.request.url.query.add({ key: \"\", value: \"\" })", "Add a query parameter"),
-    it("pm.request.url.query.upsert", "pm.request.url.query.upsert({ key: \"\", value: \"\" })", "Set or add a query parameter"),
-    it("pm.request.url.query.remove", "pm.request.url.query.remove(\"\")", "Remove a query parameter"),
-    it("pm.request.headers.get", "pm.request.headers.get(\"\")", "Read a request header"),
-    it("pm.request.headers.has", "pm.request.headers.has(\"\")", "Whether the header exists"),
-    it("pm.request.headers.add", "pm.request.headers.add({ key: \"\", value: \"\" })", "Add a request header"),
-    it("pm.request.headers.upsert", "pm.request.headers.upsert({ key: \"\", value: \"\" })", "Set or add a request header"),
-    it("pm.request.headers.remove", "pm.request.headers.remove(\"\")", "Remove a request header"),
-    it("pm.request.headers.toObject", "pm.request.headers.toObject()", "Headers as an object"),
-    it("pm.request.addHeader", "pm.request.addHeader({ key: \"\", value: \"\" })", "Add a request header"),
-    it("pm.request.removeHeader", "pm.request.removeHeader(\"\")", "Remove a request header"),
-    it("pm.request.body", "pm.request.body", "Request body (raw)"),
-    it("pm.request.body.update", "pm.request.body.update(\"\")", "Replace the raw body"),
-    it("pm.response.code", "pm.response.code", "Status code"),
-    it("pm.response.status", "pm.response.status", "Status text"),
-    it("pm.response.json", "pm.response.json()", "Parse the body as JSON"),
-    it("pm.response.text", "pm.response.text()", "Body as text"),
-    it("pm.response.responseTime", "pm.response.responseTime", "Time in milliseconds"),
-    it("pm.response.responseSize", "pm.response.responseSize", "Body size in bytes"),
-    it("pm.response.headers.get", "pm.response.headers.get(\"\")", "Read a response header"),
-    it("pm.response.headers.has", "pm.response.headers.has(\"\")", "Whether the header exists"),
-    it("pm.response.headers.toObject", "pm.response.headers.toObject()", "Headers as an object"),
-    it("pm.response.to.have.status", "pm.response.to.have.status(200)", "Assert the status code"),
-    it("pm.response.to.have.header", "pm.response.to.have.header(\"\")", "Assert a header exists"),
-    it("pm.response.to.be.ok", "pm.response.to.be.ok", "Status is 200"),
-    it("pm.response.to.be.success", "pm.response.to.be.success", "Status is 2xx"),
-    it("pm.response.to.be.clientError", "pm.response.to.be.clientError", "Status is 4xx"),
-    it("pm.response.to.be.serverError", "pm.response.to.be.serverError", "Status is 5xx"),
-    it("pm.response.to.be.json", "pm.response.to.be.json", "Body is valid JSON"),
-    it("pm.cookies.get", "pm.cookies.get(\"\")", "Read a cookie for the request URL"),
-    it("pm.cookies.has", "pm.cookies.has(\"\")", "Whether the cookie exists"),
-    it("pm.cookies.toObject", "pm.cookies.toObject()", "Cookies as an object"),
-    it("pm.cookies.jar", "pm.cookies.jar()", "Cookie jar (set, get, getAll, unset, clear)"),
-    it("pm.sendRequest", "pm.sendRequest(\"\", (err, res) => {\n  \n});", "Send an HTTP request from a script"),
-    it("pm.visualizer.set", "pm.visualizer.set(\"\", {})", "Render an HTML template with data"),
-    it("pm.info.eventName", "pm.info.eventName", "prerequest or test"),
-    it("pm.info.requestName", "pm.info.requestName", "Current request name"),
-    it("pm.info.requestId", "pm.info.requestId", "Current request path"),
-    it("pm.info.iteration", "pm.info.iteration", "Runner iteration index"),
-    it("pm.info.iterationCount", "pm.info.iterationCount", "Runner iteration count"),
-    it("pm.execution.skipRequest", "pm.execution.skipRequest()", "Skip sending this request"),
-    it("pm.execution.setNextRequest", "pm.execution.setNextRequest(\"\")", "Jump to another request"),
-    it("pm.require", "pm.require(\"\")", "Load a bundled library"),
+    it("rigel.test", "rigel.test(\"\", () => {\n  \n});", "Define a test"),
+    it("rigel.test.skip", "rigel.test.skip(\"\")", "Record a skipped test"),
+    it("rigel.expect", "rigel.expect()", "Chai-style assertion"),
+    it("rigel.environment.get", "rigel.environment.get(\"\")", "Read a value (environment or earlier steps)"),
+    it("rigel.environment.set", "rigel.environment.set(\"\", \"\")", "Pass a value to the next steps (not saved to the environment file)"),
+    it("rigel.environment.unset", "rigel.environment.unset(\"\")", "Forget a value passed from earlier steps"),
+    it("rigel.environment.has", "rigel.environment.has(\"\")", "Whether the value exists"),
+    it("rigel.environment.clear", "rigel.environment.clear()", "Forget the values passed from earlier steps"),
+    it("rigel.environment.toObject", "rigel.environment.toObject()", "All values as an object"),
+    it("rigel.environment.replaceIn", "rigel.environment.replaceIn(\"\")", "Resolve {{vars}} in a string"),
+    it("rigel.environment.name", "rigel.environment.name", "Active environment name"),
+    it("rigel.globals.get", "rigel.globals.get(\"\")", "Read a value (Postman alias; same lookup as rigel.environment)"),
+    it("rigel.globals.set", "rigel.globals.set(\"\", \"\")", "Pass a value to the next steps (Postman alias)"),
+    it("rigel.globals.unset", "rigel.globals.unset(\"\")", "Forget a value passed from earlier steps (Postman alias)"),
+    it("rigel.globals.has", "rigel.globals.has(\"\")", "Whether the value exists (Postman alias)"),
+    it("rigel.globals.clear", "rigel.globals.clear()", "Forget the values set through this alias"),
+    it("rigel.globals.toObject", "rigel.globals.toObject()", "All values as an object (Postman alias)"),
+    it("rigel.collectionVariables.get", "rigel.collectionVariables.get(\"\")", "Read a value (Postman alias; same lookup as rigel.environment)"),
+    it("rigel.collectionVariables.set", "rigel.collectionVariables.set(\"\", \"\")", "Pass a value to the next steps (Postman alias)"),
+    it("rigel.collectionVariables.unset", "rigel.collectionVariables.unset(\"\")", "Forget a value passed from earlier steps (Postman alias)"),
+    it("rigel.collectionVariables.has", "rigel.collectionVariables.has(\"\")", "Whether the value exists (Postman alias)"),
+    it("rigel.collectionVariables.clear", "rigel.collectionVariables.clear()", "Forget the values set through this alias"),
+    it("rigel.collectionVariables.toObject", "rigel.collectionVariables.toObject()", "All values as an object (Postman alias)"),
+    it("rigel.variables.get", "rigel.variables.get(\"\")", "Read a value (earlier steps, then the environment)"),
+    it("rigel.variables.set", "rigel.variables.set(\"\", \"\")", "Pass a value to the next steps"),
+    it("rigel.variables.unset", "rigel.variables.unset(\"\")", "Forget a value passed from earlier steps"),
+    it("rigel.variables.has", "rigel.variables.has(\"\")", "Whether the variable resolves"),
+    it("rigel.variables.toObject", "rigel.variables.toObject()", "All resolved variables"),
+    it("rigel.variables.replaceIn", "rigel.variables.replaceIn(\"\")", "Resolve {{vars}} in a string"),
+    it("rigel.iterationData.get", "rigel.iterationData.get(\"\")", "Read a data-file value"),
+    it("rigel.iterationData.has", "rigel.iterationData.has(\"\")", "Whether the data key exists"),
+    it("rigel.iterationData.toObject", "rigel.iterationData.toObject()", "The current data row"),
+    it("rigel.iterationData.toJSON", "rigel.iterationData.toJSON()", "The current data row"),
+    it("rigel.request.method", "rigel.request.method", "HTTP method (settable)"),
+    it("rigel.request.url", "rigel.request.url", "URL object (query, path helpers)"),
+    it("rigel.request.url.query.get", "rigel.request.url.query.get(\"\")", "Read a query parameter"),
+    it("rigel.request.url.query.add", "rigel.request.url.query.add({ key: \"\", value: \"\" })", "Add a query parameter"),
+    it("rigel.request.url.query.upsert", "rigel.request.url.query.upsert({ key: \"\", value: \"\" })", "Set or add a query parameter"),
+    it("rigel.request.url.query.remove", "rigel.request.url.query.remove(\"\")", "Remove a query parameter"),
+    it("rigel.request.headers.get", "rigel.request.headers.get(\"\")", "Read a request header"),
+    it("rigel.request.headers.has", "rigel.request.headers.has(\"\")", "Whether the header exists"),
+    it("rigel.request.headers.add", "rigel.request.headers.add({ key: \"\", value: \"\" })", "Add a request header"),
+    it("rigel.request.headers.upsert", "rigel.request.headers.upsert({ key: \"\", value: \"\" })", "Set or add a request header"),
+    it("rigel.request.headers.remove", "rigel.request.headers.remove(\"\")", "Remove a request header"),
+    it("rigel.request.headers.toObject", "rigel.request.headers.toObject()", "Headers as an object"),
+    it("rigel.request.addHeader", "rigel.request.addHeader({ key: \"\", value: \"\" })", "Add a request header"),
+    it("rigel.request.removeHeader", "rigel.request.removeHeader(\"\")", "Remove a request header"),
+    it("rigel.request.body", "rigel.request.body", "Request body (raw)"),
+    it("rigel.request.body.update", "rigel.request.body.update(\"\")", "Replace the raw body"),
+    it("rigel.response.code", "rigel.response.code", "Status code"),
+    it("rigel.response.status", "rigel.response.status", "Status text"),
+    it("rigel.response.json", "rigel.response.json()", "Parse the body as JSON"),
+    it("rigel.response.text", "rigel.response.text()", "Body as text"),
+    it("rigel.response.responseTime", "rigel.response.responseTime", "Time in milliseconds"),
+    it("rigel.response.responseSize", "rigel.response.responseSize", "Body size in bytes"),
+    it("rigel.response.headers.get", "rigel.response.headers.get(\"\")", "Read a response header"),
+    it("rigel.response.headers.has", "rigel.response.headers.has(\"\")", "Whether the header exists"),
+    it("rigel.response.headers.toObject", "rigel.response.headers.toObject()", "Headers as an object"),
+    it("rigel.response.to.have.status", "rigel.response.to.have.status(200)", "Assert the status code"),
+    it("rigel.response.to.have.header", "rigel.response.to.have.header(\"\")", "Assert a header exists"),
+    it("rigel.response.to.be.ok", "rigel.response.to.be.ok", "Status is 200"),
+    it("rigel.response.to.be.success", "rigel.response.to.be.success", "Status is 2xx"),
+    it("rigel.response.to.be.clientError", "rigel.response.to.be.clientError", "Status is 4xx"),
+    it("rigel.response.to.be.serverError", "rigel.response.to.be.serverError", "Status is 5xx"),
+    it("rigel.response.to.be.json", "rigel.response.to.be.json", "Body is valid JSON"),
+    it("rigel.cookies.get", "rigel.cookies.get(\"\")", "Read a cookie for the request URL"),
+    it("rigel.cookies.has", "rigel.cookies.has(\"\")", "Whether the cookie exists"),
+    it("rigel.cookies.toObject", "rigel.cookies.toObject()", "Cookies as an object"),
+    it("rigel.cookies.jar", "rigel.cookies.jar()", "Cookie jar (set, get, getAll, unset, clear)"),
+    it("rigel.sendRequest", "rigel.sendRequest(\"\", (err, res) => {\n  \n});", "Send an HTTP request from a script"),
+    it("rigel.visualizer.set", "rigel.visualizer.set(\"\", {})", "Render an HTML template with data"),
+    it("rigel.info.eventName", "rigel.info.eventName", "prerequest or test"),
+    it("rigel.info.requestName", "rigel.info.requestName", "Current request name"),
+    it("rigel.info.requestId", "rigel.info.requestId", "Current request path"),
+    it("rigel.info.iteration", "rigel.info.iteration", "Runner iteration index"),
+    it("rigel.info.iterationCount", "rigel.info.iterationCount", "Runner iteration count"),
+    it("rigel.execution.skipRequest", "rigel.execution.skipRequest()", "Skip sending this request"),
+    it("rigel.execution.setNextRequest", "rigel.execution.setNextRequest(\"\")", "Jump to another request"),
+    it("rigel.require", "rigel.require(\"\")", "Load a bundled library"),
     it("require", "require(\"\")", "Load a bundled library"),
     it("require(\"lodash\")", "require(\"lodash\")", "Library: lodash"),
     it("require(\"moment\")", "require(\"moment\")", "Library: moment"),
@@ -126,29 +128,29 @@ pub const API: &[ApiItem] = &[
     it("responseCode", "responseCode", "Legacy: response code object"),
     it("responseTime", "responseTime", "Legacy: response time in ms"),
     it("responseHeaders", "responseHeaders", "Legacy: response headers object"),
-    it("pm.storage.get", "pm.storage.get(\"\", \"\", \"\")", "Read an object: text, json(), size, contentType, metadata"),
-    it("pm.storage.head", "pm.storage.head(\"\", \"\", \"\")", "Object metadata without the body"),
-    it("pm.storage.exists", "pm.storage.exists(\"\", \"\", \"\")", "Whether the object exists"),
-    it("pm.storage.list", "pm.storage.list(\"\", \"\", { prefix: \"\" })", "List object keys under a prefix"),
-    it("pm.storage.put", "pm.storage.put(\"\", \"\", \"\", \"\")", "Write an object (needs allow_writes)"),
-    it("pm.storage.delete", "pm.storage.delete(\"\", \"\", \"\")", "Delete an object (needs allow_writes)"),
-    it("pm.storage.waitFor", "pm.storage.waitFor(\"\", \"\", \"\", { timeout: 5000 })", "Wait until the object exists"),
-    it("pm.logs.query", "pm.logs.query(\"\", { query: \"\", since: \"5m\" })", "Query Loki or Elasticsearch logs"),
-    it("pm.logs.expectLine", "pm.logs.expectLine(\"\", { query: \"\", contains: \"\" })", "Wait for a matching log line"),
-    it("pm.logs.expectNoErrors", "pm.logs.expectNoErrors(\"\", { query: \"\" })", "Fail if error logs were emitted"),
-    it("pm.traces.find", "pm.traces.find(\"\", { service: \"\", traceId: \"current\" })", "Find traces in Jaeger or Tempo"),
-    it("pm.traces.expectSpan", "pm.traces.expectSpan(\"\", { traceId: \"current\", service: \"\", attributes: {} })", "Wait for a span with attributes"),
-    it("pm.traces.currentId", "pm.traces.currentId()", "Trace id of this request's traceparent"),
-    it("pm.browser.open", "pm.browser.open(\"\")", "Open a URL in a real browser"),
-    it("pm.browser.click", "pm.browser.click(\"\")", "Click an element by CSS selector"),
-    it("pm.browser.fill", "pm.browser.fill(\"\", \"\")", "Type into an input"),
-    it("pm.browser.text", "pm.browser.text(\"\")", "Text of an element"),
-    it("pm.browser.waitFor", "pm.browser.waitFor(\"\")", "Wait for a selector or URL"),
-    it("pm.browser.screenshot", "pm.browser.screenshot()", "Capture a PNG into the run results"),
-    it("pm.browser.cookies", "pm.browser.cookies()", "Cookies of the browser profile"),
-    it("pm.browser.localStorage", "pm.browser.localStorage(\"\")", "Read localStorage"),
-    it("pm.browser.evaluate", "pm.browser.evaluate(\"\")", "Run JavaScript in the page"),
-    it("pm.browser.close", "pm.browser.close()", "Close the browser"),
+    it("rigel.storage.get", "rigel.storage.get(\"\", \"\", \"\")", "Read an object: text, json(), size, contentType, metadata"),
+    it("rigel.storage.head", "rigel.storage.head(\"\", \"\", \"\")", "Object metadata without the body"),
+    it("rigel.storage.exists", "rigel.storage.exists(\"\", \"\", \"\")", "Whether the object exists"),
+    it("rigel.storage.list", "rigel.storage.list(\"\", \"\", { prefix: \"\" })", "List object keys under a prefix"),
+    it("rigel.storage.put", "rigel.storage.put(\"\", \"\", \"\", \"\")", "Write an object (needs allow_writes)"),
+    it("rigel.storage.delete", "rigel.storage.delete(\"\", \"\", \"\")", "Delete an object (needs allow_writes)"),
+    it("rigel.storage.waitFor", "rigel.storage.waitFor(\"\", \"\", \"\", { timeout: 5000 })", "Wait until the object exists"),
+    it("rigel.logs.query", "rigel.logs.query(\"\", { query: \"\", since: \"5m\" })", "Query Loki or Elasticsearch logs"),
+    it("rigel.logs.expectLine", "rigel.logs.expectLine(\"\", { query: \"\", contains: \"\" })", "Wait for a matching log line"),
+    it("rigel.logs.expectNoErrors", "rigel.logs.expectNoErrors(\"\", { query: \"\" })", "Fail if error logs were emitted"),
+    it("rigel.traces.find", "rigel.traces.find(\"\", { service: \"\", traceId: \"current\" })", "Find traces in Jaeger or Tempo"),
+    it("rigel.traces.expectSpan", "rigel.traces.expectSpan(\"\", { traceId: \"current\", service: \"\", attributes: {} })", "Wait for a span with attributes"),
+    it("rigel.traces.currentId", "rigel.traces.currentId()", "Trace id of this request's traceparent"),
+    it("rigel.browser.open", "rigel.browser.open(\"\")", "Open a URL in a real browser"),
+    it("rigel.browser.click", "rigel.browser.click(\"\")", "Click an element by CSS selector"),
+    it("rigel.browser.fill", "rigel.browser.fill(\"\", \"\")", "Type into an input"),
+    it("rigel.browser.text", "rigel.browser.text(\"\")", "Text of an element"),
+    it("rigel.browser.waitFor", "rigel.browser.waitFor(\"\")", "Wait for a selector or URL"),
+    it("rigel.browser.screenshot", "rigel.browser.screenshot()", "Capture a PNG into the run results"),
+    it("rigel.browser.cookies", "rigel.browser.cookies()", "Cookies of the browser profile"),
+    it("rigel.browser.localStorage", "rigel.browser.localStorage(\"\")", "Read localStorage"),
+    it("rigel.browser.evaluate", "rigel.browser.evaluate(\"\")", "Run JavaScript in the page"),
+    it("rigel.browser.close", "rigel.browser.close()", "Close the browser"),
     it("console.log", "console.log()", "Write to the console"),
     it("console.info", "console.info()", "Write an info line"),
     it("console.warn", "console.warn()", "Write a warning"),
@@ -156,6 +158,24 @@ pub const API: &[ApiItem] = &[
     it("JSON.parse", "JSON.parse()", "Parse JSON text"),
     it("JSON.stringify", "JSON.stringify()", "Serialize to JSON"),
 ];
+
+/// [`API`] spelled with the Postman alias `pm.`, built once.
+fn pm_api() -> &'static [ApiItem] {
+    static PM: std::sync::OnceLock<Vec<ApiItem>> = std::sync::OnceLock::new();
+    PM.get_or_init(|| {
+        let leak = |s: &str| -> &'static str { Box::leak(s.to_owned().into_boxed_str()) };
+        API.iter()
+            .map(|i| match i.label.strip_prefix("rigel.") {
+                Some(rest) => ApiItem {
+                    label: leak(&format!("pm.{rest}")),
+                    insert: leak(&rigel_script::api_name::to_pm(i.insert, false)),
+                    detail: i.detail,
+                },
+                None => *i,
+            })
+            .collect()
+    })
+}
 
 /// The word being typed at `cursor` (a byte offset): where it starts and its text.
 ///
@@ -185,9 +205,11 @@ pub fn suggest(prefix: &str, limit: usize) -> Vec<&'static ApiItem> {
         return Vec::new();
     }
     let p = prefix.to_lowercase();
+    // `pm.` is the Postman alias: complete in the spelling being typed.
+    let list = if p.starts_with("pm.") { pm_api() } else { API };
     let mut starts = Vec::new();
     let mut fuzzy = Vec::new();
-    for item in API {
+    for item in list {
         let l = item.label.to_lowercase();
         if l == p {
             continue; // already typed in full
@@ -281,6 +303,24 @@ mod tests {
     }
 
     #[test]
+    fn rigel_and_pm_both_complete_in_their_own_spelling() {
+        let s = suggest("rigel.environment.s", 8);
+        assert_eq!(s[0].label, "rigel.environment.set");
+        assert_eq!(s[0].insert, "rigel.environment.set(\"\", \"\")");
+        let s = suggest("rigel.res.json", 8);
+        assert_eq!(s[0].label, "rigel.response.json");
+        let s = suggest("pm.test", 8);
+        assert!(s.iter().all(|i| i.label.starts_with("pm.")), "{s:?}");
+        assert_eq!(s[0].insert, "pm.test.skip(\"\")");
+        assert_eq!(pm_api().len(), API.len());
+        assert!(
+            suggest("rigel.", 200)
+                .iter()
+                .all(|i| !i.insert.contains("pm."))
+        );
+    }
+
+    #[test]
     fn require_libraries_complete() {
         let s = suggest("require(\"lo", 4);
         assert_eq!(s[0].insert, "require(\"lodash\")");
@@ -316,7 +356,7 @@ mod tests {
     }
 
     /// Guard against drift from the real prelude: every member name of a
-    /// `pm.a.b.c` label must appear somewhere in the script sources.
+    /// `rigel.a.b.c` label must appear somewhere in the script sources.
     #[test]
     fn every_member_exists_in_prelude() {
         let src = [

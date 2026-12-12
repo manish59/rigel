@@ -1229,7 +1229,7 @@ fn lex_py(line: &str, state: u32, emit: Sink<'_>) -> u32 {
                     continue;
                 } else if defines {
                     emit(s, i, TokenClass::Tag);
-                } else if w == "pm" || w == "self" {
+                } else if matches!(w, "rigel" | "pm" | "self") {
                     emit(s, i, TokenClass::Key);
                 }
                 defines = false;

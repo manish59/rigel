@@ -757,8 +757,54 @@ module.exports = function (env) {
   };
 
   // ---------------------------------------- code-first tests (`rigel test`)
-  // Used by the harness in codefirst.js; the host denies it outside `rigel test`.
+  // `rigel.send` / `rigel.setVar` / `rigel.getVar` and `pm.rigel.*`; the host
+  // denies the calls outside `rigel test`.
   const rigelApi = (op, arg) => hostCall("rigel", Object.assign({ op: op }, arg || {}));
+  function wrapRigel(raw) {
+    const headers = {};
+    for (const h of raw.headers || []) {
+      const k = h.key.toLowerCase();
+      headers[k] = k in headers ? headers[k] + ", " + h.value : h.value;
+    }
+    let parsed, tried = false;
+    const res = {
+      status: raw.status,
+      statusText: raw.status_text,
+      ok: raw.status >= 200 && raw.status < 300,
+      headers: headers,
+      headerList: raw.headers || [],
+      body: raw.body,
+      text: raw.body,
+      time: raw.time_ms,
+      size: raw.size,
+      url: raw.final_url,
+      tests: raw.tests || [],
+      header: (n) => headers[String(n).toLowerCase()],
+    };
+    Object.defineProperty(res, "json", {
+      enumerable: true,
+      get() {
+        if (!tried) { tried = true; try { parsed = JSON.parse(raw.body); } catch (e) { parsed = undefined; } }
+        return parsed;
+      },
+    });
+    return res;
+  }
+  function prepRigel(o) {
+    o = Object.assign({}, o || {});
+    if (o.json !== undefined) o.json = JSON.stringify(o.json);
+    if (o.body !== undefined && typeof o.body !== "string") { o.json = JSON.stringify(o.body); delete o.body; }
+    return o;
+  }
+  const rigelClient = {
+    send: (path, o) => wrapRigel(rigelApi("send", Object.assign({}, prepRigel(o), { path: String(path) }))),
+    request: (o) => {
+      if (typeof o === "string") o = { url: o };
+      return wrapRigel(rigelApi("request", Object.assign({ method: "GET" }, prepRigel(o))));
+    },
+    setVar: (k, v) => { rigelApi("set_var", { key: String(k), value: v === undefined || v === null ? "" : String(v) }); },
+    getVar: (k) => rigelApi("get_var", { key: String(k) }),
+  };
 
-  return { vault, rigelApi, urlObject, sendRequest, cookies, mail, webhook, sms, mock, makeOauth, db, redis, messages, storage, logs, traces, browser, eventually, otp, fixtures, makeFaker, dns, tcp, tls, jwt };
+  return { vault, rigelApi, rigelClient, urlObject, sendRequest, cookies, mail, webhook, sms, mock, makeOauth, db, redis, messages, storage, logs, traces, browser, eventually, otp, fixtures, makeFaker, dns, tcp, tls, jwt };
 };

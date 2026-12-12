@@ -1954,7 +1954,7 @@ impl RigelMcp {
 
     /// "What this tests" in plain English.
     #[tool(
-        description = "Summarize what a folder, item or collection tests, in plain English and without running it: one line per check (HTTP status/body assertions, database rows and columns, message waits, Redis keys, pm.test names), the values each step saves, steps that check nothing (flagged) and custom code to review. Use it to check tests you wrote."
+        description = "Summarize what a folder, item or collection tests, in plain English and without running it: one line per check (HTTP status/body assertions, database rows and columns, message waits, Redis keys, rigel.test / pm.test names), the values each step saves, steps that check nothing (flagged) and custom code to review. Use it to check tests you wrote."
     )]
     async fn summarize(
         &self,

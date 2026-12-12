@@ -3,9 +3,10 @@
 //!
 //! Endpoints come from an OpenAPI / Swagger file in the project when there is one (so
 //! untouched endpoints show up), else from the requests the collections send. Tables come
-//! from database steps (and `pm.db` calls in scripts), topics from message and Kafka steps
-//! (and `pm.messages` calls), keys from Redis steps. "Checked" means the step that touches
-//! it has at least one check; "called" means it is used but nothing is asserted.
+//! from database steps (and `rigel.db` / `pm.db` calls in scripts), topics from message and
+//! Kafka steps (and `rigel.messages` / `pm.messages` calls), keys from Redis steps.
+//! "Checked" means the step that touches it has at least one check; "called" means it is
+//! used but nothing is asserted.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -321,7 +322,8 @@ fn collect(maps: &mut Maps, label: &str, r: &Request, checked: bool) {
         .into_iter()
         .flatten()
     {
-        let code = &s.code;
+        // `rigel.` is read as its alias `pm.`.
+        let code = &*rigel_script::api_name::to_pm(&s.code, s.lang == ScriptLang::Python);
         for q in ["pm.db.query(", "pm.db.one(", "pm.db.exec("] {
             for args in calls(code, q) {
                 if let Some(sql) = args.get(1) {
@@ -520,5 +522,55 @@ mod tests {
             &url_segments("https://h/v1/orders/42")
         ));
         assert_eq!(key_pattern("order:{{id}}:x"), "order:*:x");
+    }
+
+    /// What `collect` records for a request whose test script is `code`:
+    /// `(tables, topics, checked)`.
+    fn uses_of(code: &str, lang: ScriptLang) -> (Vec<String>, Vec<String>, bool) {
+        let mut r = Request::new("orders", "GET", "{{base_url}}/orders");
+        r.scripts.tests = Some(rigel_model::Script {
+            lang,
+            code: code.to_owned(),
+        });
+        let s = summary::step(0, "orders", &r, &[]);
+        let mut maps = Maps {
+            requests: Vec::new(),
+            tables: BTreeMap::new(),
+            topics: BTreeMap::new(),
+            keys: BTreeMap::new(),
+        };
+        collect(&mut maps, "orders", &r, !s.no_check);
+        let checked = maps.requests.iter().all(|r| r.3);
+        (
+            maps.tables.into_keys().collect(),
+            maps.topics.into_keys().collect(),
+            checked,
+        )
+    }
+
+    #[test]
+    fn rigel_calls_count_like_pm() {
+        let js = "rigel.test('stored', () => {\n  const rows = rigel.db.query('orders-db', 'SELECT id FROM orders WHERE id = $1', [1]);\n  rigel.expect(rows.length).to.equal(1);\n});\nrigel.messages.publish('kafka:orders', {});\n";
+        let got = uses_of(js, ScriptLang::Js);
+        assert_eq!(got, uses_of(&js.replace("rigel.", "pm."), ScriptLang::Js));
+        assert_eq!(got.0, ["orders"]);
+        assert_eq!(got.1, ["kafka:orders"]);
+        assert!(got.2, "rigel.test / rigel.expect count as a check");
+        let py = "def _c():\n    assert rigel.response.code == 200\n\nrigel.test('ok', _c)\nrigel.messages.wait_for('kafka:paid')\n";
+        let got = uses_of(py, ScriptLang::Python);
+        assert_eq!(
+            got,
+            uses_of(&py.replace("rigel.", "pm."), ScriptLang::Python)
+        );
+        assert_eq!(got.1, ["kafka:paid"]);
+        assert!(got.2);
+        // Without a check, the same calls are "called only".
+        assert!(
+            !uses_of(
+                "rigel.db.query('orders-db', 'SELECT 1 FROM orders');",
+                ScriptLang::Js
+            )
+            .2
+        );
     }
 }

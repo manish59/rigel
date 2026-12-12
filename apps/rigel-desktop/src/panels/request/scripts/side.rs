@@ -227,7 +227,7 @@ impl Helpers {
         let mut code = String::new();
         for (i, f) in FAKER_CATALOG.iter().enumerate() {
             code.push_str(&format!(
-                "try {{ pm.variables.set('v{i}', String(pm.faker.{}({}))); }} catch (e) {{ pm.variables.set('v{i}', '?'); }}\n",
+                "try {{ rigel.variables.set('v{i}', String(rigel.faker.{}({}))); }} catch (e) {{ rigel.variables.set('v{i}', '?'); }}\n",
                 f.name, f.args
             ));
         }
@@ -513,7 +513,7 @@ impl ScriptsPanel {
             Some(totp_now(&secret))
         };
         let capture_on = crate::panels::extract::auto_capture();
-        let totp_snippet = format!("pm.otp.totp(\"{}\")", secret.trim());
+        let totp_snippet = format!("rigel.otp.totp(\"{}\")", secret.trim());
         div()
             .flex()
             .flex_col()
@@ -600,7 +600,9 @@ impl ScriptsPanel {
                         capture_on,
                         p,
                     ))
-                    .child("Start capture when a script uses pm.mail, pm.webhook or pm.sms"),
+                    .child(
+                        "Start capture when a script uses rigel.mail, rigel.webhook or rigel.sms",
+                    ),
             )
     }
 }

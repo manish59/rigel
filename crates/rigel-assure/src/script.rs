@@ -99,7 +99,49 @@ impl TestInfo {
 type Lines<'a> = Vec<(usize, usize, &'a str)>;
 
 /// Read a script into tests and their findings. The first entry is the top-level code.
+/// `rigel.` and its Postman alias `pm.` are read alike (the reader works on the `pm.`
+/// spelling; flip positions are mapped back to `code` as written).
 pub fn analyze(code: &str, lang: ScriptLang) -> Vec<TestInfo> {
+    let (text, at) = rigel_script::api_name::to_pm_at(code, lang == ScriptLang::Python);
+    let mut tests = analyze_pm(&text, lang);
+    if !at.is_empty() {
+        let starts = line_starts(code);
+        for t in &mut tests {
+            for f in &mut t.findings {
+                if let Finding::Check {
+                    flip: Some(flip), ..
+                } = f
+                {
+                    flip.col = original_col(&starts, &at, flip.line, flip.col);
+                }
+            }
+        }
+    }
+    tests
+}
+
+/// Column `col` of line `line` in the `pm.` spelling, as a column of the original text
+/// whose `rigel.` rewrites start at the byte offsets `at` (each made the text 3 bytes
+/// shorter).
+fn original_col(starts: &[usize], at: &[usize], line: usize, col: usize) -> usize {
+    let (Some(&start), end) = (starts.get(line), starts.get(line + 1)) else {
+        return col;
+    };
+    let mut before = 0;
+    for &a in at
+        .iter()
+        .filter(|&&a| a >= start && end.is_none_or(|&e| a < e))
+    {
+        // Where this rewrite starts in the rewritten line.
+        if a - start - 3 * before >= col {
+            break;
+        }
+        before += 1;
+    }
+    col + 3 * before
+}
+
+fn analyze_pm(code: &str, lang: ScriptLang) -> Vec<TestInfo> {
     let blocks = match lang {
         ScriptLang::Python => py_blocks(code),
         _ => js_blocks(code),
@@ -1146,6 +1188,55 @@ pm.collectionVariables.set("uid", json.user.id);
         assert_eq!(
             f.apply(code).unwrap(),
             "def _s():\n    assert pm.response.code == 202, \"x\"\npm.test(\"s\", _s)\n"
+        );
+    }
+
+    #[test]
+    fn rigel_reads_like_pm() {
+        let py = "@rigel.test(\"created\")\ndef _():\n    assert rigel.response.code == 201\n\nbody = rigel.response.json()\nrigel.environment.set(\"order_id\", body[\"id\"])\n";
+        assert_eq!(
+            texts(py, ScriptLang::Python),
+            texts(&py.replace("rigel.", "pm."), ScriptLang::Python)
+        );
+        assert_eq!(
+            texts(py, ScriptLang::Python),
+            ["save order_id <- response field `id`", "HTTP status is 201"]
+        );
+        let js = "rigel.test(\"status\", () => { rigel.response.to.have.status(200); });\nconst json = pm.response.json();\nrigel.test(\"name\", () => { rigel.expect(json.user.name).to.equal(\"ann\"); });\n";
+        assert_eq!(
+            texts(js, ScriptLang::Js),
+            [
+                "HTTP status is 200",
+                "response field `user.name` is \"ann\""
+            ]
+        );
+        let names: Vec<_> = analyze(js, ScriptLang::Js)
+            .into_iter()
+            .filter_map(|t| t.name)
+            .collect();
+        assert_eq!(names, ["status", "name"]);
+    }
+
+    #[test]
+    fn flips_land_on_the_written_text_with_rigel() {
+        let code =
+            "rigel.test(\"s\", () => { rigel.expect(rigel.response.code).to.equal(201); });\n";
+        let tests = analyze(code, ScriptLang::Js);
+        let Finding::Check { flip: Some(f), .. } = &tests[1].findings[0] else {
+            panic!("{tests:?}")
+        };
+        assert_eq!(
+            f.apply(code).unwrap(),
+            "rigel.test(\"s\", () => { rigel.expect(rigel.response.code).to.equal(202); });\n"
+        );
+        let py = "def _s():\n    assert rigel.response.code == 201, \"x\"\nrigel.test(\"s\", _s)\n";
+        let tests = analyze(py, ScriptLang::Python);
+        let Finding::Check { flip: Some(f), .. } = &tests[1].findings[0] else {
+            panic!("{tests:?}")
+        };
+        assert_eq!(
+            f.apply(py).unwrap(),
+            "def _s():\n    assert rigel.response.code == 202, \"x\"\nrigel.test(\"s\", _s)\n"
         );
     }
 }

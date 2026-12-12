@@ -42,7 +42,9 @@ Rules:
    `secret = true` and an empty value; the user stores the value in the OS keychain.
 2. SQL values go in `params` with placeholders (`$1`, `?`, `@P1`), never `{{name}}` in `sql`.
 3. A variable you use must be in every environment file, or be set by an earlier step
-   (`pm.environment.set("order_id", ...)`).
+   (`rigel.environment.set("order_id", ...)`).
 4. Items name connections by file name (`connection = "orders-db"`). Connection files hold
    no passwords: `password_var = "ORDERS_DB_PASSWORD"`.
 5. Write scripts in Python (`lang = "python"`) unless the project already uses JavaScript.
+6. Scripts use `rigel.` (`rigel.test`, `rigel.response`, ...). `pm` is the same object under
+   its Postman name; leave `pm.` in imported scripts as it is.

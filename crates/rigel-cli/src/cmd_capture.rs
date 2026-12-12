@@ -62,7 +62,7 @@ pub struct ServerArgs {
     #[arg(long, value_name = "RULE")]
     pub hook_route: Vec<String>,
     /// Also start the fake OpenID Connect / OAuth 2 provider (default 127.0.0.1:4030);
-    /// scripts get `pm.oauth`.
+    /// scripts get `rigel.oauth`.
     #[arg(long, value_name = "ADDR", num_args = 0..=1, default_missing_value = "127.0.0.1:4030")]
     pub oidc: Option<SocketAddr>,
     /// Test users and clients for `--oidc` (default: services/oidc.toml format, built-in users).

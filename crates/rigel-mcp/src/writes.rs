@@ -276,12 +276,23 @@ pub fn graphql_mutates(doc: &str) -> bool {
 /// the named calls).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ScriptWrites {
-    /// `pm.sendRequest` / `send_request`.
+    /// `rigel.sendRequest` / `send_request` / `rigel.send` / `rigel.request(...)`.
     pub send: bool,
-    /// `pm.db` / `pm.redis`.
+    /// `rigel.db` / `rigel.redis`.
     pub db: bool,
-    /// `pm.messages` / `publish`.
+    /// `rigel.messages` / `publish`.
     pub publish: bool,
+}
+
+/// The names a script reaches the scripting API by: `rigel` and its Postman alias `pm`
+/// (the same object).
+const API_NAMES: [&str; 2] = ["rigel.", "pm."];
+
+/// Whether lowercased script text `l` uses `rigel.<member>` or `pm.<member>`.
+fn uses(l: &str, member: &str) -> bool {
+    API_NAMES
+        .iter()
+        .any(|api| l.contains(&format!("{api}{member}")))
 }
 
 impl ScriptWrites {
@@ -289,9 +300,14 @@ impl ScriptWrites {
     pub fn scan(code: &str) -> Self {
         let l = code.to_ascii_lowercase();
         Self {
-            send: l.contains("sendrequest") || l.contains("send_request"),
-            db: l.contains("pm.db") || l.contains("pm.redis"),
-            publish: l.contains("pm.messages") || l.contains("publish"),
+            // `rigel.send(...)` / `rigel.request(...)` are the code-first client
+            // (`pm.rigel.send` contains `rigel.send(` too).
+            send: l.contains("sendrequest")
+                || l.contains("send_request")
+                || uses(&l, "send(")
+                || uses(&l, "request("),
+            db: uses(&l, "db") || uses(&l, "redis"),
+            publish: uses(&l, "messages") || l.contains("publish"),
         }
     }
 
@@ -425,7 +441,9 @@ pub fn writes_of(
     let name = &req.name;
     if scripts.db {
         out.push(WriteAction {
-            what: format!("scripts of `{name}` use pm.db/pm.redis and may write to databases"),
+            what: format!(
+                "scripts of `{name}` use rigel.db/rigel.redis and may write to databases"
+            ),
             key: WriteKey::Db,
         });
     }
@@ -583,5 +601,35 @@ mod tests {
         assert!(ScriptWrites::scan("pm.db.exec('x')").db);
         assert!(ScriptWrites::scan("pm.messages.publish(x)").publish);
         assert!(!ScriptWrites::scan("pm.test('x', () => {})").any());
+    }
+
+    #[test]
+    fn rigel_forms_are_scanned_like_pm() {
+        for (pm, rigel) in [
+            ("pm.sendRequest({})", "rigel.sendRequest({})"),
+            ("pm.db.exec('x')", "rigel.db.exec('x')"),
+            ("pm.redis.set('k', 'v')", "rigel.redis.set('k', 'v')"),
+            ("pm.messages.publish(x)", "rigel.messages.publish(x)"),
+            ("pm.send_request({})", "rigel.send_request({})"),
+            ("pm.db.query('x')", "rigel.db.query('x')"),
+        ] {
+            assert_eq!(ScriptWrites::scan(pm), ScriptWrites::scan(rigel), "{rigel}");
+            assert!(ScriptWrites::scan(rigel).any(), "{rigel}");
+        }
+        assert!(ScriptWrites::scan("rigel.db.exec('x')").db);
+        assert!(ScriptWrites::scan("rigel.redis.del('k')").db);
+        assert!(ScriptWrites::scan("rigel.messages.publish(x)").publish);
+        assert!(ScriptWrites::scan("rigel.sendRequest({})").send);
+        // The Rigel extensions that send HTTP.
+        assert!(ScriptWrites::scan("await rigel.send('users/create')").send);
+        assert!(ScriptWrites::scan("pm.rigel.send('users/create')").send);
+        assert!(ScriptWrites::scan("rigel.request({method: 'POST'})").send);
+        // Reading the current request or testing is not a write.
+        assert!(
+            !ScriptWrites::scan(
+                "rigel.test('x', () => rigel.expect(rigel.request.method).to.eql('GET'))"
+            )
+            .any()
+        );
     }
 }

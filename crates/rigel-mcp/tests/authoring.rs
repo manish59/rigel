@@ -395,7 +395,7 @@ async fn cross_test_round_trip_against_wiremock_and_sqlite() {
     assert!(v["unset_variables"].to_string().contains("order_id"), "{v}");
     let ev = std::fs::read_to_string(f.root.join("flows/events/01-order-event.req.toml")).unwrap();
     assert!(
-        ev.contains("pm.messages.listen(\"kafka:order-events\")"),
+        ev.contains("rigel.messages.listen(\"kafka:order-events\")"),
         "{ev}"
     );
     assert!(ev.contains("from = \"earliest\""), "{ev}");

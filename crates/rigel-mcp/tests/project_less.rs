@@ -378,7 +378,7 @@ async fn lane_c_order_validate_env_names_and_assertions() {
         ]
     );
     let b = std::fs::read_to_string(col.join("pq-02-order-b.req.toml")).unwrap();
-    assert!(b.contains("!= str(pm.variables.get"), "{b}");
+    assert!(b.contains("!= str(rigel.variables.get"), "{b}");
 
     let w = s
         .call_json(

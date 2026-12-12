@@ -207,15 +207,18 @@ pub fn delete(root: &Path, f: &Fixture) -> Result<(), String> {
 /// The script line that reads the fixture, or the SQL hook snippets.
 pub fn snippet(root: &Path, f: &Fixture) -> String {
     match f.kind {
-        Kind::Json | Kind::Csv => format!("const data = pm.fixtures.get({:?});", f.name),
+        Kind::Json | Kind::Csv => format!("const data = rigel.fixtures.get({:?});", f.name),
         Kind::Sql => {
             let sql = std::fs::read_to_string(root.join(&f.rel)).unwrap_or_default();
             let lit = |s: &str| serde_json::to_string(s.trim()).unwrap_or_default();
             let cleanup = root.join(&f.rel).with_extension("cleanup.sql");
-            let mut out = format!("// setup hook\npm.db.exec(\"CONNECTION\", {});", lit(&sql));
+            let mut out = format!(
+                "// setup hook\nrigel.db.exec(\"CONNECTION\", {});",
+                lit(&sql)
+            );
             if let Ok(c) = std::fs::read_to_string(cleanup) {
                 out.push_str(&format!(
-                    "\n// teardown hook\npm.db.exec(\"CONNECTION\", {});",
+                    "\n// teardown hook\nrigel.db.exec(\"CONNECTION\", {});",
                     lit(&c)
                 ));
             }
@@ -733,7 +736,7 @@ impl Render for FixturesView {
                     .flex_none()
                     .text_size(s(font::S))
                     .text_color(p.c(p.muted))
-                    .child("Files in fixtures/. Scripts read JSON and CSV with pm.fixtures.get(name); SQL scripts load and clean up test data from setup and teardown hooks."),
+                    .child("Files in fixtures/. Scripts read JSON and CSV with rigel.fixtures.get(name); SQL scripts load and clean up test data from setup and teardown hooks."),
             )
             .child(
                 div()
@@ -850,7 +853,7 @@ mod tests {
         let get = |n: &str| items.iter().find(|f| f.name == n).unwrap();
         assert_eq!(
             snippet(&root, get("users")),
-            "const data = pm.fixtures.get(\"users\");"
+            "const data = rigel.fixtures.get(\"users\");"
         );
         let sql = snippet(&root, get("seed"));
         assert!(sql.contains("INSERT INTO t VALUES (1);"));

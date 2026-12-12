@@ -541,11 +541,11 @@ fn snippets_and_identifiers() {
     let s = test_snippet("app", "SELECT * FROM users WHERE name = 'a\"b';");
     assert!(
         s.starts_with(
-            "const rows = await pm.db.query(\"app\", \"SELECT * FROM users WHERE name = 'a\\\"b'\", []);"
+            "const rows = await rigel.db.query(\"app\", \"SELECT * FROM users WHERE name = 'a\\\"b'\", []);"
         ),
         "{s}"
     );
-    assert!(s.contains("pm.expect(rows.length)"));
+    assert!(s.contains("rigel.expect(rows.length)"));
     assert_eq!(quote_ident("postgres", "Users"), "\"Users\"");
     assert_eq!(quote_ident("mysql", "my table"), "`my table`");
     assert_eq!(quote_ident("mssql", "t"), "t");

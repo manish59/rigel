@@ -74,6 +74,7 @@ features = [
   { id = "script.pm-request", area = "Scripting & tests", name = "pm.request (read/modify)", status = "done", verify = ["unit", "mock", "review"], task = "lead" },
   { id = "script.pm-response", area = "Scripting & tests", name = "pm.response + to.have/to.be assertions", status = "done", verify = ["unit", "review"], task = "lead" },
   { id = "script.expect", area = "Scripting & tests", name = "pm.expect (Chai BDD)", status = "done", verify = ["unit", "review"], task = "lead" },
+  { id = "script.rigel-namespace", area = "Scripting & tests", name = "Global `rigel` (same object as `pm`); Rigel writes rigel., Postman export writes pm.", status = "done", verify = ["unit", "mock"], task = "lead" },
   { id = "script.legacy", area = "Scripting & tests", name = "Legacy postman.* / tests[] / responseBody", status = "done", verify = ["unit", "review"], task = "lead" },
   { id = "script.flow", area = "Scripting & tests", name = "setNextRequest / skipRequest", status = "done", verify = ["unit", "mock", "review"], task = "lead" },
   { id = "script.async", area = "Scripting & tests", name = "Async tests / promises", status = "done", verify = ["unit", "review"], task = "lead" },

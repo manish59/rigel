@@ -1,4 +1,4 @@
-//! Scripts panel: Pre-request and Post-response editors with `pm.*`
+//! Scripts panel: Pre-request and Post-response editors with `rigel.*` (alias `pm.*`)
 //! completion and a snippets sidebar.
 //!
 //! The editor is the shared [`CodeEditor`] widget. Completion and snippet
@@ -245,7 +245,7 @@ impl ScriptsPanel {
         let text = ed.text();
         let cursor = ed.caret_byte().min(text.len());
         let (start, word) = api::word_at(&text, cursor);
-        // `pm.*` completions list JavaScript names only.
+        // `rigel.*` / `pm.*` completions list JavaScript names only.
         let items = if self.lang(self.which) == ScriptLang::Js {
             api::suggest(word, MAX_SUGGESTIONS)
         } else {
@@ -622,7 +622,7 @@ impl Render for ScriptsPanel {
                         .text_color(p.c(p.muted))
                         .font_weight(FontWeight::NORMAL)
                         .child(if cur_lang == ScriptLang::Js {
-                            "Type pm. for completions; Tab accepts."
+                            "Type rigel. (or pm.) for completions; Tab accepts."
                         } else {
                             "Python runs in a sandbox (no imports of files or network); no highlighting yet."
                         }),

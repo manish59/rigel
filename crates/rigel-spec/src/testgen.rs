@@ -587,14 +587,14 @@ fn js(v: &Value) -> String {
 
 fn positive(ctx: &Ctx<'_>) -> Case {
     let mut t = format!(
-        "pm.test(\"returns {}\", () => pm.response.to.have.status({}));\n",
+        "rigel.test(\"returns {}\", () => rigel.response.to.have.status({}));\n",
         ctx.ok_status, ctx.ok_status
     );
     if let Some(s) = &ctx.schema
         && ctx.ok_status != 204
     {
         t.push_str(&format!(
-            "pm.test(\"body matches the response schema\", () => pm.response.to.have.jsonSchema({}, {{ strict: false }}));\n",
+            "rigel.test(\"body matches the response schema\", () => rigel.response.to.have.jsonSchema({}, {{ strict: false }}));\n",
             js(s)
         ));
     }
@@ -612,7 +612,7 @@ fn positive(ctx: &Ctx<'_>) -> Case {
     }
 }
 
-const REJECTED: &str = "pm.test(\"is rejected with a 4xx\", () => {\n  pm.expect(pm.response.code).to.be.within(400, 499);\n});\n";
+const REJECTED: &str = "rigel.test(\"is rejected with a 4xx\", () => {\n  rigel.expect(rigel.response.code).to.be.within(400, 499);\n});\n";
 
 fn rejected_case(
     ctx: &Ctx<'_>,
@@ -859,7 +859,7 @@ fn invalid_enum(ctx: &Ctx<'_>) -> Vec<Case> {
 
 fn auth_missing(ctx: &Ctx<'_>) -> Option<Case> {
     ctx.auth.as_ref()?;
-    let t = "pm.test(\"is rejected without credentials\", () => {\n  pm.expect(pm.response.code).to.be.oneOf([401, 403]);\n});\n";
+    let t = "rigel.test(\"is rejected without credentials\", () => {\n  rigel.expect(rigel.response.code).to.be.oneOf([401, 403]);\n});\n";
     Some(Case {
         kind: CaseKind::AuthMissing,
         label: "no credentials".into(),

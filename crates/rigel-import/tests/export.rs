@@ -325,3 +325,57 @@ fn postman_examples_export_and_round_trip() {
     assert_eq!(got[0].name, "ok");
     assert_eq!(got[1].status, 204);
 }
+
+#[test]
+fn postman_export_writes_rigel_as_pm_and_import_keeps_pm() {
+    let mut c = rigel_import::empty_collection("Names");
+    let mut r = Request::new("A", "GET", "https://x.test/a");
+    r.scripts.pre_request = Some(Script {
+        lang: ScriptLang::Js,
+        code: "rigel.environment.set(\"t\", \"1\");".into(),
+    });
+    r.scripts.tests = Some(Script {
+        lang: ScriptLang::Js,
+        code: "rigel.test(\"rigel.test in a name stays\", () => {\n  rigel.expect(pm.response.code).to.equal(200); // rigel.x\n  pm.rigel.send(\"a\");\n});"
+            .into(),
+    });
+    c.root.items = vec![Item::Request(RequestItem {
+        path: "a.req.toml".into(),
+        request: r,
+    })];
+    let text = export::postman(&c);
+    let v: Value = serde_json::from_str(&text).unwrap();
+    let exec = |i: usize| {
+        v["item"][0]["event"][i]["script"]["exec"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l.as_str().unwrap())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(exec(0), "pm.environment.set(\"t\", \"1\");");
+    assert_eq!(
+        exec(1),
+        "pm.test(\"rigel.test in a name stays\", () => {\n  pm.expect(pm.response.code).to.equal(200); // rigel.x\n  pm.rigel.send(\"a\");\n});"
+    );
+    assert!(!text.contains("rigel.environment") && !text.contains("rigel.expect"));
+    // Importing it back keeps `pm.` as written.
+    let back = PostmanImporter.import(&text).unwrap().collection;
+    let Item::Request(it) = &back.root.items[0] else {
+        panic!("{:?}", back.root.items)
+    };
+    assert_eq!(
+        it.request.scripts.pre_request.as_ref().unwrap().code,
+        "pm.environment.set(\"t\", \"1\");"
+    );
+    assert!(
+        it.request
+            .scripts
+            .tests
+            .as_ref()
+            .unwrap()
+            .code
+            .starts_with("pm.test(")
+    );
+}

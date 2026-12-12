@@ -434,15 +434,15 @@ pub fn preview_sql(kind: &str, schema: &str, table: &str) -> String {
     }
 }
 
-/// A `pm.db.query` call plus an assertion template, ready to paste into a script.
+/// A `rigel.db.query` call plus an assertion template, ready to paste into a script.
 pub fn test_snippet(connection: &str, sql: &str) -> String {
     let sql_js = serde_json::Value::String(sql.trim().trim_end_matches(';').trim().to_owned());
     let name_js = serde_json::Value::String(connection.to_owned());
     format!(
-        "const rows = await pm.db.query({name_js}, {sql_js}, []);\n\
-         pm.test(\"query returns the expected rows\", () => {{\n  \
-         pm.expect(rows.length).to.be.above(0);\n  \
-         // pm.expect(rows[0].<column>).to.eql(<expected>);\n}});\n"
+        "const rows = await rigel.db.query({name_js}, {sql_js}, []);\n\
+         rigel.test(\"query returns the expected rows\", () => {{\n  \
+         rigel.expect(rows.length).to.be.above(0);\n  \
+         // rigel.expect(rows[0].<column>).to.eql(<expected>);\n}});\n"
     )
 }
 

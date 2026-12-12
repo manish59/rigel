@@ -166,7 +166,7 @@ impl Render for TestsView {
         if self.model.is_empty() {
             return empty_state(
                 "No tests ran",
-                "Add pm.test(...) calls in the request's Post-response script.",
+                "Add rigel.test(...) calls in the request's Post-response script.",
                 p,
             )
             .pt(s(24.))

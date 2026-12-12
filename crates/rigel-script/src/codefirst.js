@@ -1,14 +1,14 @@
 // Code-first test harness for `rigel test`. Evaluated as a prefix of the
 // user's test file inside the normal script sandbox: it defines the globals
-// (`test`, `describe`, `expect`, hooks, `rigel`), the file body follows, and
-// the driver started by the suffix runs the collected tests one at a time.
+// (`test`, `describe`, `expect`, hooks; `rigel` is the prelude's `pm`), the
+// file body follows, and the driver started by the suffix runs the collected
+// tests one at a time.
 // Every result is recorded through `pm.test`, so reporters see ordinary tests.
 const __rigelOpts = globalThis.__RIGEL_TEST_OPTS || {};
 delete globalThis.__RIGEL_TEST_OPTS;
 const __rigelHarness = (function () {
   "use strict";
   const chai = require("chai");
-  const api = pm.__rigel;
   const NAME_SEP = " > ";
 
   // ------------------------------------------------------------- formatting
@@ -202,55 +202,23 @@ const __rigelHarness = (function () {
   }
 
   // ------------------------------------------------------------ rigel.* API
-  function wrap(raw) {
-    const headers = {};
-    for (const h of raw.headers || []) {
-      const k = h.key.toLowerCase();
-      headers[k] = k in headers ? headers[k] + ", " + h.value : h.value;
-    }
-    let parsed, tried = false;
-    const res = {
-      status: raw.status,
-      statusText: raw.status_text,
-      ok: raw.status >= 200 && raw.status < 300,
-      headers: headers,
-      headerList: raw.headers || [],
-      body: raw.body,
-      text: raw.body,
-      time: raw.time_ms,
-      size: raw.size,
-      url: raw.final_url,
-      tests: raw.tests || [],
-      header: (n) => headers[String(n).toLowerCase()],
-    };
-    Object.defineProperty(res, "json", {
-      enumerable: true,
-      get() {
-        if (!tried) { tried = true; try { parsed = JSON.parse(raw.body); } catch (e) { parsed = undefined; } }
-        return parsed;
-      },
-    });
-    return res;
-  }
-  function prep(o) {
-    o = Object.assign({}, o || {});
-    if (o.json !== undefined) o.json = JSON.stringify(o.json);
-    if (o.body !== undefined && typeof o.body !== "string") { o.json = JSON.stringify(o.body); delete o.body; }
-    return o;
-  }
-  const rigel = {
-    send: (path, o) => wrap(api("send", Object.assign({}, prep(o), { path: String(path) }))),
-    request: (o) => {
-      if (typeof o === "string") o = { url: o };
-      return wrap(api("request", Object.assign({ method: "GET" }, prep(o))));
-    },
-    setVar: (k, v) => { api("set_var", { key: String(k), value: v === undefined || v === null ? "" : String(v) }); },
-    getVar: (k) => api("get_var", { key: String(k) }),
-  };
+  // The global `rigel` is `pm` (set by the prelude): `rigel.send`,
+  // `rigel.setVar` and `rigel.getVar` come from it. A test file has no
+  // current request, so here `rigel.request` (= `pm.request`) is also
+  // callable: `rigel.request({method, url})` sends an ad-hoc request, while
+  // its properties still read the (empty) Postman request object.
+  const client = pm.rigel;
+  const postmanRequest = pm.request;
+  pm.request = new Proxy(() => {}, {
+    apply: (_t, _this, args) => client.request(args[0]),
+    get: (_t, k) => Reflect.get(postmanRequest, k),
+    set: (_t, k, v) => Reflect.set(postmanRequest, k, v),
+    has: (_t, k) => k in postmanRequest,
+  });
 
   const g = globalThis;
   Object.assign(g, {
-    test, it: test, describe, expect, rigel,
+    test, it: test, describe, expect,
     beforeAll: (f) => { current.beforeAll.push(f); },
     afterAll: (f) => { current.afterAll.push(f); },
     beforeEach: (f) => { current.beforeEach.push(f); },

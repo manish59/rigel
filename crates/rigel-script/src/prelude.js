@@ -739,6 +739,13 @@ const finish = (function () {
     get cookies() { return extras().cookies; },
     sendRequest: (r, cb) => extras().sendRequest(r, cb),
     get __rigel() { return extras().rigelApi; },
+    // Rigel extensions (no Postman `pm.*` uses these names). `pm.rigel` is the
+    // code-first client; its `send`/`setVar`/`getVar` are also reachable here,
+    // so `rigel.send(...)` works on the top-level `rigel` (=== pm).
+    get rigel() { return extras().rigelClient; },
+    send: (path, o) => extras().rigelClient.send(path, o),
+    setVar: (k, v) => extras().rigelClient.setVar(k, v),
+    getVar: (k) => extras().rigelClient.getVar(k),
     get mail() { return extras().mail; },
     get vault() { return extras().vault; },
     get dns() { return extras().dns; },
@@ -792,7 +799,10 @@ const finish = (function () {
   };
 
   // ----------------------------------------------------- legacy Postman API
+  // `rigel` is Rigel's own name for the scripting API; `pm` is the same
+  // object, kept for Postman compatibility (`rigel === pm`).
   globalThis.pm = pm;
+  globalThis.rigel = pm;
   globalThis.tests = {};
   globalThis.postman = {
     setEnvironmentVariable: (k, v) => pm.environment.set(k, v),

@@ -610,7 +610,7 @@ fn finish_absent(kind: &str, out: &Value, target: String) -> Finished {
     } else {
         format!(
             "no matching message arrived in {ms} ms (the consumer attached when this step \
-             began: anything sent earlier was not seen; add pm.messages.listen to the step \
+             began: anything sent earlier was not seen; add rigel.messages.listen to the step \
              before the action to cover it)"
         )
     };

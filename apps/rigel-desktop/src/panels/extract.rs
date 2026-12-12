@@ -103,13 +103,16 @@ pub fn upsert_rule(rules: &mut Vec<Extract>, rule: Extract) {
     }
 }
 
-/// Whether a request's scripts use the capture channels.
+/// Whether a request's scripts use the capture channels (`rigel.mail` / `pm.mail`, ...).
 pub fn wants_capture(req: &Request) -> bool {
     let uses = |s: &Option<rigel_model::Script>| {
         s.as_ref().is_some_and(|s| {
-            ["pm.mail", "pm.webhook", "pm.sms"]
-                .iter()
-                .any(|k| s.code.contains(k))
+            // `rigel` and its Postman alias `pm` are the same object.
+            ["rigel.", "pm."].iter().any(|api| {
+                ["mail", "webhook", "sms"]
+                    .iter()
+                    .any(|k| s.code.contains(&format!("{api}{k}")))
+            })
         })
     };
     uses(&req.scripts.pre_request) || uses(&req.scripts.tests)
@@ -368,6 +371,11 @@ mod tests {
         r.scripts.tests = Some(Script {
             lang: ScriptLang::Js,
             code: "const m = await pm.mail.wait({});".into(),
+        });
+        assert!(wants_capture(&r));
+        r.scripts.tests = Some(Script {
+            lang: ScriptLang::Js,
+            code: "const m = await rigel.webhook.wait({});".into(),
         });
         assert!(wants_capture(&r));
     }
