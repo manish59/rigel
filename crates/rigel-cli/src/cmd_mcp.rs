@@ -137,7 +137,7 @@ fn write_keeping_mode(target: &std::path::Path, bytes: &[u8]) -> Result<()> {
 
 /// The home folder, canonical, when it can be found.
 fn canonical_home() -> Option<PathBuf> {
-    home_dir().and_then(|h| std::fs::canonicalize(h).ok())
+    home_dir().and_then(|h| rigel_model::portable::canonicalize(&h).ok())
 }
 
 /// A folder that must never be a project root for trust or discovery: the home folder or a
@@ -244,7 +244,7 @@ fn install(a: InstallArgs) -> Result<bool> {
         );
     };
     let base = match scope {
-        Scope::Project => std::fs::canonicalize(&a.project)
+        Scope::Project => rigel_model::portable::canonicalize(&a.project)
             .map_err(|e| anyhow::anyhow!("cannot open {}: {e}", a.project.display()))?,
         Scope::User => a
             .home
@@ -254,7 +254,7 @@ fn install(a: InstallArgs) -> Result<bool> {
     };
     let mut target = rel_path.split('/').fold(base, |p, s| p.join(s));
     // A symlinked config file (dotfiles managers) is written through to its real file.
-    if let Ok(real) = std::fs::canonicalize(&target) {
+    if let Ok(real) = rigel_model::portable::canonicalize(&target) {
         target = real;
     }
     let everywhere = scope == Scope::User;
@@ -315,7 +315,7 @@ pub async fn run(args: McpArgs) -> Result<bool> {
     let mut create_root = None;
     let mut trust_roots = Vec::new();
     let cwd = std::env::current_dir()?;
-    let cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
+    let cwd = rigel_model::portable::canonicalize(&cwd).unwrap_or(cwd);
     let home = canonical_home();
     let mut empty_project = None;
     let given: Vec<PathBuf> = if args.collections.is_empty() {
@@ -335,7 +335,7 @@ pub async fn run(args: McpArgs) -> Result<bool> {
         args.collections.clone()
     };
     for c in &given {
-        let p = std::fs::canonicalize(c)?;
+        let p = rigel_model::portable::canonicalize(c)?;
         if p.join(rigel_model::fs::COLLECTION_FILE).is_file() {
             trust_roots.push(p.clone());
             cols.push(p);
@@ -533,8 +533,12 @@ mod tests {
         assert!(t.starts_with("# mine\nmodel = \"m\"\n"), "{t}");
         assert!(t.contains("[mcp_servers.rigel]"), "{t}");
         let e = install(args(d.path(), "codex")).unwrap_err().to_string();
+        // The message names the file's real path (Windows: long names, `\` separators,
+        // no `\\?\` prefix), not the temp path as the test spelled it.
+        let shown = rigel_model::portable::canonicalize(&cx).unwrap();
+        assert!(!e.contains(r"\\?\"), "{e}");
         assert!(
-            e.contains(&cx.display().to_string()) && e.contains("args = [\"mcp\"]"),
+            e.contains(&shown.display().to_string()) && e.contains("args = [\"mcp\"]"),
             "{e}"
         );
         assert_eq!(std::fs::read_to_string(&cx).unwrap(), t);
@@ -630,7 +634,7 @@ mod tests {
     #[test]
     fn discovery_stops_at_home_and_git_roots() {
         let d = tempfile::tempdir().unwrap();
-        let home = std::fs::canonicalize(d.path()).unwrap();
+        let home = rigel_model::portable::canonicalize(d.path()).unwrap();
         std::fs::write(home.join("rigel-project.toml"), "name = \"h\"\n").unwrap();
         let sub = home.join("a/b");
         std::fs::create_dir_all(&sub).unwrap();

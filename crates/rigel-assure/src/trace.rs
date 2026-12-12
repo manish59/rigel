@@ -350,10 +350,18 @@ pub fn extend_report(report: &mut Report, path: &Path) {
 /// Split `path:LINE: message\nhint: text` (a requirements error) into its parts.
 fn split_error(msg: &str) -> (Option<usize>, String, String) {
     let (head, hint) = msg.split_once("\nhint: ").unwrap_or((msg, ""));
-    let mut parts = head.splitn(3, ':');
-    let _path = parts.next();
-    let line = parts.next().and_then(|l| l.trim().parse().ok());
-    let message = parts.next().map_or(head, str::trim).to_owned();
+    // `<path>:<line>: <message>`. The path may hold colons itself (`C:\…` on Windows), so
+    // take the first `:<digits>:`, not the first two colons.
+    let found = head.match_indices(':').find_map(|(i, _)| {
+        let rest = &head[i + 1..];
+        let (num, after) = rest.split_once(':')?;
+        let line = num.trim().parse::<usize>().ok()?;
+        Some((line, after.trim()))
+    });
+    let (line, message) = match found {
+        Some((line, m)) => (Some(line), m.to_owned()),
+        None => (None, head.to_owned()),
+    };
     (line, message, hint.to_owned())
 }
 
@@ -492,6 +500,18 @@ mod tests {
         assert_eq!(untested.file, "requirements.toml");
         assert_eq!(untested.line, Some(7));
         assert_eq!(p.len(), 2);
+    }
+
+    #[test]
+    fn split_error_reads_the_line_after_a_windows_drive() {
+        let (line, msg, hint) =
+            split_error("C:\\p\\requirements.toml:4: unknown risk `huge`\nhint: use low");
+        assert_eq!(line, Some(4));
+        assert_eq!(msg, "unknown risk `huge`");
+        assert_eq!(hint, "use low");
+        let (line, msg, _) = split_error("/p/requirements.toml:12: bad: value");
+        assert_eq!((line, msg.as_str()), (Some(12), "bad: value"));
+        assert_eq!(split_error("no line here").0, None);
     }
 
     #[test]

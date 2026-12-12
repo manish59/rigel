@@ -255,6 +255,11 @@ async fn background(a: UpArgs, json: bool) -> Result<bool> {
     if !a.only.is_empty() {
         cmd.arg("--only").arg(a.only.join(","));
     }
+    // Windows children inherit every inheritable handle, so the background process would
+    // hold this process's stdout/stderr pipes open: a script, CI step or test reading
+    // `rigel services up` would then wait until `services down`.
+    #[cfg(windows)]
+    keep_std_handles_from_children();
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -293,6 +298,28 @@ async fn background(a: UpArgs, json: bool) -> Result<bool> {
             );
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Mark this process's stdin, stdout and stderr not inheritable. `Stdio::inherit` still
+/// works afterwards (std duplicates the handle for the child).
+#[cfg(windows)]
+fn keep_std_handles_from_children() {
+    use windows_sys::Win32::Foundation::{
+        HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+    };
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    for id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: GetStdHandle returns this process's own handle (or null/invalid, skipped);
+        // SetHandleInformation only clears its inherit flag.
+        unsafe {
+            let h = GetStdHandle(id);
+            if !h.is_null() && h != INVALID_HANDLE_VALUE {
+                SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
     }
 }
 

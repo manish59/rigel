@@ -220,7 +220,7 @@ fn imports_with_no_project_ask_which_project(cx: &mut TestAppContext) {
     wait_until(vcx, "the cURL folder to open", |c| {
         view.read_with(c, |v, _| v.ws.is_some() && v.opening.is_none())
     });
-    let project = std::fs::canonicalize(dir.path().join("clip")).unwrap();
+    let project = rigel_model::portable::canonicalize(&dir.path().join("clip")).unwrap();
     let first = view.read_with(vcx, |v, _| v.ws.as_ref().unwrap().root.clone());
     assert!(
         first.starts_with(project.join("collections")),

@@ -897,7 +897,16 @@ async fn open(cfg: &SmtpConfig) -> Result<Session> {
         )),
     )
     .await
-    .map_err(|_| MessagingError::Timeout("connect"))?
+    // Name the server on a timeout too: Windows retries a refused localhost connect for
+    // about 2 s, so a server that is not there often ends here, not in the error below.
+    .map_err(|_| {
+        MessagingError::Transport(format!(
+            "smtp connect to {}:{}: no answer in {} s",
+            cfg.host,
+            cfg.port,
+            cfg.timeout.as_secs_f32()
+        ))
+    })?
     .map_err(|e| {
         MessagingError::Transport(format!("smtp connect to {}:{}: {e}", cfg.host, cfg.port))
     })?;

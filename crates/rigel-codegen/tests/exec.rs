@@ -366,8 +366,10 @@ fn ruby_net_http_executes_identically() {
 #[test]
 fn java_http_executes_identically() {
     // `java Main.java` runs a single source file (JDK 11+), no build step.
-    if !have("javac", "-version") {
-        eprintln!("skipping: a JDK is not installed");
+    // `java --version` (two dashes) exists from JDK 9; the Windows runner's default is JDK 8,
+    // which treats `Main.java` as a class name.
+    if !have("javac", "-version") || !have("java", "--version") {
+        eprintln!("skipping: a JDK 11+ is not installed");
         return;
     }
     run_case(Target::JavaHttp, &script_runner("java", "Main.java", &[]));
