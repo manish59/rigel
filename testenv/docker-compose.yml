@@ -139,6 +139,19 @@ services:
       timeout: 3s
       retries: 30
 
+  # ---- data platform: a local Databricks stand-in (SQL Statement Execution, Jobs and Unity
+  # Catalog table APIs over DuckDB; databricks-sim/README.md). A test double, not Databricks.
+
+  databricks:
+    build: ./databricks-sim
+    ports: ["127.0.0.1:18180:8080"]
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/sim/health')"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
   # ---- object storage: S3-compatible server + a one-shot bucket create
   # MinIO's images are no longer published on Docker Hub or quay.io, so the stack uses RustFS
   # (Apache-2.0, S3 API, checks SigV4 signatures). `kind = "minio"` and `kind = "s3"` both

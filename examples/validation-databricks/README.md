@@ -41,6 +41,21 @@ requirement has a test and no test cites an unknown requirement.
 3. Adapt the queries to your schema. Change the catalog, schema, table and column names in the `statement` fields (`gxp.mes.batch_records` and friends). Each statement aliases its result column (`AS dupes`, `AS stale`); keep the alias when you rename things.
 4. `rigel validate .` must stay clean.
 
+## Try it without a Databricks account
+
+`environments/local.toml` points at a local stand-in (`testenv/databricks-sim`: the same APIs
+over DuckDB, with data that passes every check and a `broken` set that fails each one):
+
+```sh
+scripts/test-services.sh up databricks
+export RIGEL_SECRET_DATABRICKS_TOKEN=sim-validator-token
+export RIGEL_SECRET_DATABRICKS_RESTRICTED_TOKEN=sim-restricted-token
+rigel protocol run examples/validation-databricks --env local --tester "Your Name" --trust
+```
+
+It checks your tests and Rigel, not Databricks: run against your workspace (`--env qa`) before
+relying on the result.
+
 ## Run it
 
 ```sh
