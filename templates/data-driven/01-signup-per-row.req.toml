@@ -32,31 +32,31 @@ text = '''
 [scripts.pre_request]
 code = '''
 // No data file: fall back to one good row.
-if (pm.iterationData.get("email") === undefined) {
-  pm.variables.set("email", "ada@example.test");
-  pm.variables.set("plan", "pro");
-  pm.variables.set("expected_status", "201");
+if (rigel.iterationData.get("email") === undefined) {
+  rigel.variables.set("email", "ada@example.test");
+  rigel.variables.set("plan", "pro");
+  rigel.variables.set("expected_status", "201");
 }
 '''
 
 [scripts.tests]
 code = '''
-const row = pm.info.iteration + 1;
-const email = pm.variables.get("email");
-const expected = Number(pm.variables.get("expected_status"));
+const row = rigel.info.iteration + 1;
+const email = rigel.variables.get("email");
+const expected = Number(rigel.variables.get("expected_status"));
 
-pm.test(`row ${row} (${email || "empty email"}): status ${expected}`, () => {
-  pm.response.to.have.status(expected);
+rigel.test(`row ${row} (${email || "empty email"}): status ${expected}`, () => {
+  rigel.response.to.have.status(expected);
 });
 if (expected === 201) {
-  pm.test(`row ${row}: has an id and starts pending`, () => {
-    const body = pm.response.json();
-    pm.expect(body.id).to.be.a("string").and.not.empty;
-    pm.expect(body.status).to.equal("pending");
+  rigel.test(`row ${row}: has an id and starts pending`, () => {
+    const body = rigel.response.json();
+    rigel.expect(body.id).to.be.a("string").and.not.empty;
+    rigel.expect(body.status).to.equal("pending");
   });
 } else {
-  pm.test(`row ${row}: says which field is wrong`, () => {
-    pm.expect(pm.response.json().error).to.be.a("string").and.not.empty;
+  rigel.test(`row ${row}: says which field is wrong`, () => {
+    rigel.expect(rigel.response.json().error).to.be.a("string").and.not.empty;
   });
 }
 '''

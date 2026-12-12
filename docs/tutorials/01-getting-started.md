@@ -101,8 +101,8 @@ text = '''
 
 [scripts.tests]
 code = '''
-pm.test("created (201)", () => pm.response.to.have.status(201));
-pm.test("has an id", () => pm.expect(pm.response.json().id).to.be.a("number"));
+rigel.test("created (201)", () => rigel.response.to.have.status(201));
+rigel.test("has an id", () => rigel.expect(rigel.response.json().id).to.be.a("number"));
 '''
 ```
 

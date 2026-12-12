@@ -10,9 +10,9 @@ params = []
 [scripts.tests]
 lang = "python"
 code = '''
-@pm.test("reporting role has no write privilege")
+@rigel.test("reporting role has no write privilege")
 def _():
-    rows = pm.response.json()["rows"]
+    rows = rigel.response.json()["rows"]
     assert int(rows[0]["can_write"]) == 0, rows
 '''
 

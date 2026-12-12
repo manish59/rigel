@@ -16,10 +16,10 @@ text = '''
 
 [scripts.tests]
 code = '''
-const runId = pm.variables.get("rigel_run_id");
-pm.test("the webhook was delivered", async () => {
-  const hook = await pm.webhook.waitFor({ path: `/hooks/run-${runId}/signup`, method: "POST" }, { timeout: 4000 });
-  pm.expect(hook.json.event).to.equal("user.signed_up");
-  pm.expect(hook.json.email).to.equal(`run-${runId}+ada@example.test`);
+const runId = rigel.variables.get("rigel_run_id");
+rigel.test("the webhook was delivered", async () => {
+  const hook = await rigel.webhook.waitFor({ path: `/hooks/run-${runId}/signup`, method: "POST" }, { timeout: 4000 });
+  rigel.expect(hook.json.event).to.equal("user.signed_up");
+  rigel.expect(hook.json.email).to.equal(`run-${runId}+ada@example.test`);
 });
 '''

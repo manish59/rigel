@@ -10,9 +10,9 @@ params = []
 [scripts.tests]
 lang = "python"
 code = '''
-@pm.test("seven documented columns")
+@rigel.test("seven documented columns")
 def _():
-    rows = pm.response.json()["rows"]
+    rows = rigel.response.json()["rows"]
     assert int(rows[0]["cols"]) == 7, rows
 '''
 

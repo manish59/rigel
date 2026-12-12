@@ -27,10 +27,10 @@ text = '''
 [scripts.tests]
 lang = "python"
 code = '''
-@pm.test("workgroup is enabled, enforced and encrypted")
+@rigel.test("workgroup is enabled, enforced and encrypted")
 def _():
-    assert pm.response.code == 200, pm.response.text()
-    wg = pm.response.json()["WorkGroup"]
+    assert rigel.response.code == 200, rigel.response.text()
+    wg = rigel.response.json()["WorkGroup"]
     assert wg["State"] == "ENABLED", wg
     cfg = wg["Configuration"]
     assert cfg["EnforceWorkGroupConfiguration"] is True, cfg

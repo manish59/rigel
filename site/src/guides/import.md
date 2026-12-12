@@ -54,7 +54,7 @@ text = '{"name": "Chair", "price": 45}'
 
 ## Scripts and trust
 
-Postman test scripts come along and run as they are (`pm.test`, `pm.expect`, and more). An
+Postman test scripts come along and run as they are (`pm.test`, `pm.expect`, and more: `pm` is the same object as Rigel's `rigel`). An
 imported project is **not trusted** until you say so, so its scripts do not run at first. In the
 app click **Trust this collection**; in the CLI run `rigel trust <dir>`, or pass `--trust` for
 one run. See [Security model](../reference/security.md).
@@ -67,6 +67,9 @@ rigel export . --format postman-env --env local -o ../local.postman_environment.
 rigel export . --format openapi -o ../openapi.json
 rigel export . --format curl --env local
 ```
+
+The Postman export writes scripts' `rigel.` as `pm.` (Postman only knows `pm`); text inside
+strings and comments is left as it is.
 
 ## From an OpenAPI spec: tests too
 

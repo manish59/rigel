@@ -17,7 +17,7 @@ One component implements exactly one kind.
 | `database` | `database-driver` | `db-driver`: `kind`, `connect`, `query`, `columns`, `next-batch`, `execute`, `schema`, `cancel`, `ping`, `close` | `rigel_db::Registry` (same `DbDriver`/`DbConnection`/`RowStream` contract as the built-ins) |
 | `importer` | `import-format` | `importer`: `id`, `detect`, `convert` | `rigel_plugin::import_with` (built-ins first, then plugins) |
 | `auth` | `auth` | `auth-scheme`: `id`, `sign` | `PluginAuth::sign` (returns headers to add) |
-| `script` | `script-functions` | `script-library`: `functions`, `call` | `PluginScript::call`, i.e. `pm.plugins.<id>.<fn>(json)` |
+| `script` | `script-functions` | `script-library`: `functions`, `call` | `PluginScript::call`, i.e. `rigel.plugins.<id>.<fn>(json)` |
 
 Everything crosses the boundary as JSON strings in the documented shapes:
 
@@ -34,7 +34,7 @@ Everything crosses the boundary as JSON strings in the documented shapes:
 Wiring status: database plugins are registered by `rigel db` today
 (`rigel_plugin::manager::registry_with_plugins`). Importers, auth and script plugins have their host
 APIs (`import_with`, `PluginAuth`, `PluginScript`) but are not yet hooked into `rigel import`,
-`Auth` (needs a `plugin` variant in the model) or the `pm.*` script bridge.
+`Auth` (needs a `plugin` variant in the model) or the `rigel.*` script bridge.
 
 ## Host functions (imports)
 

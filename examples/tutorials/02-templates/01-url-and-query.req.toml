@@ -6,9 +6,9 @@ docs = "A plain variable, a filter, a default for a variable that does not exist
 
 [scripts.tests]
 code = '''
-const url = pm.request.url.toString();
-pm.test("status is 200", () => pm.response.to.have.status(200));
-pm.test("customer is URL-encoded", () => pm.expect(url).to.include("q=Ada%20Lovelace"));
-pm.test("page falls back to 1", () => pm.expect(url).to.include("page=1"));
-pm.test("region is upper-cased", () => pm.expect(url).to.include("region=EU"));
+const url = rigel.request.url.toString();
+rigel.test("status is 200", () => rigel.response.to.have.status(200));
+rigel.test("customer is URL-encoded", () => rigel.expect(url).to.include("q=Ada%20Lovelace"));
+rigel.test("page falls back to 1", () => rigel.expect(url).to.include("page=1"));
+rigel.test("region is upper-cased", () => rigel.expect(url).to.include("region=EU"));
 '''

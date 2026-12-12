@@ -19,15 +19,15 @@ value = '{"type": "order.created", "order_key": "{{order_key}}", "sku": "KB-1", 
 
 [scripts.pre_request]
 code = '''
-pm.environment.set("order_key", "order-" + Date.now() + "-" + Math.floor(Math.random() * 1e6));
+rigel.environment.set("order_key", "order-" + Date.now() + "-" + Math.floor(Math.random() * 1e6));
 
 // Say what is missing instead of waiting for a timeout.
-const first = String(pm.variables.get("kafka_brokers") || "").split(",")[0].trim();
-pm.test("Kafka is reachable", async () => {
+const first = String(rigel.variables.get("kafka_brokers") || "").split(",")[0].trim();
+rigel.test("Kafka is reachable", async () => {
   const [host, port] = first.split(":");
-  const r = await pm.tcp.check(host || "localhost", Number(port || 9092), { timeout: 3000 });
+  const r = await rigel.tcp.check(host || "localhost", Number(port || 9092), { timeout: 3000 });
   if (!r.open) {
-    pm.execution.skipRequest();
+    rigel.execution.skipRequest();
     throw new Error(`connect your Kafka: nothing answers on ${first} (set kafka_brokers in your environment)`);
   }
 });
@@ -35,5 +35,5 @@ pm.test("Kafka is reachable", async () => {
 
 [scripts.tests]
 code = '''
-pm.test("one record written", () => pm.expect(pm.response.json().count).to.equal(1));
+rigel.test("one record written", () => rigel.expect(rigel.response.json().count).to.equal(1));
 '''

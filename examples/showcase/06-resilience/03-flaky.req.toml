@@ -13,5 +13,5 @@ delay_ms = 50
 
 [scripts.tests]
 code = '''
-pm.test("eventually succeeds", () => pm.response.to.have.status(200));
+rigel.test("eventually succeeds", () => rigel.response.to.have.status(200));
 '''

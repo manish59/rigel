@@ -136,7 +136,7 @@ GET /pets?limit=1 -> 200 (GET /pets / 200 two)
 ```
 
 Fault kinds: `latency:MS`, `status:CODE`, `drop`, `slow:MS`, `garbage`. Inside a run,
-`rigel run <collection> --mock <dir>` starts a mock for the run and gives scripts `pm.mock`
+`rigel run <collection> --mock <dir>` starts a mock for the run and gives scripts `rigel.mock`
 (`verify`, `calls`, `fault`), see [testing-guide.md](../testing-guide.md#12-mock-saved-examples-as-a-server).
 
 ## Record a real API, replay offline

@@ -107,19 +107,19 @@ verified domains and app review, HTTPS-only redirect URIs, and rate limits.
 ### Log in from a test
 
 ```js
-const t = await pm.oauth.login("alice", { preset: "google" });
-pm.expect(t.claims.email).to.eql("alice@example.test");
+const t = await rigel.oauth.login("alice", { preset: "google" });
+rigel.expect(t.claims.email).to.eql("alice@example.test");
 ```
 
-`pm.oauth.login` sets the run values `oauth_access_token`, `oauth_id_token` and
+`rigel.oauth.login` sets the run values `oauth_access_token`, `oauth_id_token` and
 `oauth_refresh_token`, so a request can send `Authorization: Bearer {{oauth_access_token}}`.
 
 ### Break it on purpose
 
 ```js
-await pm.oauth.fault("expired_token");                       // the next tokens are already expired
-await pm.oauth.fault("slow_token", { times: 0, delayMs: 5000 });
-await pm.oauth.clearFaults();
+await rigel.oauth.fault("expired_token");                       // the next tokens are already expired
+await rigel.oauth.fault("slow_token", { times: 0, delayMs: 5000 });
+await rigel.oauth.clearFaults();
 ```
 
 Faults: `expired_token`, `bad_signature`, `wrong_audience`, `wrong_issuer`, `missing_email`,

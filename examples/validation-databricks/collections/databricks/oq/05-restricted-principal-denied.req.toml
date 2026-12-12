@@ -21,10 +21,10 @@ text = '''
 [scripts.tests]
 lang = "python"
 code = '''
-@pm.test("access is denied")
+@rigel.test("access is denied")
 def _():
-    text = pm.response.text()
-    refused = pm.response.code == 403 or (pm.response.code == 200 and pm.response.json()["status"]["state"] == "FAILED" and "PERMISSION_DENIED" in text)
+    text = rigel.response.text()
+    refused = rigel.response.code == 403 or (rigel.response.code == 200 and rigel.response.json()["status"]["state"] == "FAILED" and "PERMISSION_DENIED" in text)
     assert refused, text
     assert "SUCCEEDED" not in text, text
 '''

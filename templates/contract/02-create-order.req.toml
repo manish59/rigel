@@ -19,7 +19,7 @@ text = '''
 
 [scripts.tests]
 code = '''
-pm.test("created (201)", () => pm.response.to.have.status(201));
-pm.test("a new order starts pending", () => pm.expect(pm.response.json().status).to.equal("pending"));
-pm.environment.set("order_id", pm.response.json().id);
+rigel.test("created (201)", () => rigel.response.to.have.status(201));
+rigel.test("a new order starts pending", () => rigel.expect(rigel.response.json().status).to.equal("pending"));
+rigel.environment.set("order_id", rigel.response.json().id);
 '''

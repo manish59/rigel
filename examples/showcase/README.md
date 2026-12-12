@@ -9,14 +9,14 @@ and real assertions. The full walkthrough, with sample output, is in
 | `01-basics` | status, headers, response time, text and JSON bodies, arrays, types, negative assertions |
 | `02-schema` | JSON Schema validation |
 | `03-chaining` | login, save a token, authenticated calls, reuse an extracted id |
-| `04-data-driven` | one iteration per CSV or JSON row (`pm.iterationData`) |
-| `05-hooks-fixtures` | setup/teardown hooks, `before_all`/`after_all`, `pm.fixtures`, seeded `pm.faker`, `pm.run.id` |
-| `06-resilience` | `pm.eventually`, retries and flaky marking, quarantine |
-| `07-auth` | bearer, basic, API key, JWT scheme, `pm.jwt`, negative auth checks |
-| `08-end-to-end` | mail, webhook and SMS capture, `pm.mail`, `pm.webhook`, `pm.sms`, `pm.otp` |
-| `09-infrastructure` | `pm.dns`, `pm.tcp`, `pm.tls` |
+| `04-data-driven` | one iteration per CSV or JSON row (`rigel.iterationData`) |
+| `05-hooks-fixtures` | setup/teardown hooks, `before_all`/`after_all`, `rigel.fixtures`, seeded `rigel.faker`, `rigel.run.id` |
+| `06-resilience` | `rigel.eventually`, retries and flaky marking, quarantine |
+| `07-auth` | bearer, basic, API key, JWT scheme, `rigel.jwt`, negative auth checks |
+| `08-end-to-end` | mail, webhook and SMS capture, `rigel.mail`, `rigel.webhook`, `rigel.sms`, `rigel.otp` |
+| `09-infrastructure` | `rigel.dns`, `rigel.tcp`, `rigel.tls` |
 | `10-database` | the database connection and `rigel db` (see below) |
-| `11-graphql-cookies-more` | GraphQL, cookies, `pm.sendRequest`, visualizer |
+| `11-graphql-cookies-more` | GraphQL, cookies, `rigel.sendRequest`, visualizer |
 | `12-mock` | saved examples served by `rigel mock` |
 | `99-failures-demo` | intentionally failing tests (quarantined, so a normal run stays green) |
 
@@ -66,7 +66,7 @@ and expects each to be refused (401, 403 or 404).
 ## Database (`10-database`)
 
 `connections/databases/local.toml` is a SQLite connection (`database = "{{db_file}}"`). It is read-only unless
-you pass `--allow-writes`. `pm.db` inside scripts is not available yet (another lane is building
+you pass `--allow-writes`. `rigel.db` inside scripts is not available yet (another lane is building
 it), so today the database is checked from the command line:
 
 ```sh

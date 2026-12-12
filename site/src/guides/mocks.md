@@ -67,7 +67,7 @@ The first matching request gets a 503, the next one is normal. Fault kinds: `lat
 dependency.
 
 Inside a run, `rigel run <collection> --mock <dir>` starts a mock for the run and gives scripts
-`pm.mock` (`verify`, `calls`, `fault`).
+`rigel.mock` (`verify`, `calls`, `fault`).
 
 ## Record a real API, replay it offline
 

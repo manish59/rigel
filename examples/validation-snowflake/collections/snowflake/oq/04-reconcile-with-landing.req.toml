@@ -25,10 +25,10 @@ text = '''
 [scripts.tests]
 lang = "python"
 code = '''
-@pm.test("landing and curated tables reconcile")
+@rigel.test("landing and curated tables reconcile")
 def _():
-    assert pm.response.code == 200, pm.response.text()
-    assert pm.response.json()["data"][0][0] == "0", pm.response.text()
+    assert rigel.response.code == 200, rigel.response.text()
+    assert rigel.response.json()["data"][0][0] == "0", rigel.response.text()
 '''
 
 [validation]

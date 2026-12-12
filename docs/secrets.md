@@ -99,7 +99,7 @@ the value. With `--json`, `get` reports only `resolved` and `length`.
 - Prefer short-lived credentials (AppRole/Kubernetes auth, workload identity) over static
   tokens in CI. Do not put credentials in the collection, only references.
 - Resolved values do exist in memory and are sent on the wire where your requests use
-  them; scripts can read them via `pm.variables`.
+  them; scripts can read them via `rigel.variables`.
 
 ## For UI integrations
 

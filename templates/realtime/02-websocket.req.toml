@@ -9,7 +9,7 @@ Needs your WebSocket server (set ws_url in your environment). Without one the pr
 check fails with "connect your WebSocket server" and the item is skipped.
 
 What to change: the URL, the messages (text, JSON, base64 or hex), handshake headers, and
-the checks on `pm.response.messages`.
+the checks on `rigel.response.messages`.
 '''
 
 [websocket]
@@ -24,13 +24,13 @@ body = '{"type": "ping"}'
 
 [scripts.pre_request]
 code = '''
-const url = String(pm.variables.get("ws_url") || "");
-pm.test("WebSocket server is reachable", async () => {
+const url = String(rigel.variables.get("ws_url") || "");
+rigel.test("WebSocket server is reachable", async () => {
   const m = url.match(/^wss?:\/\/([^/:]+)(?::(\d+))?/);
   const port = m && m[2] ? Number(m[2]) : url.startsWith("wss:") ? 443 : 80;
-  const r = m ? await pm.tcp.check(m[1], port, { timeout: 3000 }) : { open: false };
+  const r = m ? await rigel.tcp.check(m[1], port, { timeout: 3000 }) : { open: false };
   if (!r.open) {
-    pm.execution.skipRequest();
+    rigel.execution.skipRequest();
     throw new Error(`connect your WebSocket server: nothing answers at ${url} (set ws_url in your environment)`);
   }
 });
@@ -38,7 +38,7 @@ pm.test("WebSocket server is reachable", async () => {
 
 [scripts.tests]
 code = '''
-const r = pm.response.json();
-pm.test("connected", () => pm.expect(r.connected).to.equal(true));
-pm.test("the server answered", () => pm.expect(pm.response.messages.length).to.be.at.least(1));
+const r = rigel.response.json();
+rigel.test("connected", () => rigel.expect(r.connected).to.equal(true));
+rigel.test("the server answered", () => rigel.expect(rigel.response.messages.length).to.be.at.least(1));
 '''

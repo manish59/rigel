@@ -93,7 +93,7 @@ Check the app sends to `127.0.0.1:1025` (or the address the Test services panel 
 STARTTLS off. From Docker use `host.docker.internal` and start the servers with
 `--smtp 0.0.0.0:1025 --allow-remote`.
 
-**`pm.mail.waitFor` times out.**
+**`rigel.mail.waitFor` times out.**
 Use a longer `timeout`, and check your filter. With `runOnly: true`, the recipient must be
 `run-<id>+…` or the item must carry the run id.
 

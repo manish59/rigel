@@ -14,10 +14,10 @@ variables = '{"id": "2"}'
 
 [scripts.tests]
 code = '''
-pm.test("GraphQL answers 200 with data and no errors", () => {
-  pm.response.to.have.status(200);
-  const body = pm.response.json();
-  pm.expect(body).to.not.have.property("errors");
-  pm.expect(body.data.user).to.eql({ id: "2", name: "Grace", role: "user" });
+rigel.test("GraphQL answers 200 with data and no errors", () => {
+  rigel.response.to.have.status(200);
+  const body = rigel.response.json();
+  rigel.expect(body).to.not.have.property("errors");
+  rigel.expect(body.data.user).to.eql({ id: "2", name: "Grace", role: "user" });
 });
 '''

@@ -9,8 +9,8 @@ schema. Test the shape, not the values.
 
 [scripts.tests]
 code = '''
-pm.test("status is 200", () => pm.response.to.have.status(200));
-pm.test("fits the schema", () => pm.response.to.have.jsonSchema({
+rigel.test("status is 200", () => rigel.response.to.have.status(200));
+rigel.test("fits the schema", () => rigel.response.to.have.jsonSchema({
   type: "object",
   required: ["id", "name", "kind"],
   properties: { id: { type: "integer" }, name: { type: "string" }, kind: { enum: ["dog", "cat", "bird"] } },

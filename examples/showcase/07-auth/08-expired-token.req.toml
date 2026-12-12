@@ -11,10 +11,10 @@ token = "{{expired_token}}"
 code = '''
 // Build an expired, unsigned token: {"alg":"none"} . {"sub":"1","exp":1}
 const b64 = (o) => btoa(JSON.stringify(o)).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
-pm.variables.set("expired_token", b64({ alg: "none", typ: "JWT" }) + "." + b64({ sub: "1", exp: 1 }) + ".");
+rigel.variables.set("expired_token", b64({ alg: "none", typ: "JWT" }) + "." + b64({ sub: "1", exp: 1 }) + ".");
 '''
 
 [scripts.tests]
 code = '''
-pm.test("401 for an expired token", () => pm.response.to.have.status(401));
+rigel.test("401 for an expired token", () => rigel.response.to.have.status(401));
 '''

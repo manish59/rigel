@@ -42,7 +42,7 @@ requirement has a test and no test cites an unknown requirement.
 
 2. Secrets are never in files. Put the secret values in the OS keychain (the app's environment
    editor) or, in CI, export RIGEL_SECRET_AWS_ACCESS_KEY_ID, RIGEL_SECRET_AWS_SECRET_ACCESS_KEY, RIGEL_SECRET_AWS_RESTRICTED_ACCESS_KEY_ID and RIGEL_SECRET_AWS_RESTRICTED_SECRET_ACCESS_KEY.
-3. Adapt the queries to your schema. Change the table and column names in the controls query of `oq/01`. If you rename or reorder its output columns, update the column index in `oq/03` to `oq/06`. For a query that runs longer than a few seconds, wrap the assertion of `oq/02` in `pm.eventually(...)`. Set the minimum posting count in `pq/03` to what your period really holds.
+3. Adapt the queries to your schema. Change the table and column names in the controls query of `oq/01`. If you rename or reorder its output columns, update the column index in `oq/03` to `oq/06`. For a query that runs longer than a few seconds, wrap the assertion of `oq/02` in `rigel.eventually(...)`. Set the minimum posting count in `pq/03` to what your period really holds.
 4. `rigel validate .` must stay clean.
 
 ## Run it

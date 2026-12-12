@@ -52,10 +52,10 @@ text = '''
 [scripts.tests]
 lang = "python"
 code = '''
-@pm.test("created")
+@rigel.test("created")
 def _():
-    assert pm.response.code == 201
-pm.environment.set("note_id", pm.response.json()["id"])
+    assert rigel.response.code == 201
+rigel.environment.set("note_id", rigel.response.json()["id"])
 '''
 ```
 

@@ -5,12 +5,12 @@ url = "{{base}}/users/{{missing_id}}"
 
 [scripts.pre_request]
 code = '''
-if (pm.iterationData.get("missing_id") === undefined) {
-  pm.variables.set("missing_id", "404");
+if (rigel.iterationData.get("missing_id") === undefined) {
+  rigel.variables.set("missing_id", "404");
 }
 '''
 
 [scripts.tests]
 code = '''
-pm.test("unknown id returns 404", () => pm.response.to.have.status(404));
+rigel.test("unknown id returns 404", () => rigel.response.to.have.status(404));
 '''

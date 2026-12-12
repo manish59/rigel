@@ -12,5 +12,5 @@ tags = ["quarantine"]
 
 [scripts.tests]
 code = '''
-pm.test("works (known bug: currently returns 500)", () => pm.response.to.have.status(200));
+rigel.test("works (known bug: currently returns 500)", () => rigel.response.to.have.status(200));
 '''

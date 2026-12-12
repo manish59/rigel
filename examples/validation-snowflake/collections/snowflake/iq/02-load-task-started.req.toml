@@ -14,10 +14,10 @@ value = "{{snowflake_token_type}}"
 [scripts.tests]
 lang = "python"
 code = '''
-@pm.test("task is started")
+@rigel.test("task is started")
 def _():
-    assert pm.response.code == 200, pm.response.text()
-    assert pm.response.json()["state"] == "started", pm.response.text()
+    assert rigel.response.code == 200, rigel.response.text()
+    assert rigel.response.json()["state"] == "started", rigel.response.text()
 '''
 
 [validation]

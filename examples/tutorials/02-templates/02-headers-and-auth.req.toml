@@ -18,11 +18,11 @@ token = "{{ 'tok-' ~ ('demo:' ~ region)|base64 }}"
 
 [scripts.tests]
 code = '''
-pm.test("math in the URL", () => pm.expect(pm.request.url.toString()).to.match(/\/orders\/1001$/));
-pm.test("request id is generated", () =>
-  pm.expect(pm.request.headers.get("X-Request-Id")).to.match(/^req-[a-z0-9]{8}$/));
-pm.test("header filters chain", () =>
-  pm.expect(pm.request.headers.get("X-Customer")).to.equal("ada.lovelace"));
-pm.test("bearer token is built by a template", () =>
-  pm.expect(pm.request.headers.get("Authorization")).to.equal("Bearer tok-ZGVtbzpldQ=="));
+rigel.test("math in the URL", () => rigel.expect(rigel.request.url.toString()).to.match(/\/orders\/1001$/));
+rigel.test("request id is generated", () =>
+  rigel.expect(rigel.request.headers.get("X-Request-Id")).to.match(/^req-[a-z0-9]{8}$/));
+rigel.test("header filters chain", () =>
+  rigel.expect(rigel.request.headers.get("X-Customer")).to.equal("ada.lovelace"));
+rigel.test("bearer token is built by a template", () =>
+  rigel.expect(rigel.request.headers.get("Authorization")).to.equal("Bearer tok-ZGVtbzpldQ=="));
 '''

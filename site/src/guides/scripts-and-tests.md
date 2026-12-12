@@ -2,11 +2,16 @@
 
 A request can have a **pre-request** script (runs before it is sent) and a **test** script (runs
 after the response arrives). Scripts are sandboxed: no file, process or raw network access, a
-64 MB memory cap and a 5 second timeout (explicit waits such as `pm.mail.waitFor` have their own
+64 MB memory cap and a 5 second timeout (explicit waits such as `rigel.mail.waitFor` have their own
 timeout).
 
-Scripts are **Python** (the default in new projects) or **JavaScript** with Postman's `pm.*`
-API, so existing Postman tests run unchanged. Set `lang = "python"` or `lang = "js"`.
+Scripts are **Python** (the default in new projects) or **JavaScript**. Set `lang = "python"` or
+`lang = "js"`. Both use the `rigel` object (`rigel.test`, `rigel.expect`, `rigel.response`, ...).
+
+**`rigel` and `pm` are the same object.** `pm` is Rigel's name for it under Postman's spelling, kept
+so existing Postman tests run unchanged; `rigel === pm` in JavaScript and `rigel is pm` in Python.
+Use either, or both in one script. Rigel writes `rigel.` in what it generates; exporting a
+collection to Postman writes `pm.` back.
 
 In the app: open a request, the **Scripts** tab, pick *Pre-request* or *Tests*. After you send,
 the **Tests** tab of the response shows each result.
@@ -18,10 +23,10 @@ the **Tests** tab of the response shows each result.
 JavaScript:
 
 ```js
-pm.test("status is 200", () => pm.response.to.have.status(200));
-pm.test("same user", () => pm.expect(pm.response.json().id).to.equal(1));
-pm.test("fast enough", () => pm.expect(pm.response.responseTime).to.be.below(1000));
-pm.test("matches the schema", () => pm.response.to.have.jsonSchema({
+rigel.test("status is 200", () => rigel.response.to.have.status(200));
+rigel.test("same user", () => rigel.expect(rigel.response.json().id).to.equal(1));
+rigel.test("fast enough", () => rigel.expect(rigel.response.responseTime).to.be.below(1000));
+rigel.test("matches the schema", () => rigel.response.to.have.jsonSchema({
   type: "object", required: ["id", "name"],
 }));
 ```
@@ -29,10 +34,10 @@ pm.test("matches the schema", () => pm.response.to.have.jsonSchema({
 Python:
 
 ```python
-@pm.test("201 with an unverified user")
+@rigel.test("201 with an unverified user")
 def _():
-    assert pm.response.code == 201, pm.response.text()
-    body = pm.response.json()
+    assert rigel.response.code == 201, rigel.response.text()
+    body = rigel.response.json()
     assert body["verified"] == False
 ```
 
@@ -40,7 +45,7 @@ def _():
 
 ```js
 // test script of 01-login
-pm.environment.set("token", pm.response.json().token);
+rigel.environment.set("token", rigel.response.json().token);
 ```
 
 The next request uses `Authorization: Bearer {{token}}`. Run values live for the run and are
@@ -62,27 +67,27 @@ Inside a test script you can look past the HTTP answer:
 
 | Call | Checks |
 |---|---|
-| `pm.db.query / one / exec(conn, sql, params)` | A database row |
-| `pm.redis.expectKey(conn, key, spec)` | A Redis key and its TTL |
-| `pm.messages.listen / waitFor / expectNone` | A Kafka, RabbitMQ, NATS, MQTT or Redis message |
-| `pm.mail.waitFor(filter)` | An email the app sent (see [capture](capture.md)) |
-| `pm.sms.waitFor(filter)` | An SMS the app sent |
-| `pm.webhook.waitFor(filter)` | A webhook the app called |
-| `pm.storage.get / waitFor(conn, bucket, key)` | A file in S3-compatible storage |
-| `pm.logs.expectLine(conn, spec)` | A log line in Loki or Elasticsearch |
-| `pm.traces.expectSpan(conn, spec)` | A span in Jaeger or Tempo |
-| `pm.eventually(fn, timeout, interval)` | Retry a check until it stops failing |
+| `rigel.db.query / one / exec(conn, sql, params)` | A database row |
+| `rigel.redis.expectKey(conn, key, spec)` | A Redis key and its TTL |
+| `rigel.messages.listen / waitFor / expectNone` | A Kafka, RabbitMQ, NATS, MQTT or Redis message |
+| `rigel.mail.waitFor(filter)` | An email the app sent (see [capture](capture.md)) |
+| `rigel.sms.waitFor(filter)` | An SMS the app sent |
+| `rigel.webhook.waitFor(filter)` | A webhook the app called |
+| `rigel.storage.get / waitFor(conn, bucket, key)` | A file in S3-compatible storage |
+| `rigel.logs.expectLine(conn, spec)` | A log line in Loki or Elasticsearch |
+| `rigel.traces.expectSpan(conn, spec)` | A span in Jaeger or Tempo |
+| `rigel.eventually(fn, timeout, interval)` | Retry a check until it stops failing |
 
 Database, message, mail, storage and log calls need a trusted project.
 
 ## Unique data per run
 
 ```python
-pm.environment.set("sg_email", pm.run.email("alice"))     # an address unique to this run
-pm.environment.set("sg_name", pm.faker.name())
+rigel.environment.set("sg_email", rigel.run.email("alice"))     # an address unique to this run
+rigel.environment.set("sg_name", rigel.faker.name())
 ```
 
-`pm.faker` gives seeded fake data (`email()`, `uuid()`, `name()`, `int(lo, hi)`, `word()`). The
+`rigel.faker` gives seeded fake data (`email()`, `uuid()`, `name()`, `int(lo, hi)`, `word()`). The
 same `--seed` gives the same data. In URLs and bodies you can also write expressions such as
 `{{ faker.email() }}` and `{{ random.digits(6) }}`.
 
@@ -95,7 +100,7 @@ A folder or collection `teardown` script always runs, even after a failure:
 [scripts.teardown]
 lang = "python"
 code = '''
-pm.db.exec("orders-db", "DELETE FROM users WHERE email = $1", [pm.variables.get("sg_email")])
+rigel.db.exec("orders-db", "DELETE FROM users WHERE email = $1", [rigel.variables.get("sg_email")])
 '''
 ```
 

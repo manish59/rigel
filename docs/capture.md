@@ -15,7 +15,7 @@ and mock APIs as one set per project, use **Test services** (desktop rail) or
 # Terminal 1: run the servers and watch what arrives (add --json for JSON lines).
 rigel capture serve
 
-# Or let a run manage them: starts the servers, enables pm.mail/pm.webhook/pm.sms,
+# Or let a run manage them: starts the servers, enables rigel.mail/rigel.webhook/rigel.sms,
 # stops them when the run ends.
 rigel run ./my-collection --capture
 ```
@@ -47,29 +47,29 @@ pattern is to sign up as `run-{{rigel_run_id}}+alice@example.test`.
 
 ## Script API
 
-All calls return promises; `await` them inside `pm.test(name, async () => { ... })`.
+All calls return promises; `await` them inside `rigel.test(name, async () => { ... })`.
 
 ```js
-pm.test("welcome mail", async () => {
-  const mail = await pm.mail.waitFor(
+rigel.test("welcome mail", async () => {
+  const mail = await rigel.mail.waitFor(
     { to: "alice@example.test", subject: "^Welcome", runOnly: true },
     { timeout: 10000 });                     // ms, default 10000
-  pm.expect(mail.subject).to.include("Welcome");
+  rigel.expect(mail.subject).to.include("Welcome");
   const code = mail.code("code is (\\d{6})"); // first capture group, or whole match
-  pm.collectionVariables.set("otp", code);
-  pm.expect(mail.otp()).to.eql(code);          // a 4-8 digit code; otp(6) for exactly 6
-  pm.expect(mail.links[0]).to.match(/\/verify\?token=/);
+  rigel.collectionVariables.set("otp", code);
+  rigel.expect(mail.otp()).to.eql(code);          // a 4-8 digit code; otp(6) for exactly 6
+  rigel.expect(mail.links[0]).to.match(/\/verify\?token=/);
   const verify = mail.link("/verify");          // first link matching, or null
-  pm.expect(mail.attachments[0].filename).to.eql("invoice.pdf");
+  rigel.expect(mail.attachments[0].filename).to.eql("invoice.pdf");
 });
 
-const all = await pm.mail.list({ runOnly: true });  // oldest first
-await pm.mail.clear({ runOnly: true });             // forget this run's mail
+const all = await rigel.mail.list({ runOnly: true });  // oldest first
+await rigel.mail.clear({ runOnly: true });             // forget this run's mail
 
 ## Sending mail
 
-`pm.mail.send` (and the Email request kind) send through a project SMTP connection, so a test
-can trigger a reply-by-email flow and then `pm.mail.waitFor` the app's answer:
+`rigel.mail.send` (and the Email request kind) send through a project SMTP connection, so a test
+can trigger a reply-by-email flow and then `rigel.mail.waitFor` the app's answer:
 
 ```toml
 # connections/messaging/smtp.toml   (to the capture server: host = "127.0.0.1", port = 1025)
@@ -82,20 +82,20 @@ password_var = "SMTP_PASSWORD" # a secret name; never the password
 ```
 
 ```js
-const r = await pm.mail.send({
+const r = await rigel.mail.send({
   to: "support@app.test", subject: "Re: ticket 42", text: "Thanks!",
   headers: { "In-Reply-To": "<42@app.test>" },
 });
-pm.expect(r.accepted).to.include("support@app.test");   // also r.messageId, r.reply
+rigel.expect(r.accepted).to.include("support@app.test");   // also r.messageId, r.reply
 ```
 
 CR/LF in addresses and headers is refused, attachments are limited to 10 MiB together, and in a
 production environment sending asks first (`--allow-prod-publish` for `rigel run`).
 
-const hook = await pm.webhook.waitFor({ path: "/hooks/run-abc/*", method: "POST" });
-pm.expect(hook.json.status).to.eql("paid");
+const hook = await rigel.webhook.waitFor({ path: "/hooks/run-abc/*", method: "POST" });
+rigel.expect(hook.json.status).to.eql("paid");
 
-const sms = await pm.sms.waitFor({ to: "+15550001111" });
+const sms = await rigel.sms.waitFor({ to: "+15550001111" });
 const otp = sms.code();                            // default: first 4-8 digit number
 ```
 

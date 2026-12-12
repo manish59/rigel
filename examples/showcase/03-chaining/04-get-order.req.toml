@@ -9,9 +9,9 @@ token = "{{token}}"
 
 [scripts.tests]
 code = '''
-pm.test("the previous request extracted an order id", () => pm.expect(pm.variables.get("order_id")).to.match(/^ord-\d+$/));
-pm.test("order found by its id", () => {
-  pm.response.to.have.status(200);
-  pm.expect(pm.response.json().id).to.equal(pm.variables.get("order_id"));
+rigel.test("the previous request extracted an order id", () => rigel.expect(rigel.variables.get("order_id")).to.match(/^ord-\d+$/));
+rigel.test("order found by its id", () => {
+  rigel.response.to.have.status(200);
+  rigel.expect(rigel.response.json().id).to.equal(rigel.variables.get("order_id"));
 });
 '''

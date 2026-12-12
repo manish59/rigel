@@ -1,7 +1,7 @@
-# Browser step: `pm.browser`
+# Browser step: `rigel.browser`
 
 Some bugs only show in a browser: the login form that posts to the wrong URL, the redirect
-that drops a cookie, the page that renders `undefined`. `pm.browser` drives a **real** Chrome,
+that drops a cookie, the page that renders `undefined`. `rigel.browser` drives a **real** Chrome,
 Chromium or Edge from a script, in the same run and report as your API checks.
 
 Rigel does not rebuild a browser tool. It launches the browser you already have installed and
@@ -29,21 +29,21 @@ Rigel looks for Chrome, Chromium, Edge or Brave in the usual places; set `execut
 ## The script API
 
 ```js
-pm.test("login works in a real browser", async () => {
-  await pm.browser.open("{{base_url}}/login");
-  await pm.browser.fill("#email", "ava@example.com");
-  await pm.browser.fill("#password", pm.vault.get("vault://kv/app#password"));
-  await pm.browser.click("button[type=submit]");
-  await pm.browser.waitFor("/dashboard");                 // URL contains
-  await pm.browser.waitFor({ selector: "#welcome" }, { timeout: 5000 });
+rigel.test("login works in a real browser", async () => {
+  await rigel.browser.open("{{base_url}}/login");
+  await rigel.browser.fill("#email", "ava@example.com");
+  await rigel.browser.fill("#password", rigel.vault.get("vault://kv/app#password"));
+  await rigel.browser.click("button[type=submit]");
+  await rigel.browser.waitFor("/dashboard");                 // URL contains
+  await rigel.browser.waitFor({ selector: "#welcome" }, { timeout: 5000 });
 
-  pm.expect(await pm.browser.text("#welcome")).to.include("Ava");
-  pm.expect((await pm.browser.cookies()).some((c) => c.name === "sid")).to.be.true;
-  pm.expect(await pm.browser.localStorage("theme")).to.equal("dark");
-  pm.expect(await pm.browser.evaluate("document.title")).to.equal("Dashboard");
+  rigel.expect(await rigel.browser.text("#welcome")).to.include("Ava");
+  rigel.expect((await rigel.browser.cookies()).some((c) => c.name === "sid")).to.be.true;
+  rigel.expect(await rigel.browser.localStorage("theme")).to.equal("dark");
+  rigel.expect(await rigel.browser.evaluate("document.title")).to.equal("Dashboard");
 
-  await pm.browser.screenshot({ name: "dashboard" });     // saved, shown in the run inspector
-  await pm.browser.close();
+  await rigel.browser.screenshot({ name: "dashboard" });     // saved, shown in the run inspector
+  await rigel.browser.close();
 });
 ```
 
@@ -71,7 +71,7 @@ timeline step that took them. The desktop run inspector shows them inline.
 ## Safety
 
 * Off unless `browser.toml` has `enabled = true`; restricted (untrusted) collections refuse
-  every `pm.browser` call.
+  every `rigel.browser` call.
 * The browser always starts with a **fresh temporary profile** (deleted when the run ends).
   It never touches your own profile, cookies or saved passwords.
 * Debugging port is bound to `127.0.0.1` on a random port; the browser is killed when the run

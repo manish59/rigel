@@ -37,10 +37,10 @@ path = "Id"
 [scripts.tests]
 lang = "python"
 code = '''
-@pm.test("statement accepted")
+@rigel.test("statement accepted")
 def _():
-    assert pm.response.code == 200, pm.response.text()
-    assert pm.response.json()["Id"], pm.response.text()
+    assert rigel.response.code == 200, rigel.response.text()
+    assert rigel.response.json()["Id"], rigel.response.text()
 '''
 
 [validation]

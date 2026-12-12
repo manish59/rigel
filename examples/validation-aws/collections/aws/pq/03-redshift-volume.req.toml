@@ -28,10 +28,10 @@ text = '''
 lang = "python"
 code = '''
 # 1000 is the smallest plausible number of GL postings for one period: set your own.
-@pm.test("the period holds at least the minimum number of postings")
+@rigel.test("the period holds at least the minimum number of postings")
 def _():
-    assert pm.response.code == 200, pm.response.text()
-    count = pm.response.json()["Records"][0][0]["longValue"]
+    assert rigel.response.code == 200, rigel.response.text()
+    count = rigel.response.json()["Records"][0][0]["longValue"]
     assert count >= 1000, count
 '''
 

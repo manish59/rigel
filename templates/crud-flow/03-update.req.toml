@@ -16,11 +16,11 @@ text = '''
 
 [scripts.tests]
 code = '''
-pm.test("status is 200", () => pm.response.to.have.status(200));
-const item = pm.response.json();
-pm.test("same id", () => pm.expect(item.id).to.equal(pm.environment.get("item_id")));
-pm.test("new values", () => {
-  pm.expect(item.name).to.equal("Blue widget XL");
-  pm.expect(item.price).to.equal(12);
+rigel.test("status is 200", () => rigel.response.to.have.status(200));
+const item = rigel.response.json();
+rigel.test("same id", () => rigel.expect(item.id).to.equal(rigel.environment.get("item_id")));
+rigel.test("new values", () => {
+  rigel.expect(item.name).to.equal("Blue widget XL");
+  rigel.expect(item.price).to.equal(12);
 });
 '''

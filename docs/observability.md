@@ -1,7 +1,7 @@
-# Log and trace assertions: `pm.logs` and `pm.traces`
+# Log and trace assertions: `rigel.logs` and `rigel.traces`
 
 An API that returns `201` can still log an error, drop a span, or lose the trace id.
-`pm.logs` and `pm.traces` ask the systems the app writes to what it actually emitted for
+`rigel.logs` and `rigel.traces` ask the systems the app writes to what it actually emitted for
 your request.
 
 | Need | Backends |
@@ -50,21 +50,21 @@ Run with `--correlate` (or `correlate` in run settings) and Rigel adds to every 
 
 An app instrumented with OpenTelemetry continues that trace, so the trace id appears in its
 spans and (with the usual log correlation) in its logs. A header you set yourself is kept.
-In a test script, `pm.traces.currentId()` returns the request's trace id.
+In a test script, `rigel.traces.currentId()` returns the request's trace id.
 
 ## Logs
 
 ```js
-pm.test("the order was logged, without errors", async () => {
-  const id = pm.traces.currentId();
+rigel.test("the order was logged, without errors", async () => {
+  const id = rigel.traces.currentId();
   // Loki: LogQL. Elasticsearch: a simple query string, or a query-DSL object.
-  await pm.logs.expectLine("loki",
+  await rigel.logs.expectLine("loki",
     { query: `{app="api"} |= "${id}"`, contains: "order created", fields: { level: "info" } },
     { timeout: 10000 });
 
-  await pm.logs.expectNoErrors("loki", { query: `{app="api"}`, since: "1m" });
+  await rigel.logs.expectNoErrors("loki", { query: `{app="api"}`, since: "1m" });
 
-  const lines = await pm.logs.query("es", { query: { term: { trace_id: id } }, limit: 50 });
+  const lines = await rigel.logs.query("es", { query: { term: { trace_id: id } }, limit: 50 });
 });
 ```
 
@@ -74,7 +74,7 @@ milliseconds; default 15 minutes), `until`, `limit` (default 200), and for `expe
 line). Lines come back newest first as `{ts, line, fields}`; a JSON log line is parsed into
 `fields` and Loki labels are merged in.
 
-`expectLine` polls (through `pm.eventually`) because logs ship asynchronously.
+`expectLine` polls (through `rigel.eventually`) because logs ship asynchronously.
 `expectNoErrors` fails when the window holds error-level lines (Loki: lines matching
 error/fatal/panic/exception/critical; Elasticsearch: `level`, `log.level` or `severity` of
 error or worse) and quotes the first one.
@@ -82,15 +82,15 @@ error or worse) and quotes the first one.
 ## Traces
 
 ```js
-pm.test("the API span carries the status", async () => {
-  const span = await pm.traces.expectSpan("jaeger", {
+rigel.test("the API span carries the status", async () => {
+  const span = await rigel.traces.expectSpan("jaeger", {
     traceId: "current",                       // this request's trace
     service: "api",
     attributes: { "http.status_code": 201 },  // compared as strings
   }, { timeout: 10000 });
-  pm.expect(span.durationMs).to.be.below(500);
+  rigel.expect(span.durationMs).to.be.below(500);
 
-  const found = await pm.traces.find("tempo", { service: "api", operation: "POST /orders" });
+  const found = await rigel.traces.find("tempo", { service: "api", operation: "POST /orders" });
 });
 ```
 
@@ -101,8 +101,8 @@ request's own), `service`, `operation`, `tags` / `attributes`, `since`, `limit`,
 (`service.name`, `name`, your attributes) and then loads each trace (up to 10).
 `expectSpan` also accepts `error: true|false`.
 
-Python: `pm.logs.expect_line(conn, spec, timeout=...)`, `expect_no_errors`, `query`,
-`pm.traces.find`, `expect_span`, `current_id()`.
+Python: `rigel.logs.expect_line(conn, spec, timeout=...)`, `expect_no_errors`, `query`,
+`rigel.traces.find`, `expect_span`, `current_id()`.
 
 ## Safety
 

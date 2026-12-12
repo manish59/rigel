@@ -27,15 +27,15 @@ variables = '{"id": "2"}'
 
 [scripts.tests]
 code = '''
-const body = pm.response.json();
-pm.test("status is 200", () => pm.response.to.have.status(200));
-pm.test("no GraphQL errors", () => pm.expect(body).to.not.have.property("errors"));
-pm.test("the user we asked for", () => {
-  pm.expect(body.data.user.id).to.equal("2");
-  pm.expect(body.data.user.name).to.be.a("string").and.not.empty;
+const body = rigel.response.json();
+rigel.test("status is 200", () => rigel.response.to.have.status(200));
+rigel.test("no GraphQL errors", () => rigel.expect(body).to.not.have.property("errors"));
+rigel.test("the user we asked for", () => {
+  rigel.expect(body.data.user.id).to.equal("2");
+  rigel.expect(body.data.user.name).to.be.a("string").and.not.empty;
 });
-pm.test("orders come as a list", () => pm.expect(body.data.user.orders).to.be.an("array"));
+rigel.test("orders come as a list", () => rigel.expect(body.data.user.orders).to.be.an("array"));
 
 // Pass the id on to the mutation.
-pm.environment.set("user_id", body.data.user.id);
+rigel.environment.set("user_id", body.data.user.id);
 '''

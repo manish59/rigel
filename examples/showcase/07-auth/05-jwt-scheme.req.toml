@@ -12,10 +12,10 @@ payload = '{"sub":"showcase-client","scope":"read"}'
 
 [scripts.tests]
 code = '''
-pm.test("the app received a signed token", () => {
-  pm.response.to.have.status(200);
-  const claims = pm.jwt.claims(pm.response.json().token);
-  pm.expect(claims.sub).to.equal("showcase-client");
-  pm.expect(claims.scope).to.equal("read");
+rigel.test("the app received a signed token", () => {
+  rigel.response.to.have.status(200);
+  const claims = rigel.jwt.claims(rigel.response.json().token);
+  rigel.expect(claims.sub).to.equal("showcase-client");
+  rigel.expect(claims.scope).to.equal("read");
 });
 '''

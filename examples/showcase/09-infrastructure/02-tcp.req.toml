@@ -1,21 +1,21 @@
-name = "02 pm.tcp.check"
+name = "02 rigel.tcp.check"
 seq = 2
 method = "GET"
 url = "{{base}}/health"
 
 [scripts.tests]
 code = '''
-pm.test("the app port is open and fast to connect", async () => {
-  const r = await pm.tcp.check("127.0.0.1", Number(pm.environment.get("app_port")), { timeout: 2000 });
-  pm.expect(r.open).to.be.true;
-  pm.expect(r.status).to.equal("open");
-  pm.expect(r.connect_ms).to.be.below(1000);
+rigel.test("the app port is open and fast to connect", async () => {
+  const r = await rigel.tcp.check("127.0.0.1", Number(rigel.environment.get("app_port")), { timeout: 2000 });
+  rigel.expect(r.open).to.be.true;
+  rigel.expect(r.status).to.equal("open");
+  rigel.expect(r.connect_ms).to.be.below(1000);
 });
-pm.test("a closed port is reported as closed (not an error)", async () => {
+rigel.test("a closed port is reported as closed (not an error)", async () => {
   // Windows retries a refused connection for about 2 s before reporting it, so give a
   // closed port more time than an open one (Linux and macOS refuse at once).
-  const r = await pm.tcp.check("127.0.0.1", Number(pm.environment.get("closed_port")), { timeout: 5000 });
-  pm.expect(r.open).to.be.false;
-  pm.expect(r.status).to.equal("closed");
+  const r = await rigel.tcp.check("127.0.0.1", Number(rigel.environment.get("closed_port")), { timeout: 5000 });
+  rigel.expect(r.open).to.be.false;
+  rigel.expect(r.status).to.equal("closed");
 });
 '''

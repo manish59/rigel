@@ -10,9 +10,9 @@ params = []
 [scripts.tests]
 lang = "python"
 code = '''
-@pm.test("ledger is fresh")
+@rigel.test("ledger is fresh")
 def _():
-    rows = pm.response.json()["rows"]
+    rows = rigel.response.json()["rows"]
     assert int(rows[0]["stale"]) == 0, rows
 '''
 

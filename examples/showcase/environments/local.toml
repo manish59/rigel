@@ -13,7 +13,7 @@ value = "3000"
 [[variables]]
 key = "closed_port"
 value = "1"
-description = "A port nothing listens on (pm.tcp.check negative case)."
+description = "A port nothing listens on (rigel.tcp.check negative case)."
 
 [[variables]]
 key = "dns_resolver"

@@ -3,7 +3,7 @@ seq = 1
 method = "GET"
 url = "{{base_url}}/users/1"
 docs = '''
-Ask the API, then ask the database: `pm.db.one("app", sql, params)` reads one row through
+Ask the API, then ask the database: `rigel.db.one("app", sql, params)` reads one row through
 the connection in connections/databases/app.toml, and the test compares the two.
 
 Values go in as parameters (`$1`), never pasted into the SQL.
@@ -17,19 +17,19 @@ What to change: the URL, the SQL and the fields you compare.
 
 [scripts.tests]
 code = '''
-pm.test("API answers 200", () => pm.response.to.have.status(200));
-const user = pm.response.json();
+rigel.test("API answers 200", () => rigel.response.to.have.status(200));
+const user = rigel.response.json();
 
-pm.test("the API's user is the row in the database", async () => {
+rigel.test("the API's user is the row in the database", async () => {
   let row;
   try {
-    row = await pm.db.one("app", "SELECT id, email, name, active FROM users WHERE id = $1", [user.id]);
+    row = await rigel.db.one("app", "SELECT id, email, name, active FROM users WHERE id = $1", [user.id]);
   } catch (e) {
     throw new Error(`connect your Postgres (connections/databases/app.toml): ${e.message || e}`);
   }
-  pm.expect(row, "no row with that id").to.exist;
-  pm.expect(row.email).to.equal(user.email);
-  pm.expect(row.name).to.equal(user.name);
-  pm.expect(Boolean(row.active)).to.equal(user.active);
+  rigel.expect(row, "no row with that id").to.exist;
+  rigel.expect(row.email).to.equal(user.email);
+  rigel.expect(row.name).to.equal(user.name);
+  rigel.expect(Boolean(row.active)).to.equal(user.active);
 });
 '''

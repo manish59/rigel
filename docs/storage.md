@@ -1,7 +1,7 @@
-# Object storage checks: `pm.storage`
+# Object storage checks: `rigel.storage`
 
 End-to-end tests often end in a file: the exported report, the uploaded avatar, the invoice
-PDF. `pm.storage` reads (and, when you allow it, writes) objects in any S3-compatible store
+PDF. `rigel.storage` reads (and, when you allow it, writes) objects in any S3-compatible store
 and lets a test assert on content, metadata, size and content type.
 
 Works with AWS S3, MinIO, Cloudflare R2 and Google Cloud Storage (through its S3
@@ -49,21 +49,21 @@ edits the TOML directly, checked the same way before it is saved).
 ## The script API
 
 Every call takes the connection name, bucket and key, and returns a promise (so
-`await` works; so does ignoring the promise in a `pm.test` callback that is `async`).
+`await` works; so does ignoring the promise in a `rigel.test` callback that is `async`).
 
 ```js
-pm.test("the export landed in the bucket", async () => {
+rigel.test("the export landed in the bucket", async () => {
   // Eventually-consistent: poll until the object exists (and `until` holds).
-  const f = await pm.storage.waitFor("minio", "reports", "daily/2025-01-01.json",
+  const f = await rigel.storage.waitFor("minio", "reports", "daily/2025-01-01.json",
     { timeout: 15000, until: (o) => o.size > 0 });
 
-  pm.expect(f.contentType).to.equal("application/json");
-  pm.expect(f.metadata.generated_by).to.equal("export-job");   // x-amz-meta-*
-  pm.expect(f.json().rows).to.be.above(0);                     // f.text, f.bytes() too
+  rigel.expect(f.contentType).to.equal("application/json");
+  rigel.expect(f.metadata.generated_by).to.equal("export-job");   // x-amz-meta-*
+  rigel.expect(f.json().rows).to.be.above(0);                     // f.text, f.bytes() too
 
-  pm.expect(await pm.storage.exists("minio", "reports", "daily/missing.json")).to.be.false;
-  const keys = await pm.storage.list("minio", "reports", { prefix: "daily/", maxKeys: 100 });
-  pm.expect(keys.map((k) => k.key)).to.include("daily/2025-01-01.json");
+  rigel.expect(await rigel.storage.exists("minio", "reports", "daily/missing.json")).to.be.false;
+  const keys = await rigel.storage.list("minio", "reports", { prefix: "daily/", maxKeys: 100 });
+  rigel.expect(keys.map((k) => k.key)).to.include("daily/2025-01-01.json");
 });
 ```
 
@@ -75,9 +75,9 @@ pm.test("the export landed in the bucket", async () => {
 | `list(conn, bucket, {prefix, maxKeys})` | `[{key, size, etag, lastModified}]` (one page, up to `maxKeys`, default 1000). |
 | `put(conn, bucket, key, body, {contentType, metadata})` | `{etag, size}`. `body` is a string, an object (sent as JSON) or a `Uint8Array`. |
 | `delete(conn, bucket, key)` | `{deleted: true}`. |
-| `waitFor(conn, bucket, key, {timeout, interval, until})` | Polls `get` through `pm.eventually`; resolves to the object. |
+| `waitFor(conn, bucket, key, {timeout, interval, until})` | Polls `get` through `rigel.eventually`; resolves to the object. |
 
-Python is the same with snake_case: `pm.storage.get(...)`, `exists`, `list(conn, bucket,
+Python is the same with snake_case: `rigel.storage.get(...)`, `exists`, `list(conn, bucket,
 prefix=..., max_keys=...)`, `put(..., content_type=..., metadata=...)`, `wait_for(...)`.
 `o["text"]`, `o.json()` and `o.bytes()` read the object.
 
@@ -86,7 +86,7 @@ prefix=..., max_keys=...)`, `put(..., content_type=..., metadata=...)`, `wait_fo
 * Read-only unless the connection file sets `allow_writes = true`. In a production run
   (`--production`, or an environment named like `prod`), writes are refused unless the run
   passes `--allow-prod-writes`.
-* Restricted (untrusted) collections cannot use `pm.storage` at all.
+* Restricted (untrusted) collections cannot use `rigel.storage` at all.
 * Every URL goes through the run's network policy guard.
 * Object bodies and secret values never appear in the run timeline: a step records the
   operation, `bucket/key`, duration and a short outcome (`1234 bytes`).

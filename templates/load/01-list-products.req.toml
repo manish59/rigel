@@ -11,9 +11,9 @@ What to change: the path, and keep the tests cheap (they run thousands of times)
 
 [scripts.tests]
 code = '''
-pm.test("status is 200", () => pm.response.to.have.status(200));
-const products = pm.response.json();
-pm.test("the catalogue is not empty", () => pm.expect(products).to.be.an("array").that.is.not.empty);
+rigel.test("status is 200", () => rigel.response.to.have.status(200));
+const products = rigel.response.json();
+rigel.test("the catalogue is not empty", () => rigel.expect(products).to.be.an("array").that.is.not.empty);
 // Open one of them next.
-pm.variables.set("product_id", String(products[products.length > 1 ? 1 : 0].id));
+rigel.variables.set("product_id", String(products[products.length > 1 ? 1 : 0].id));
 '''

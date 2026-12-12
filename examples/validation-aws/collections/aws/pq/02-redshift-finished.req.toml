@@ -27,10 +27,10 @@ text = '''
 [scripts.tests]
 lang = "python"
 code = '''
-@pm.test("statement finished")
+@rigel.test("statement finished")
 def _():
-    assert pm.response.code == 200, pm.response.text()
-    assert pm.response.json()["Status"] == "FINISHED", pm.response.text()
+    assert rigel.response.code == 200, rigel.response.text()
+    assert rigel.response.json()["Status"] == "FINISHED", rigel.response.text()
 '''
 
 [validation]

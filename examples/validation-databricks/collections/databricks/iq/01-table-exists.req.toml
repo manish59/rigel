@@ -21,14 +21,14 @@ text = '''
 [scripts.tests]
 lang = "python"
 code = '''
-@pm.test("statement succeeded")
+@rigel.test("statement succeeded")
 def _():
-    assert pm.response.code == 200, pm.response.text()
-    assert pm.response.json()["status"]["state"] == "SUCCEEDED", pm.response.text()
+    assert rigel.response.code == 200, rigel.response.text()
+    assert rigel.response.json()["status"]["state"] == "SUCCEEDED", rigel.response.text()
 
-@pm.test("table exists")
+@rigel.test("table exists")
 def _():
-    assert pm.response.json()["result"]["data_array"][0][0] == "1", pm.response.text()
+    assert rigel.response.json()["result"]["data_array"][0][0] == "1", rigel.response.text()
 '''
 
 [validation]

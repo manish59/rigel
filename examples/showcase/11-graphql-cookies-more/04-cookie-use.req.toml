@@ -5,8 +5,8 @@ url = "{{base}}/cookie/check"
 
 [scripts.tests]
 code = '''
-pm.test("session cookie was sent (all requests share one cookie jar)", () => {
-  pm.response.to.have.status(200);
-  pm.expect(pm.response.json().session).to.equal("abc123");
+rigel.test("session cookie was sent (all requests share one cookie jar)", () => {
+  rigel.response.to.have.status(200);
+  rigel.expect(rigel.response.json().session).to.equal("abc123");
 });
 '''

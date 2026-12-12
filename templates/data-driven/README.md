@@ -10,8 +10,8 @@ its own expected result.
 | `data/signups.json` | the same idea as a JSON array of objects |
 | `runs/all-rows.run.toml` | a saved run that uses the CSV |
 
-Inside scripts, `pm.iterationData.get("email")` reads the current row and
-`pm.info.iteration` is its index.
+Inside scripts, `rigel.iterationData.get("email")` reads the current row and
+`rigel.info.iteration` is its index.
 
 ## Run it offline
 

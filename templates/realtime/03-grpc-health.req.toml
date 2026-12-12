@@ -4,7 +4,7 @@ kind = "grpc"
 docs = '''
 Call `grpc.health.v1.Health/Check`, the standard health service most gRPC servers expose,
 using the bundled protos/health.proto (no server reflection needed). The reply is in
-`pm.response.messages[0]`; the gRPC status in `pm.response.json().status`.
+`rigel.response.messages[0]`; the gRPC status in `rigel.response.json().status`.
 
 Needs your gRPC server (set grpc_target in your environment). Without one the pre-request
 check fails with "connect your gRPC server" and the item is skipped.
@@ -23,12 +23,12 @@ timeout_ms = 5000
 
 [scripts.pre_request]
 code = '''
-const target = String(pm.variables.get("grpc_target") || "").replace(/^https?:\/\//, "");
-pm.test("gRPC server is reachable", async () => {
+const target = String(rigel.variables.get("grpc_target") || "").replace(/^https?:\/\//, "");
+rigel.test("gRPC server is reachable", async () => {
   const [host, port] = target.split(":");
-  const r = await pm.tcp.check(host || "localhost", Number(port || 443), { timeout: 3000 });
+  const r = await rigel.tcp.check(host || "localhost", Number(port || 443), { timeout: 3000 });
   if (!r.open) {
-    pm.execution.skipRequest();
+    rigel.execution.skipRequest();
     throw new Error(`connect your gRPC server: nothing answers on ${target} (set grpc_target in your environment)`);
   }
 });
@@ -36,6 +36,6 @@ pm.test("gRPC server is reachable", async () => {
 
 [scripts.tests]
 code = '''
-pm.test("status OK", () => pm.expect(pm.response.json().status.name).to.equal("OK"));
-pm.test("the server is SERVING", () => pm.expect(pm.response.messages[0].status).to.equal("SERVING"));
+rigel.test("status OK", () => rigel.expect(rigel.response.json().status.name).to.equal("OK"));
+rigel.test("the server is SERVING", () => rigel.expect(rigel.response.messages[0].status).to.equal("SERVING"));
 '''

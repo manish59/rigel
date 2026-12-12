@@ -21,14 +21,14 @@ const userSchema = {
   },
 };
 
-pm.test("body matches the user schema (response helper)", () => {
-  pm.response.to.have.jsonSchema(userSchema);
+rigel.test("body matches the user schema (response helper)", () => {
+  rigel.response.to.have.jsonSchema(userSchema);
 });
-pm.test("body matches the user schema (chai style)", () => {
-  pm.expect(pm.response.json()).to.have.jsonSchema(userSchema);
+rigel.test("body matches the user schema (chai style)", () => {
+  rigel.expect(rigel.response.json()).to.have.jsonSchema(userSchema);
 });
-pm.test("a wrong schema is rejected", () => {
+rigel.test("a wrong schema is rejected", () => {
   // The same body must NOT satisfy a schema that demands a string id.
-  pm.expect(() => pm.response.to.have.jsonSchema({ type: "object", properties: { id: { type: "string" } } })).to.throw();
+  rigel.expect(() => rigel.response.to.have.jsonSchema({ type: "object", properties: { id: { type: "string" } } })).to.throw();
 });
 '''

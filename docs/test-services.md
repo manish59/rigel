@@ -31,7 +31,7 @@ rigel services init              # write services/services.toml and services/oid
 rigel services up                # start the enabled set in the background, print the .env block
 rigel services up --only mail,oidc
 rigel services status [--json]   # what runs where, and the .env block
-rigel run ./collections/api --capture   # attaches to the running set: pm.mail, pm.oauth, ...
+rigel run ./collections/api --capture   # attaches to the running set: rigel.mail, rigel.oauth, ...
 rigel services down
 ```
 
@@ -167,9 +167,9 @@ A fault applies to the next matching request (`times`, default 1; `0` = until cl
 optionally only for one `client`. Set them from scripts or the local API:
 
 ```js
-await pm.oauth.fault("expired_token");
-await pm.oauth.fault("slow_token", { client: "web", times: 0, delayMs: 5000 });
-await pm.oauth.clearFaults();
+await rigel.oauth.fault("expired_token");
+await rigel.oauth.fault("slow_token", { client: "web", times: 0, delayMs: 5000 });
+await rigel.oauth.clearFaults();
 ```
 
 ```sh
@@ -179,20 +179,20 @@ curl -X DELETE http://127.0.0.1:4030/_rigel/faults
 
 ### Logging in from a test
 
-`pm.oauth.login` returns the same tokens the browser flow gives (faults included) and sets
+`rigel.oauth.login` returns the same tokens the browser flow gives (faults included) and sets
 the run values `oauth_access_token`, `oauth_id_token` and `oauth_refresh_token`, so a
 request can send `Authorization: Bearer {{oauth_access_token}}`.
 
 ```js
-const t = await pm.oauth.login("alice", { preset: "google" });   // or login("alice", "google")
-pm.expect(t.claims.email).to.eql("alice@example.test");
-await pm.oauth.issuer("okta");      // "http://127.0.0.1:4030/okta/oauth2/default"
-await pm.oauth.users();             // [{id, email, name, roles}]
+const t = await rigel.oauth.login("alice", { preset: "google" });   // or login("alice", "google")
+rigel.expect(t.claims.email).to.eql("alice@example.test");
+await rigel.oauth.issuer("okta");      // "http://127.0.0.1:4030/okta/oauth2/default"
+await rigel.oauth.users();             // [{id, email, name, roles}]
 ```
 
 ```python
-t = pm.oauth.login("alice", preset="entra")
-pm.oauth.fault("expired_token", times=1)
+t = rigel.oauth.login("alice", preset="entra")
+rigel.oauth.fault("expired_token", times=1)
 ```
 
 Without scripts: `POST /_rigel/login {"user": "alice", "preset": "google"}` returns the

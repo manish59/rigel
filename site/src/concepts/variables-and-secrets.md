@@ -5,8 +5,8 @@
 A `{{name}}` can appear in URLs, headers, bodies, auth fields and connection files. Rigel looks
 it up in three layers; the first one that has the name wins:
 
-1. **Run values (earlier steps).** What a script set during the run (`pm.environment.set`,
-   `pm.variables.set`) or an `[[extract]]` rule saved. They last for the run and are never
+1. **Run values (earlier steps).** What a script set during the run (`rigel.environment.set`,
+   `rigel.variables.set`) or an `[[extract]]` rule saved. They last for the run and are never
    written to disk, so a token never ends up in git.
 2. **Test data.** The current row of a CSV or JSON data file (`rigel run -d data.csv`).
 3. **Environment.** The selected environment, with your personal `.local/` values on top.

@@ -11,6 +11,6 @@ What to change: the path, and the status your API answers (200 or 204).
 
 [scripts.tests]
 code = '''
-pm.test("deleted", () => pm.expect(pm.response.code).to.be.oneOf([200, 204]));
-pm.environment.set("item_deleted", "yes");
+rigel.test("deleted", () => rigel.expect(rigel.response.code).to.be.oneOf([200, 204]));
+rigel.environment.set("item_deleted", "yes");
 '''

@@ -24,12 +24,12 @@ key = "{{order_key}}"
 
 [scripts.pre_request]
 code = '''
-const first = String(pm.variables.get("kafka_brokers") || "").split(",")[0].trim();
-pm.test("Kafka is reachable", async () => {
+const first = String(rigel.variables.get("kafka_brokers") || "").split(",")[0].trim();
+rigel.test("Kafka is reachable", async () => {
   const [host, port] = first.split(":");
-  const r = await pm.tcp.check(host || "localhost", Number(port || 9092), { timeout: 3000 });
+  const r = await rigel.tcp.check(host || "localhost", Number(port || 9092), { timeout: 3000 });
   if (!r.open) {
-    pm.execution.skipRequest();
+    rigel.execution.skipRequest();
     throw new Error(`connect your Kafka: nothing answers on ${first} (set kafka_brokers in your environment)`);
   }
 });
@@ -37,7 +37,7 @@ pm.test("Kafka is reachable", async () => {
 
 [scripts.tests]
 code = '''
-const m = pm.response.json().messages[0];
-pm.test("the record from 01 arrived", () => pm.expect(m.key).to.equal(pm.environment.get("order_key")));
-pm.test("it is an order.created event", () => pm.expect(m.json.type).to.equal("order.created"));
+const m = rigel.response.json().messages[0];
+rigel.test("the record from 01 arrived", () => rigel.expect(m.key).to.equal(rigel.environment.get("order_key")));
+rigel.test("it is an order.created event", () => rigel.expect(m.json.type).to.equal("order.created"));
 '''

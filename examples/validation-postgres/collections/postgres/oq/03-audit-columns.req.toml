@@ -10,9 +10,9 @@ params = ["{{window_start}}"]
 [scripts.tests]
 lang = "python"
 code = '''
-@pm.test("audit columns populated")
+@rigel.test("audit columns populated")
 def _():
-    rows = pm.response.json()["rows"]
+    rows = rigel.response.json()["rows"]
     assert int(rows[0]["missing_audit"]) == 0, rows
 '''
 

@@ -23,34 +23,34 @@ text = '''
 
 [scripts.tests]
 code = '''
-const runId = pm.variables.get("rigel_run_id");
+const runId = rigel.variables.get("rigel_run_id");
 
-pm.test("signup accepted", () => pm.response.to.have.status(202));
+rigel.test("signup accepted", () => rigel.response.to.have.status(202));
 
-pm.test("welcome mail arrives with a 6-digit code", async () => {
-  const mail = await pm.mail.waitFor(
+rigel.test("welcome mail arrives with a 6-digit code", async () => {
+  const mail = await rigel.mail.waitFor(
     { to: `run-${runId}+alice@example.test`, subject: "^Welcome", runOnly: true },
     { timeout: 4000 });
-  pm.expect(mail.subject).to.equal("Welcome to Showcase");
-  pm.expect(mail.from).to.include("noreply@showcase.test");
-  pm.expect(mail.links[0]).to.match(/\/verify\?token=/);
+  rigel.expect(mail.subject).to.equal("Welcome to Showcase");
+  rigel.expect(mail.from).to.include("noreply@showcase.test");
+  rigel.expect(mail.links[0]).to.match(/\/verify\?token=/);
   const code = mail.code("code is (\\d{6})");        // first capture group
-  pm.expect(code).to.match(/^\d{6}$/);
-  pm.collectionVariables.set("mail_code", code);     // used by the next request
+  rigel.expect(code).to.match(/^\d{6}$/);
+  rigel.collectionVariables.set("mail_code", code);     // used by the next request
 });
 
-pm.test("billing webhook is delivered", async () => {
-  const hook = await pm.webhook.waitFor(
+rigel.test("billing webhook is delivered", async () => {
+  const hook = await rigel.webhook.waitFor(
     { path: `/hooks/run-${runId}/signup`, method: "POST" }, { timeout: 4000 });
-  pm.expect(hook.json.event).to.equal("user.signed_up");
-  pm.expect(hook.json.email).to.equal(`run-${runId}+alice@example.test`);
+  rigel.expect(hook.json.event).to.equal("user.signed_up");
+  rigel.expect(hook.json.email).to.equal(`run-${runId}+alice@example.test`);
 });
 
-pm.test("SMS code is sent", async () => {
-  const sms = await pm.sms.waitFor({ to: "+15550001111" }, { timeout: 4000 });
-  pm.expect(sms.provider).to.equal("twilio");
-  pm.expect(sms.body).to.include("verification code");
-  pm.expect(sms.code()).to.match(/^\d{6}$/);         // first 4-8 digit number
-  pm.collectionVariables.set("sms_code", sms.code());
+rigel.test("SMS code is sent", async () => {
+  const sms = await rigel.sms.waitFor({ to: "+15550001111" }, { timeout: 4000 });
+  rigel.expect(sms.provider).to.equal("twilio");
+  rigel.expect(sms.body).to.include("verification code");
+  rigel.expect(sms.code()).to.match(/^\d{6}$/);         // first 4-8 digit number
+  rigel.collectionVariables.set("sms_code", sms.code());
 });
 '''

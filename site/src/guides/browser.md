@@ -2,7 +2,7 @@
 
 Rigel tests what your app sends and stores, not how it looks. Some bugs still only show in a
 browser: a login form that posts to the wrong URL, a redirect that drops a cookie. For those,
-`pm.browser` drives a **real** Chrome, Chromium or Edge from a script, in the same run and report
+`rigel.browser` drives a **real** Chrome, Chromium or Edge from a script, in the same run and report
 as your API checks. Rigel launches the browser you already have installed and talks to it over the
 Chrome DevTools Protocol. There is no driver to install.
 
@@ -26,15 +26,15 @@ Rigel looks for Chrome, Chromium, Edge or Brave in the usual places. Set `execut
 ## Use it
 
 ```js
-pm.test("login works in a real browser", async () => {
-  await pm.browser.open("{{base_url}}/login");
-  await pm.browser.fill("#email", "ava@example.com");
-  await pm.browser.click("button[type=submit]");
-  await pm.browser.waitFor("/dashboard");               // the URL contains
-  pm.expect(await pm.browser.text("#welcome")).to.include("Ava");
-  pm.expect((await pm.browser.cookies()).some((c) => c.name === "sid")).to.be.true;
-  await pm.browser.screenshot({ name: "dashboard" });   // shown in the run inspector
-  await pm.browser.close();
+rigel.test("login works in a real browser", async () => {
+  await rigel.browser.open("{{base_url}}/login");
+  await rigel.browser.fill("#email", "ava@example.com");
+  await rigel.browser.click("button[type=submit]");
+  await rigel.browser.waitFor("/dashboard");               // the URL contains
+  rigel.expect(await rigel.browser.text("#welcome")).to.include("Ava");
+  rigel.expect((await rigel.browser.cookies()).some((c) => c.name === "sid")).to.be.true;
+  await rigel.browser.screenshot({ name: "dashboard" });   // shown in the run inspector
+  await rigel.browser.close();
 });
 ```
 

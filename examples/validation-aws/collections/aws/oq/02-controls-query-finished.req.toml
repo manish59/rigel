@@ -27,11 +27,11 @@ text = '''
 [scripts.tests]
 lang = "python"
 code = '''
-# For a query that runs longer than a few seconds, wrap the assertion in pm.eventually(fn).
-@pm.test("query succeeded")
+# For a query that runs longer than a few seconds, wrap the assertion in rigel.eventually(fn).
+@rigel.test("query succeeded")
 def _():
-    assert pm.response.code == 200, pm.response.text()
-    state = pm.response.json()["QueryExecution"]["Status"]["State"]
+    assert rigel.response.code == 200, rigel.response.text()
+    state = rigel.response.json()["QueryExecution"]["Status"]["State"]
     assert state == "SUCCEEDED", state
 '''
 

@@ -81,26 +81,26 @@ text = '{"email": "run-{{$runId}}+signup@test.local"}'
 [scripts.pre_request]
 code = '''
 // Start buffering the event stream before the app can publish to it.
-pm.test("listening for events", async () => {
-  await pm.messages.listen("kafka:user-events");
+rigel.test("listening for events", async () => {
+  await rigel.messages.listen("kafka:user-events");
 });
 '''
 
 [scripts.tests]
 code = '''
-pm.test("accepted", () => pm.response.to.have.status(202));
+rigel.test("accepted", () => rigel.response.to.have.status(202));
 
-pm.test("user row exists and is unverified", async () => {
-  const user = await pm.db.one("app",
-    "SELECT id, email, verified FROM users WHERE email = ?", [pm.run.email("signup")]);
-  pm.expect(user.verified).to.equal(0);
+rigel.test("user row exists and is unverified", async () => {
+  const user = await rigel.db.one("app",
+    "SELECT id, email, verified FROM users WHERE email = ?", [rigel.run.email("signup")]);
+  rigel.expect(user.verified).to.equal(0);
 });
 
-pm.test("welcome mail has a code", async () => {
-  const mail = await pm.mail.waitFor(
-    { to: pm.run.email("signup"), subject: "Welcome", runOnly: true },
+rigel.test("welcome mail has a code", async () => {
+  const mail = await rigel.mail.waitFor(
+    { to: rigel.run.email("signup"), subject: "Welcome", runOnly: true },
     { timeout: 5000 });
-  pm.collectionVariables.set("code", mail.code());
+  rigel.collectionVariables.set("code", mail.code());
 });
 '''
 ```
@@ -122,15 +122,15 @@ text = '{"email": "run-{{$runId}}+signup@test.local", "code": "{{code}}"}'
 
 [scripts.tests]
 code = '''
-pm.test("verified", () => pm.response.to.have.status(200));
+rigel.test("verified", () => rigel.response.to.have.status(200));
 
-pm.test("user.verified event published", async () => {
-  const m = await pm.messages.waitFor(
+rigel.test("user.verified event published", async () => {
+  const m = await rigel.messages.waitFor(
     { source: "kafka:user-events",
       match: { json: { path: "$.type", value: "user.verified" },
-               bodyContains: pm.run.email("signup") } },
+               bodyContains: rigel.run.email("signup") } },
     { timeout: 5000 });
-  pm.expect(m.json.user_id).to.exist;
+  rigel.expect(m.json.user_id).to.exist;
 });
 '''
 ```
@@ -144,8 +144,8 @@ name = "e2e-signup"
 [scripts.teardown]
 code = '''
 // Leave no test data behind, even if a request failed.
-pm.test("test user removed", async () => {
-  await pm.db.exec("app", "DELETE FROM users WHERE email = ?", [pm.run.email("signup")]);
+rigel.test("test user removed", async () => {
+  await rigel.db.exec("app", "DELETE FROM users WHERE email = ?", [rigel.run.email("signup")]);
 });
 '''
 ```
@@ -156,9 +156,9 @@ If sign-up also texts a code, add a step. Point your app's Twilio base URL at
 `http://127.0.0.1:8025`, then:
 
 ```js
-pm.test("the SMS code arrives", async () => {
-  const sms = await pm.sms.waitFor({ to: "+15550001111" }, { timeout: 5000 });
-  pm.collectionVariables.set("sms_code", sms.code());
+rigel.test("the SMS code arrives", async () => {
+  const sms = await rigel.sms.waitFor({ to: "+15550001111" }, { timeout: 5000 });
+  rigel.collectionVariables.set("sms_code", sms.code());
 });
 ```
 
@@ -181,5 +181,5 @@ In the desktop app, the same mail appears in the Capture inbox:
 
 Row data, query parameters, message bodies and secret values are never written to reports.
 
-> The sample scripts call `pm.run.email("signup")` for an address unique to the run, so repeated
+> The sample scripts call `rigel.run.email("signup")` for an address unique to the run, so repeated
 > and parallel runs never read each other's mail.

@@ -1,26 +1,26 @@
-name = "02 pm.eventually: poll until the job is DONE"
+name = "02 rigel.eventually: poll until the job is DONE"
 seq = 2
 method = "GET"
 url = "{{base}}/jobs/{{job_id}}"
 docs = '''
-Eventually-consistent systems are not ready right after the write. pm.eventually
+Eventually-consistent systems are not ready right after the write. rigel.eventually
 retries the block until it stops throwing or the timeout passes. No sleep() guessing.
 '''
 
 [scripts.tests]
 code = '''
-pm.test("the first look is not final yet", () => {
-  pm.expect(["QUEUED", "RUNNING"]).to.include(pm.response.json().status);
+rigel.test("the first look is not final yet", () => {
+  rigel.expect(["QUEUED", "RUNNING"]).to.include(rigel.response.json().status);
 });
 
-pm.test("job reaches DONE", async () => {
-  const url = pm.variables.replaceIn("{{base}}/jobs/{{job_id}}");
-  const result = await pm.eventually(async (attempt) => {
-    const r = await pm.sendRequest(url);
-    pm.expect(r.json().status).to.equal("DONE");   // throws until it is true
+rigel.test("job reaches DONE", async () => {
+  const url = rigel.variables.replaceIn("{{base}}/jobs/{{job_id}}");
+  const result = await rigel.eventually(async (attempt) => {
+    const r = await rigel.sendRequest(url);
+    rigel.expect(r.json().status).to.equal("DONE");   // throws until it is true
     return { attempt, body: r.json() };
   }, { timeout: 4000, interval: 100 });
-  pm.expect(result.attempt).to.be.above(1);        // it really did have to wait
-  pm.expect(result.body.result).to.equal("ok");
+  rigel.expect(result.attempt).to.be.above(1);        // it really did have to wait
+  rigel.expect(result.body.result).to.equal("ok");
 });
 '''

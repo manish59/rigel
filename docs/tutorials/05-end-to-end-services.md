@@ -29,7 +29,7 @@ Rigel · Tutorial 05: End-to-end with real services · env: testenv
 → 01-database / Database: query rows and assert
   DB pg [200 1 row(s), 69 B, 510 ms]
   ✓ one row
-  ✓ pm.db in a test: the app's data is consistent
+  ✓ rigel.db in a test: the app's data is consistent
   ✓ writes are refused on a read-only connection
   · db query pg: SELECT id, sku, name FROM demo_products WHERE id = $1 (500 ms): 1 row(s)
   · db one pg: SELECT COUNT(*) AS n FROM demo_products WHERE price > $1 (48 ms): 1 row
@@ -58,7 +58,7 @@ Rigel · Tutorial 05: End-to-end with real services · env: testenv
 → 04-storage-and-logs / S3: the app stored a file
   GET http://127.0.0.1:19000/rigel-test?list-type=2 [403 Forbidden, 110 B, 36 ms]
   ✓ anonymous access is refused
-  ✓ pm.storage: put, waitFor, get, delete
+  ✓ rigel.storage: put, waitFor, get, delete
 
 → 04-storage-and-logs / Loki: the app logged a line
   POST http://127.0.0.1:13100/loki/api/v1/push [204 No Content, 0 B, 17 ms]
@@ -80,7 +80,7 @@ Rigel · Tutorial 05: End-to-end with real services · env: testenv
 storage call. The `✗` on the refused `DELETE` is the timeline reporting the refusal the test
 expects; the test itself passes.)
 
-## Database rows: `pm.db`
+## Database rows: `rigel.db`
 
 Connections live in `databases/<name>.toml` and are shared through git, so they hold no
 credentials: the user name and password are named (`user_var`, `password_var`), and each
@@ -118,11 +118,11 @@ refuses a connection not tagged `prod`, naming it and where it exists.
 A `db` item runs one statement with bound parameters; any test script can query too:
 
 ```js
-const row = await pm.db.one("pg", "SELECT COUNT(*) AS n FROM demo_products WHERE price > $1", [0]);
-pm.expect(Number(row.n)).to.equal(3);
+const row = await rigel.db.one("pg", "SELECT COUNT(*) AS n FROM demo_products WHERE price > $1", [0]);
+rigel.expect(Number(row.n)).to.equal(3);
 ```
 
-`pm.db.query` returns rows, `pm.db.one` one row, `pm.db.exec` runs a write (refused on a
+`rigel.db.query` returns rows, `rigel.db.one` one row, `rigel.db.exec` runs a write (refused on a
 read-only connection). From the shell: `rigel db query <collection> pg --sql "..."`.
 **Desktop:** **Database: manage connections**, and **New database query** for a `db` item.
 
@@ -140,11 +140,11 @@ value = '{"event": "order.created", "order_id": "{{order_id}}"}'
 
 ```js
 // pre-request
-pm.variables.set("order_id", "ord-" + pm.run.id + "-" + pm.faker.digits(6));
-pm.messages.listen("amqp:tutorial-orders");
+rigel.variables.set("order_id", "ord-" + rigel.run.id + "-" + rigel.faker.digits(6));
+rigel.messages.listen("amqp:tutorial-orders");
 // tests
-const m = await pm.messages.waitFor(
-  { source: "amqp:tutorial-orders", match: { bodyContains: pm.variables.get("order_id") } },
+const m = await rigel.messages.waitFor(
+  { source: "amqp:tutorial-orders", match: { bodyContains: rigel.variables.get("order_id") } },
   { timeout: 10000 });
 ```
 
@@ -161,29 +161,29 @@ request (Redis, MQTT, AMQP, NATS, SQS…)**.
 them (in the example, the request itself posts the webhook):
 
 ```js
-const hook = await pm.webhook.waitFor({ path: `/hooks/run-${runId}/signup`, method: "POST" }, { timeout: 4000 });
-pm.expect(hook.json.event).to.equal("user.signed_up");
-// mail: await pm.mail.waitFor({ to: "...", subject: "^Welcome" }); mail.code("code is (\\d{6})")
-// SMS:  await pm.sms.waitFor({ to: "+1555..." }); sms.code()
+const hook = await rigel.webhook.waitFor({ path: `/hooks/run-${runId}/signup`, method: "POST" }, { timeout: 4000 });
+rigel.expect(hook.json.event).to.equal("user.signed_up");
+// mail: await rigel.mail.waitFor({ to: "...", subject: "^Welcome" }); mail.code("code is (\\d{6})")
+// SMS:  await rigel.sms.waitFor({ to: "+1555..." }); sms.code()
 ```
 
 Capture needs no Docker. **Desktop:** **Capture: open inbox** (Cmd+Alt+M) shows mail, webhooks
 and SMS as they arrive. The full mail and SMS flow is in
 [testing-guide.md](../testing-guide.md#08-end-to-end-capture-mail-webhooks-sms-one-time-codes).
 
-## Files and logs: `pm.storage`, `pm.logs`
+## Files and logs: `rigel.storage`, `rigel.logs`
 
 ```js
-await pm.storage.put("s3", "rigel-test", key, { invoice: 42 });
-const obj = await pm.storage.waitFor("s3", "rigel-test", key, { timeout: 5000 });
-pm.expect(obj.json().invoice).to.equal(42);
+await rigel.storage.put("s3", "rigel-test", key, { invoice: 42 });
+const obj = await rigel.storage.waitFor("s3", "rigel-test", key, { timeout: 5000 });
+rigel.expect(obj.json().invoice).to.equal(42);
 
-const line = await pm.logs.expectLine("loki", { query: '{app="tutorial"}', contains: marker, since: "5m" }, { timeout: 15000 });
-await pm.logs.expectNoErrors("loki", { query: '{app="tutorial"}', since: "5m" });
+const line = await rigel.logs.expectLine("loki", { query: '{app="tutorial"}', contains: marker, since: "5m" }, { timeout: 15000 });
+await rigel.logs.expectNoErrors("loki", { query: '{app="tutorial"}', since: "5m" });
 ```
 
 S3 keys are `access_key_var` / `secret_key_var` in `storage/s3.toml`. Traces work the same way
-with `--correlate` and `pm.traces.expectSpan` (see `testenv/collection/06-traces`).
+with `--correlate` and `rigel.traces.expectSpan` (see `testenv/collection/06-traces`).
 
 ## Clean up
 

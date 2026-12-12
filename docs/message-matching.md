@@ -1,6 +1,6 @@
 # Message matching and absence
 
-Used by `pm.messages.waitFor`, `pm.messages.expectNone`, Kafka consume items and message
+Used by `rigel.messages.waitFor`, `rigel.messages.expectNone`, Kafka consume items and message
 `wait` items.
 
 ## Match fields
@@ -51,15 +51,15 @@ matching message's key, when one does. The same `expect` works in `[kafka.consum
 Scripts:
 
 ```js
-pm.messages.listen("kafka:orders");                    // start buffering before the action
-await pm.sendRequest(...);
-await pm.messages.expectNone(
+rigel.messages.listen("kafka:orders");                    // start buffering before the action
+await rigel.sendRequest(...);
+await rigel.messages.expectNone(
   { source: "kafka:orders", match: { bodyRegex: /payment_failed/ } },
   { within: 3000 });                                    // default 5000 ms
 ```
 
 ```python
-pm.messages.expect_none(source="kafka:orders", match={"bodyRegex": "payment_failed"}, within=3000)
+rigel.messages.expect_none(source="kafka:orders", match={"bodyRegex": "payment_failed"}, within=3000)
 ```
 
 **Attach time.** A collection run opens (listens on) the source of every Kafka/message item
@@ -67,7 +67,7 @@ with `expect = "none"` before its first item, so it sees everything sent since t
 An item whose settings do not resolve at that point attaches when its own step runs; the window starts when the step runs. A consumer that attaches then (Kafka
 `latest`, a group at `$`) never sees a message sent before it, so a silent pass could hide an
 earlier send. The step result says so: "the consumer attached when this step began", and
-`listenedBefore` in the body is `false`. Call `pm.messages.listen` (or an earlier wait on the
+`listenedBefore` in the body is `false`. Call `rigel.messages.listen` (or an earlier wait on the
 same source) before the action to cover it. A source that ends early still waits out the
 window. `windowMs` is the window actually used (shortened when the script's time budget is
 smaller).

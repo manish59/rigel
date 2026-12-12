@@ -5,11 +5,11 @@ url = "{{base}}/text"
 
 [scripts.tests]
 code = '''
-const text = pm.response.text();
-pm.test("body equals the greeting", () => pm.expect(text).to.equal("Hello, Rigel!"));
-pm.test("body contains a word", () => pm.expect(text).to.include("Rigel"));
-pm.test("body matches a regex", () => pm.expect(text).to.match(/^Hello, \w+!$/));
-pm.test("body is not JSON", () => pm.expect(() => JSON.parse(text)).to.throw());
-pm.test("response helper: body equals", () => pm.response.to.have.body("Hello, Rigel!"));
-pm.test("content-type is text/plain", () => pm.expect(pm.response.headers.get("content-type")).to.include("text/plain"));
+const text = rigel.response.text();
+rigel.test("body equals the greeting", () => rigel.expect(text).to.equal("Hello, Rigel!"));
+rigel.test("body contains a word", () => rigel.expect(text).to.include("Rigel"));
+rigel.test("body matches a regex", () => rigel.expect(text).to.match(/^Hello, \w+!$/));
+rigel.test("body is not JSON", () => rigel.expect(() => JSON.parse(text)).to.throw());
+rigel.test("response helper: body equals", () => rigel.response.to.have.body("Hello, Rigel!"));
+rigel.test("content-type is text/plain", () => rigel.expect(rigel.response.headers.get("content-type")).to.include("text/plain"));
 '''
