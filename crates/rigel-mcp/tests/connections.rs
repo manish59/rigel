@@ -1,0 +1,229 @@
+//! `create_connection` and `test_connection` over MCP, the way an assistant uses them: write
+//! a connection, check it, write an item that uses it, run it. Secrets never appear in a
+//! result; credentials and `allow_writes` are refused; untrusted projects cannot reach out.
+
+mod common;
+
+use common::{Fixture, SECRET, TestClient};
+use rigel_model::{Environment, Variable};
+use serde_json::{Value, json};
+
+fn no() -> TestClient {
+    TestClient { elicit: None }
+}
+
+fn dev(f: &Fixture, vars: &[(&str, &str, bool)]) {
+    f.add_env(Environment {
+        name: "dev".into(),
+        color: None,
+        variables: vars
+            .iter()
+            .map(|(k, v, secret)| Variable {
+                key: (*k).into(),
+                value: (*v).into(),
+                secret: *secret,
+                enabled: true,
+                description: Default::default(),
+            })
+            .collect(),
+        hosts: Default::default(),
+    });
+}
+
+/// An (empty) SQLite file: read-only connections open an existing database, never create one.
+fn sqlite_path(f: &Fixture) -> String {
+    let p = f.dir.path().join("conn-test.db");
+    std::fs::write(&p, b"").unwrap();
+    p.display().to_string().replace('\\', "/")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn create_test_use_and_run_a_database_connection() {
+    let f = Fixture::new().await;
+    dev(&f, &[("orders_db_file", &sqlite_path(&f), false)]);
+    let mut s = f.connect(no()).await;
+
+    let v = s
+        .call_json(
+            "create_connection",
+            json!({"name": "orders-db", "kind": "sqlite",
+                   "settings": {"database": "{{orders_db_file}}"}}),
+        )
+        .await;
+    assert_eq!(v["written"], true, "{v}");
+    assert_eq!(v["path"], "connections/databases/orders-db.toml");
+    assert_eq!(v["read_only"], true);
+    assert!(
+        f.root
+            .join("connections/databases/orders-db.toml")
+            .is_file()
+    );
+
+    let v = s
+        .call_json(
+            "test_connection",
+            json!({"name": "orders-db", "env": "dev"}),
+        )
+        .await;
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["family"], "databases");
+    assert!(v["checked"].as_str().unwrap().contains("logged in"), "{v}");
+
+    // The connection is usable by name in an item, and the item runs.
+    let item = "name = \"Database answers\"\nkind = \"db\"\n\n[db]\nconnection = \"orders-db\"\nsql = \"SELECT 1 AS one\"\n";
+    let v = s
+        .call_json("create_item", json!({"folder": "checks", "toml": item}))
+        .await;
+    assert_eq!(v["written"], true, "{v}");
+    assert!(
+        !v["problems"].to_string().contains("missing-connection"),
+        "{v}"
+    );
+    let v = s
+        .call_json(
+            "run",
+            json!({"path": "checks/database-answers.req.toml", "env": "dev"}),
+        )
+        .await;
+    assert_eq!(v["ok"], true, "{v:#}");
+
+    // Read-only: a write through it is refused even though the agent wrote the connection.
+    let w = "name = \"Write\"\nkind = \"db\"\n\n[db]\nconnection = \"orders-db\"\nsql = \"CREATE TABLE t (x int)\"\n";
+    s.call_json("create_item", json!({"folder": "checks", "toml": w}))
+        .await;
+    let (t, _) = s
+        .call(
+            "run",
+            json!({"path": "checks/write.req.toml", "env": "dev"}),
+        )
+        .await;
+    let v: Value = serde_json::from_str(&t).unwrap_or(json!({"text": t}));
+    assert_ne!(
+        v["ok"], true,
+        "a write through an agent-made connection ran: {t}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn credentials_and_writable_connections_are_refused() {
+    let f = Fixture::new().await;
+    let mut s = f.connect(no()).await;
+
+    for (settings, why) in [
+        (
+            json!({"host": "db", "database": "orders", "password": SECRET}),
+            "password_var",
+        ),
+        (
+            json!({"host": "db", "database": "orders", "url": format!("postgres://app:{SECRET}@db/orders")}),
+            "password in the URL",
+        ),
+        (
+            json!({"database": "a.db", "allow_writes": true}),
+            "writable",
+        ),
+    ] {
+        let kind = if why == "writable" {
+            "sqlite"
+        } else {
+            "postgres"
+        };
+        let (t, err) = s
+            .call(
+                "create_connection",
+                json!({"name": "db", "kind": kind, "settings": settings}),
+            )
+            .await;
+        assert!(err, "{t}");
+        assert!(t.contains(why), "{t}");
+    }
+    assert!(!f.root.join("connections/databases/db.toml").exists());
+
+    // Names cannot leave the connections folder; unknown kinds are named.
+    let (t, err) = s
+        .call(
+            "create_connection",
+            json!({"name": "../../evil", "kind": "sqlite", "settings": {"database": "a.db"}}),
+        )
+        .await;
+    assert!(err && t.contains("invalid connection name"), "{t}");
+    let (t, err) = s
+        .call("create_connection", json!({"name": "x", "kind": "oracle"}))
+        .await;
+    assert!(err && t.contains("known kinds"), "{t}");
+    for o in &s.outputs {
+        assert!(!o.contains(SECRET), "secret in output: {o}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn brokers_get_a_reachability_check() {
+    let f = Fixture::new().await;
+    let open = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let open_port = open.local_addr().unwrap().port();
+    let closed_port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    dev(&f, &[("mail_port", &open_port.to_string(), false)]);
+    let mut s = f.connect(no()).await;
+
+    s.call_json(
+        "create_connection",
+        json!({"name": "mail", "kind": "smtp",
+               "settings": {"host": "127.0.0.1", "port": "{{mail_port}}"}}),
+    )
+    .await;
+    let v = s
+        .call_json("test_connection", json!({"name": "mail", "env": "dev"}))
+        .await;
+    assert_eq!(v["ok"], true, "{v}");
+    assert!(v["checked"].as_str().unwrap().contains("no login"), "{v}");
+    assert_eq!(v["addresses"][0]["port"], open_port);
+
+    s.call_json(
+        "create_connection",
+        json!({"name": "events", "kind": "kafka",
+               "settings": {"brokers": format!("127.0.0.1:{closed_port}")}}),
+    )
+    .await;
+    let v = s
+        .call_json("test_connection", json!({"name": "events", "env": "dev"}))
+        .await;
+    assert_eq!(v["ok"], false, "{v}");
+
+    // redis is both: the agent must say which.
+    let (t, err) = s
+        .call(
+            "create_connection",
+            json!({"name": "cache", "kind": "redis", "settings": {"host": "127.0.0.1"}}),
+        )
+        .await;
+    assert!(err && t.contains("family"), "{t}");
+    drop(open);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn untrusted_projects_cannot_test_connections() {
+    let f = Fixture::new().await;
+    dev(&f, &[("orders_db_file", &sqlite_path(&f), false)]);
+    let mut s = f.connect_untrusted(no()).await;
+    // Writing the file is authoring, like create_item: allowed.
+    s.call_json(
+        "create_connection",
+        json!({"name": "orders-db", "kind": "sqlite",
+               "settings": {"database": "{{orders_db_file}}"}}),
+    )
+    .await;
+    let (t, err) = s
+        .call(
+            "test_connection",
+            json!({"name": "orders-db", "env": "dev"}),
+        )
+        .await;
+    assert!(err && t.contains("trusted"), "{t}");
+    let (t, err) = s
+        .call("test_connection", json!({"name": "nope", "env": "dev"}))
+        .await;
+    assert!(err, "{t}");
+}

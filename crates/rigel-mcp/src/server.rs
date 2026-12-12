@@ -301,6 +301,45 @@ pub struct CreateItemArgs {
     pub item: Option<Value>,
 }
 
+/// Arguments for `create_connection`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct CreateConnectionArgs {
+    /// Collection of the project (as for create_item; optional when only one is served).
+    pub collection: Option<String>,
+    /// Connection name: letters, digits, `-` and `_`. Items use it as `connection = "<name>"`.
+    pub name: String,
+    /// Kind: postgres, mysql, mariadb, sqlite, mssql, mongodb, redis, dynamodb (databases);
+    /// amqp, kafka, mqtt, nats, redis, sqs, sns, pubsub, servicebus, smtp (messaging);
+    /// s3, minio, r2, gcs (storage); loki, elasticsearch, opensearch, jaeger, tempo
+    /// (observability).
+    pub kind: String,
+    /// `databases`, `messaging`, `storage` or `observability`. Only needed for `redis`, which
+    /// is both a database and a messaging kind.
+    pub family: Option<String>,
+    /// The file's other keys as a JSON object, e.g. {"host": "{{orders_db_host}}", "port": 5432,
+    /// "database": "orders", "user_var": "ORDERS_DB_USER", "password_var": "ORDERS_DB_PASSWORD"}.
+    /// Credentials only as `*_var` names (the user stores the values); never a password,
+    /// token or key, never a password inside a URL. `allow_writes` is refused.
+    pub settings: Option<Value>,
+    /// Environments the connection exists in (default: every environment).
+    pub environments: Option<Vec<String>>,
+    /// Overwrite an existing connection of this name (default false).
+    pub replace: Option<bool>,
+}
+
+/// Arguments for `test_connection`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct TestConnectionArgs {
+    /// Collection of the project (optional when only one is served).
+    pub collection: Option<String>,
+    /// Connection name (from project_overview).
+    pub name: String,
+    /// Environment whose variables and secrets fill the connection (default: the selected one).
+    pub env: Option<String>,
+    /// Only when the name exists in two folders (`databases` and `messaging` for redis).
+    pub family: Option<String>,
+}
+
 /// Arguments for `update_item`.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct UpdateItemArgs {
@@ -1859,6 +1898,71 @@ impl RigelMcp {
         self.finish(&peer, started, call, r).await
     }
 
+    /// Write a connection file.
+    #[tool(
+        description = "Create a connection file (connections/<family>/<name>.toml) for a database, broker, object store or log/trace backend, so items and pm.db / pm.messages can use it by name. Settings are validated like the desktop form: known kind and required fields, no literal password/token/key and no password inside a URL (name secrets with *_var keys; the user stores the values in the OS keychain or RIGEL_SECRET_<NAME>), one set of values per connection ({{variables}} for what differs per environment). Connections are read-only: `allow_writes` is refused (a person sets it). Returns the path, the secret names the user must set and any validation problems. Then call test_connection."
+    )]
+    async fn create_connection(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<CreateConnectionArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let mut call = Call::new("create_connection");
+        call.request = Some(a.name.clone());
+        let r = async {
+            let root = self.resolve_write_root(a.collection.as_deref())?;
+            let project = authoring::project_root(&root);
+            tokio::task::spawn_blocking(move || {
+                let red = project_redactor(&project);
+                let nc = crate::connections::NewConnection {
+                    name: a.name,
+                    kind: a.kind,
+                    family: a.family,
+                    settings: a.settings,
+                    environments: a.environments.unwrap_or_default(),
+                    replace: a.replace.unwrap_or(false),
+                };
+                let out = crate::connections::create(&project, &nc).map(|mut v| {
+                    if let Some(rel) = v["path"].as_str() {
+                        let report = rigel_workspace::validate::validate(&project.join(rel));
+                        if let Ok(r) = serde_json::to_value(&report)
+                            && r["problems"].as_array().is_some_and(|p| !p.is_empty())
+                        {
+                            v["problems"] = r["problems"].clone();
+                        }
+                    }
+                    v
+                });
+                (out, red)
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|(out, red)| {
+                call.redactor = red;
+                out
+            })
+        }
+        .await;
+        self.finish(&peer, started, call, r).await
+    }
+
+    /// Check that a connection can be reached (and, for databases, logged in to).
+    #[tool(
+        description = "Check a connection works, without running a statement or sending a message: a database connection is opened with the environment's variables and the user's stored secrets (connect, log in, ping); a broker, object store or log backend gets a TCP reachability check of the addresses in its file (no login). Needs a trusted project. Policy (allowed hosts) applies. Returns ok, what was checked, the time taken and the error (secrets masked) when it fails."
+    )]
+    async fn test_connection(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<TestConnectionArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let mut call = Call::new("test_connection");
+        call.request = Some(a.name.clone());
+        let r = self.do_test_connection(&mut call, a).await;
+        self.finish(&peer, started, call, r).await
+    }
+
     /// Generate a cross-service test folder.
     #[tool(
         description = "Create a cross-service test as a folder of numbered items with Python test scripts: steps of type http (method, url, headers, json, expect_status), db (connection, sql with $1/?/@P1 placeholders, params, expect_rows), message (source like kafka:order-events, connection, match {key, body_contains, json_path, equals}, timeout_ms) and redis (connection, key). With `validation` it is written into every step (any failing step fails the requirement). Each step may `expect` [{path, equals | not_equals | equals_var | not_equals_var | contains | exists}] and `save` [{var, path}] values that later steps use as {{var}}. Returns the paths and any problems; the user sees the files in the Rigel app and runs them."
@@ -3360,6 +3464,125 @@ impl RigelMcp {
         r.0.map_err(|v| v.to_string())
     }
 
+    async fn do_test_connection(
+        &self,
+        call: &mut Call,
+        a: TestConnectionArgs,
+    ) -> Result<Value, String> {
+        use crate::connections::{self, Place};
+        let root = self.resolve_root(a.collection.as_deref())?;
+        if self.inner.cfg.trust_for(&root) != Trust::Full {
+            call.decision = "deny: project not trusted".into();
+            return Err(
+                "test_connection reaches the project's databases and brokers, so it is only \
+                 available in trusted projects (the user starts the server with --trust-project)"
+                    .into(),
+            );
+        }
+        let project = authoring::project_root(&root);
+        let env_name = env_for(&root, a.env.as_deref());
+        call.env = env_name.clone();
+        let (place, _path, table) = connections::find(&project, &a.name, a.family.as_deref())?;
+        let kind = table
+            .get("kind")
+            .and_then(toml::Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let c = self.load(&root).await?;
+        let mut scopes = build_scopes(&root, &c, env_name.as_deref(), &BTreeMap::new())?;
+        let _resolver = resolve_refs(&mut scopes, Trust::Full).await?;
+        call.redactor = scopes.redactor.clone();
+        let policy = self.policy(&root).await?;
+        let guard = Arc::new(McpGuard {
+            policy,
+            env: env_name.clone(),
+            approved: BTreeSet::new(),
+            scope: Mutex::new(WriteScope::default()),
+            denials: Mutex::new(Vec::new()),
+        });
+        let t0 = Instant::now();
+        let mut out = match place {
+            Place::Database => {
+                let name = a.name.clone();
+                let hub_env = scopes.env.clone();
+                let overrides = scopes.conn_overrides.clone();
+                let hub_root = root.clone();
+                let hub_guard: Arc<dyn SendGuard> = guard.clone();
+                let r = off_thread(move || async move {
+                    let (db, msgs) = rigel_hubs::build_hubs(&rigel_hubs::HubInputs {
+                        dir: &hub_root,
+                        environment: hub_env.as_ref(),
+                        overrides: &overrides,
+                        run_values: &VarMap::new(),
+                        production: false,
+                        allow_prod_writes: false,
+                        allow_prod_publish: false,
+                        guard: Some(hub_guard),
+                        store: None,
+                    });
+                    if let Some(m) = msgs {
+                        m.close_all().await;
+                    }
+                    let Some(db) = db else {
+                        return Err(
+                            "the project's database connections could not be loaded".to_owned()
+                        );
+                    };
+                    let r = db
+                        .run(json!({"conn": name, "op": "ping"}), Duration::from_secs(15))
+                        .await;
+                    db.close_all().await;
+                    r
+                })
+                .await?;
+                match r {
+                    Ok(_) => json!({"ok": true, "checked": "connected, logged in and pinged"}),
+                    Err(e) => {
+                        json!({"ok": false, "checked": "connect, log in and ping", "error": e})
+                    }
+                }
+            }
+            Place::Other(_) => {
+                let mut t = table.clone();
+                let vars = scopes.vars.clone();
+                rigel_model::connection::interpolate_table(&mut t, &|s| interpolate(s, &vars));
+                let addrs = connections::addresses(&kind, &t);
+                if addrs.is_empty() {
+                    json!({
+                        "ok": Value::Null,
+                        "checked": "nothing",
+                        "note": "the file names no host to reach (a cloud default endpoint, or a \
+                                 variable the environment does not set); run an item that uses \
+                                 the connection to check it",
+                    })
+                } else {
+                    let mut results = Vec::new();
+                    let mut all_open = true;
+                    for (h, p) in addrs {
+                        if let Err(e) = guard.check("TCP", &format!("tcp://{h}:{p}/")) {
+                            call.decision = format!("deny: {e}");
+                            return Err(e);
+                        }
+                        let r = rigel_engine::checks::tcp(&h, p, Duration::from_secs(5)).await;
+                        all_open &= r.open;
+                        results.push(json!({"host": h, "port": p, "status": r.status}));
+                    }
+                    json!({
+                        "ok": all_open,
+                        "checked": "TCP reachability of the addresses in the file (no login)",
+                        "addresses": results,
+                    })
+                }
+            }
+        };
+        out["name"] = json!(a.name);
+        out["kind"] = json!(kind);
+        out["family"] = json!(place.dir());
+        out["environment"] = json!(env_name);
+        out["ms"] = json!(t0.elapsed().as_millis() as u64);
+        Ok(out)
+    }
+
     async fn do_cross_test(&self, call: &mut Call, a: CrossTestArgs) -> Result<Value, String> {
         let root = self.resolve_write_root(a.collection.as_deref())?;
         let project = authoring::project_root(&root);
@@ -4016,8 +4239,11 @@ impl McpGuard {
 
 impl SendGuard for McpGuard {
     fn check(&self, method: &str, url: &str) -> Result<(), String> {
+        // DNS, TCP and TLS probes (pm.dns/pm.tcp/pm.tls, test_connection) send no data:
+        // only the policy's host rules apply to them.
+        let probe = matches!(method, "DNS" | "TCP" | "TLS");
         // A real HTTP send: a data-changing one must be inside what was approved.
-        if writes::http_is_write(method) && !self.scope().take_http(method, url) {
+        if !probe && writes::http_is_write(method) && !self.scope().take_http(method, url) {
             return Err(self.deny(
                 method,
                 url,

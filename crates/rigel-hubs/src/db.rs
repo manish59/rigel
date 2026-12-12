@@ -646,6 +646,15 @@ impl DbHub {
         };
         let op = text("op");
         match op.as_str() {
+            // Connected and logged in (opening did that); one round trip proves the session
+            // answers. No statement runs. MCP `test_connection` uses it.
+            "ping" => {
+                tokio::time::timeout(timeout, open.db.ping())
+                    .await
+                    .map_err(|_| format!("ping timed out after {} ms", timeout.as_millis()))?
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({"ok": true, "kind": open.kind}))
+            }
             "query" | "one" | "exec" => {
                 let sql = text("sql");
                 if op == "exec"

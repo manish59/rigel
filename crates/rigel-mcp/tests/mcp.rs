@@ -23,6 +23,7 @@ async fn lists_every_tool() {
         [
             "add_requirement",
             "coverage",
+            "create_connection",
             "create_cross_test",
             "create_item",
             "create_project",
@@ -46,6 +47,7 @@ async fn lists_every_tool() {
             "set_env_var",
             "set_folder_order",
             "summarize",
+            "test_connection",
             "traceability",
             "update_item",
             "update_requirement",
