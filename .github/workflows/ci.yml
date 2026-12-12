@@ -73,8 +73,18 @@ jobs:
       # builds a vendored OpenSSL (Perl, NASM); CMake is preinstalled on the image.
       - uses: ilammy/setup-nasm@v1
       - uses: shogo82148/actions-setup-perl@v1
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked --no-fail-fast
+      # nextest (.config/nextest.toml, profile ci) kills a test that hangs after 5 minutes
+      # and names it; plain `cargo test` sat until the 6-hour job limit on this runner.
+      - name: cargo nextest run
+        timeout-minutes: 90
+        run: cargo nextest run --workspace --locked --profile ci
+      - name: doctests
+        timeout-minutes: 30
+        run: cargo test --workspace --locked --doc
 
   desktop-smoke:
     # Launch the real desktop window, send one request to the in-process demo API and check
@@ -191,11 +201,20 @@ jobs:
           scripts/ci/desktop-smoke.ps1 -Exe (Join-Path $env:ProgramFiles "Rigel\rigel-desktop.exe") -OutDir smoke-out
           Get-Process rigel-desktop -ErrorAction SilentlyContinue | Stop-Process -Force
           Write-Host "$(Get-Date -Format o) smoke done"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: msi-install-smoke-before-uninstall
+          path: smoke-out/
+          if-no-files-found: warn
       - name: MSI uninstall
         timeout-minutes: 15
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          # Anything still running from the install dir blocks or stalls msiexec /x.
+          Get-Process | Where-Object { $_.Path -like "$env:ProgramFiles\Rigel\*" } |
+            ForEach-Object { Write-Host "still running: $($_.Id) $($_.Path)"; Stop-Process -Id $_.Id -Force }
           $msi = (Resolve-Path dist\rigel-desktop-ci.msi).Path
           $dir = Join-Path $env:ProgramFiles "Rigel"
           Write-Host "$(Get-Date -Format o) msiexec /x"
