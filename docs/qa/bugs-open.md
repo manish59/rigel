@@ -14,6 +14,12 @@ the suite's results file with the regression test that keeps it fixed.
 - **Done when:** in the desktop a second run of a db/redis item reuses the connection (cached
   for the session, keyed by the resolved connection settings, dropped when they change); the
   smoke folder runs in a few seconds; timings are shown per step.
+- **Status 2026-12-13 (release/1.0-fixes):** reuse is implemented and unit-tested (commits
+  4f9cd646, ede746c1): DB session pool for Postgres, MySQL/MariaDB (allow-list, fail-safe),
+  Mongo, DynamoDB and Redis; kept publish clients for Redis, MQTT, AMQP, NATS and the Kafka
+  producer; localhost address probe for Kafka; per-step "connect N ms / connection reused, run
+  N ms". **Still open:** the "smoke folder runs in a few seconds" measurement against local
+  Docker has not been taken. Close this bug after timing it.
 
 ## Note for BUG-017 (Kafka from the macOS host)
 
