@@ -203,7 +203,7 @@ Locations, from each client's docs (checked 2026-12-11):
 | cursor | `.cursor/mcp.json`, `~/.cursor/mcp.json` | JSON `mcpServers` | <https://cursor.com/docs/mcp> |
 | codex | `~/.codex/config.toml`, `.codex/config.toml` (trusted projects) | TOML `[mcp_servers.<name>]`, `command`, `args` | <https://developers.openai.com/codex/mcp> |
 | copilot | `~/.copilot/mcp-config.json` | JSON `mcpServers`, `"type": "local"`, `"tools": ["*"]` | <https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers> |
-| antigravity | `~/.gemini/config/mcp_config.json`, `.agents/mcp_config.json` | JSON `mcpServers` | <https://antigravity.google/docs/mcp> |
+| antigravity | `~/.gemini/config/mcp_config.json`, `.agents/mcp_config.json` (paths as in its docs, checked 2026-12-13; the IDE may read another file, so it is not part of `--client all`: use `--client antigravity` and check the path its MCP Servers screen shows with "Copy Config File Path") | JSON `mcpServers` | <https://antigravity.google/docs/mcp> |
 
 JSON files: other servers and keys are kept, an existing `rigel` entry is replaced, a file
 that is not valid JSON is refused and left alone. Codex TOML: a new `[mcp_servers.rigel]` table
@@ -222,15 +222,18 @@ rigel mcp uninstall --client X|all [--scope user|project] [--project <dir>] [--w
   its config folder exists in your home folder; nothing is started), and whether Rigel is
   `connected`, `not connected`, `other (<command>)` (an entry named `rigel` that runs something
   else) or `unreadable`, for the user-level file and for the project in `--project`.
-  `--porcelain` prints one tab-separated line per found assistant (`name`, label, state) for
+  `--porcelain` prints one tab-separated line per found assistant that `install --client all` would connect (`name`, label, state) for
   scripts; the installers use it.
-- `install --client all` connects every assistant that was found (default scope `user`, no
+- Environment: `CLAUDE_CONFIG_DIR` (Claude Code), `CODEX_HOME` (Codex), `XDG_CONFIG_HOME` (VS Code on Linux) and `%APPDATA%` (VS Code on Windows) move the files; `USERPROFILE` is the home folder on Windows.
+- Claude Code's user-level file (`~/.claude.json`) is Claude's live state file, so Rigel does not rewrite it while `claude` is available: it runs `claude mcp add --scope user rigel -- <rigel> mcp` and `claude mcp remove --scope user rigel` (no shell, 30 second limit, stderr shown on failure). `<rigel>` is the absolute path of the running `rigel`. Without `claude` on `PATH` the file is edited directly (atomically, other keys kept) and the output says so.
+- A file that belongs to another user is refused ("run this as the user who owns it, not with sudo"), and so is a symlink whose target is missing. An existing `rigel` entry that runs something else is never replaced by `install`.
+- `install --client all` connects every assistant that was found, except Antigravity (see the table), (default scope `user`, no
   `--trust`, no `--allow-agent-writes` unless you pass the latter). Without `--write` it only
   lists what it would do. An assistant that is already connected is skipped; one with a
   different `rigel` entry or an unreadable file is left alone and reported.
 - `uninstall` removes only the `rigel` entry and keeps every other server and key (file modes
   and symlinks are respected). Without `--write` it only shows what it would remove. An entry
-  that does not run `rigel mcp` is left alone. For Codex only the `[mcp_servers.rigel]` table
+  that does not run `rigel mcp` is left alone. Any user-level entry named `rigel` that runs `rigel mcp ...` is removed, including one you added by hand or with extra flags such as `--trust-project`. For Codex only the `[mcp_servers.rigel]` table
   Rigel writes is cut out; a table that was edited by hand (comments, extra keys, inline form)
   is refused with the file untouched, so you delete it yourself.
 - Install scripts: `scripts/install.sh` and `scripts/install.ps1` run this after installing and

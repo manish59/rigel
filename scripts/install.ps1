@@ -193,18 +193,25 @@ function Connect-Mcp([string]$Dir) {
     if ($names.Count -eq 0) { return }
     $list = $names -join ", "
     if (-not $WithMcp) {
-        if ([Console]::IsInputRedirected) {
+        # Nobody to ask in CI, a non-interactive host or redirected input: print the command.
+        if ($env:CI -or -not [Environment]::UserInteractive -or [Console]::IsInputRedirected) {
             Write-Host "==> Found AI assistants ($list). To connect Rigel's MCP server to them, run: $cmd"
             return
         }
-        $answer = Read-Host "Connect Rigel to $list? [Y/n]"
+        try { $answer = Read-Host "Connect Rigel to $list? [Y/n]" }
+        catch {
+            Write-Host "==> Found AI assistants ($list). To connect Rigel's MCP server to them, run: $cmd"
+            return
+        }
         if ($answer -and $answer -notmatch '^(y|yes)$') {
             Write-Host "==> Skipped. To connect later, run: $cmd"
             return
         }
     }
-    & $exe mcp install --client all --scope user --write
-    if ($LASTEXITCODE -ne 0) { Write-Host "==> Could not connect every assistant. Run `"$cmd`" to see why." }
+    try {
+        & $exe mcp install --client all --scope user --write
+        if ($LASTEXITCODE -ne 0) { Write-Host "==> Could not connect every assistant. Run `"$cmd`" to see why." }
+    } catch { Write-Host "==> Could not connect the AI assistants ($($_.Exception.Message)). Run `"$cmd`" to see why." }
 }
 
 # `rustc --version` of $Rustc is at least $Need ("1.97")?

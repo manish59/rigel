@@ -21,7 +21,7 @@ rigel-hubs = { path = "../rigel-hubs" }
 rigel-db.workspace = true
 rigel-assure.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
 tokio = { workspace = true, features = ["signal", "io-util", "net", "sync"] }
 uuid.workspace = true
 anyhow.workspace = true

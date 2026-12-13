@@ -127,6 +127,16 @@ mcp_connect() {
   [ -n "$todo" ] || return 0
   names=$(printf '%s\n' "$todo" | paste -sd, - | sed 's/,/, /g')
   cmd="rigel mcp install --client all --scope user --write"
+  # As root (sudo) the files would end up owned by root in someone's home: never edit them.
+  if [ "$(id -u)" = 0 ]; then
+    say "Found AI assistants ($names). Run this as your normal user (not root) to connect them: $cmd"
+    return 0
+  fi
+  # CI has nobody to ask: only an explicit --with-mcp connects.
+  if [ "$with_mcp" != 1 ] && [ -n "${CI:-}" ]; then
+    say "Found AI assistants ($names). To connect Rigel's MCP server to them, run: $cmd"
+    return 0
+  fi
   answer=y
   if [ "$with_mcp" != 1 ]; then
     # Piped from curl, stdin is the script: ask on the terminal instead, if there is one.

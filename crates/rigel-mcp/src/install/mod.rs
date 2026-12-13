@@ -19,8 +19,10 @@
 mod manage;
 
 pub use manage::{
-    Detected, RemoveOutcome, Status, config_file, detect, detect_system, home_dir, install_write,
-    remove, remove_text, status, write_keeping_mode,
+    ConnectOutcome, Detected, Env, RemoveOutcome, Status, Via, config_file, config_file_env,
+    connect, connect_env, detect, detect_env, detect_system, disconnect, disconnect_env,
+    find_binary, home_dir, install_write, install_write_env, remove, remove_env, remove_text,
+    status, status_env, user_config_path, write_keeping_mode,
 };
 
 use serde_json::{Map, Value, json};
@@ -121,6 +123,14 @@ impl Client {
             Self::Antigravity => "Antigravity",
             Self::Generic => "another client",
         }
+    }
+
+    /// Whether `rigel mcp install --client all` (and the installers) connect this client by
+    /// themselves. Antigravity is left out: its docs name `~/.gemini/config/mcp_config.json`
+    /// but the IDE may read another file, so it is only connected with an explicit
+    /// `--client antigravity`.
+    pub fn auto_connect(self) -> bool {
+        !matches!(self, Self::Antigravity | Self::Generic)
     }
 
     /// The scope used when none is asked for: the client's user-level file when that is its
