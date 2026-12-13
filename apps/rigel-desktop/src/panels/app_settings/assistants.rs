@@ -10,12 +10,12 @@ use std::path::{Path, PathBuf};
 use gpui::{AnyElement, ClipboardItem, Context, FontWeight, SharedString, div, prelude::*};
 use rigel_mcp::install::{
     Client, Env as LibEnv, RemoveOutcome, Scope, Status, connect_env, detect_env, disconnect_env,
-    find_binary, home_dir, status_env,
+    find_binary_env, home_dir, status_env,
 };
 
 use super::AppSettingsView;
 use crate::theme::{Palette, font, radius, s};
-use crate::ui::{BtnKind, BtnSize, button, icon, settings_card, settings_group};
+use crate::ui::{BtnKind, BtnSize, button, icon, icon_btn, settings_card, settings_group};
 
 /// Where to look: the library's environment (home and config overrides), `PATH`, and where the
 /// `rigel` program may be. Building it does no file access; [`Env::resolve_cli`] does, so call it
@@ -50,7 +50,12 @@ impl Env {
     pub fn resolve_cli(&self) -> Option<PathBuf> {
         self.cli.clone().or_else(|| {
             let home = (!self.lib.home.as_os_str().is_empty()).then_some(self.lib.home.as_path());
-            find_cli(self.exe_dir.as_deref(), home, self.path_var.as_deref())
+            find_cli(
+                self.exe_dir.as_deref(),
+                home,
+                self.path_var.as_deref(),
+                self.lib.search_system_dirs,
+            )
         })
     }
 }
@@ -59,17 +64,23 @@ fn cli_name() -> &'static str {
     if cfg!(windows) { "rigel.exe" } else { "rigel" }
 }
 
-/// Find the `rigel` program: next to the app, then `~/.local/bin`, then `PATH`.
+/// Find the `rigel` program: next to the app, then `~/.local/bin`, then `PATH`, then the usual
+/// system folders (a desktop app started by the OS has a short `PATH`).
 pub fn find_cli(
     exe_dir: Option<&Path>,
     home: Option<&Path>,
     path_var: Option<&std::ffi::OsStr>,
+    system_dirs: bool,
 ) -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     dirs.extend(exe_dir.map(Path::to_path_buf));
     dirs.extend(home.map(|h| h.join(".local").join("bin")));
     if let Some(pv) = path_var {
         dirs.extend(std::env::split_paths(pv));
+    }
+    if cfg!(not(windows)) && system_dirs {
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
     }
     dirs.into_iter()
         .map(|d| d.join(cli_name()))
@@ -79,8 +90,12 @@ pub fn find_cli(
 /// Whether Rigel is connected to one assistant (user level).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Conn {
-    /// A `rigel` entry that runs Rigel.
-    Connected,
+    /// A `rigel` entry that runs Rigel; `extra` names flags beyond the plain `mcp` (empty when
+    /// none), for example "agent writes on".
+    Connected {
+        /// Extra settings in words.
+        extra: String,
+    },
     /// No `rigel` entry.
     NotConnected,
     /// An entry named `rigel` runs something else; the text is its command.
@@ -111,7 +126,8 @@ impl Row {
     /// The state in words.
     pub fn state_label(&self) -> String {
         match &self.conn {
-            Conn::Connected => "Connected".into(),
+            Conn::Connected { extra } if extra.is_empty() => "Connected".into(),
+            Conn::Connected { extra } => format!("Connected ({extra})"),
             Conn::NotConnected => "Not connected".into(),
             Conn::Other(cmd) if cmd.is_empty() => "Another rigel entry".into(),
             Conn::Other(cmd) => format!("Another rigel entry: {cmd}"),
@@ -126,14 +142,19 @@ impl Row {
 
     /// The Disconnect button works: there is a Rigel entry to remove.
     pub fn can_disconnect(&self, busy: bool) -> bool {
-        !busy && self.conn == Conn::Connected
+        !busy && matches!(self.conn, Conn::Connected { .. })
     }
 
     /// The terminal command for people who prefer it.
     pub fn terminal_command(&self) -> String {
+        Self::terminal_command_for(self.client, "install")
+    }
+
+    /// `rigel mcp install|uninstall --client <name> --scope user --write`.
+    pub fn terminal_command_for(client: Client, verb: &str) -> String {
         format!(
-            "rigel mcp install --client {} --scope user --write",
-            self.client.name()
+            "rigel mcp {verb} --client {} --scope user --write",
+            client.name()
         )
     }
 }
@@ -141,7 +162,21 @@ impl Row {
 fn conn_of(st: Status) -> Conn {
     match st {
         Status::NotConfigured => Conn::NotConnected,
-        Status::Configured { .. } => Conn::Connected,
+        Status::Configured { args, .. } => {
+            let mut extra = Vec::new();
+            if args.iter().any(|a| a == "--allow-agent-writes") {
+                extra.push("agent writes on");
+            }
+            if args
+                .iter()
+                .any(|a| a == "--trust-project" || a == "--trust")
+            {
+                extra.push("trusts project");
+            }
+            Conn::Connected {
+                extra: extra.join(", "),
+            }
+        }
         Status::ConfiguredOther { command, .. } => Conn::Other(command),
         Status::Unreadable(why) => Conn::Unreadable(why),
     }
@@ -186,14 +221,33 @@ pub const ANTIGRAVITY_NOTE: &str =
 
 const RESTART: &str = "Restart the assistant to pick it up.";
 
-/// Register Rigel with one assistant at user level (Claude Code through its own command when
-/// `claude` is on `PATH`); returns the result line. The one place Connect goes through.
-pub fn connect(env: &Env, client: Client) -> Result<String, String> {
+/// The outcome of Connect or Disconnect.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Done {
+    /// What happened, with the file.
+    pub line: String,
+    /// A file was changed (so the assistant needs a restart).
+    pub changed: bool,
+}
+
+/// Shown when Claude Code's own `claude` command cannot be found: the terminal route works.
+fn claude_missing(command: &str) -> String {
+    format!("Claude Code's `claude` command wasn't found. Run this in a terminal: {command}")
+}
+
+/// Register Rigel with one assistant at user level (Claude Code through its own command); the
+/// one place Connect goes through.
+pub fn connect(env: &Env, client: Client) -> Result<Done, String> {
     if env.lib.home.as_os_str().is_empty() {
         return Err("The home folder was not found.".into());
     }
     let cli = env.resolve_cli().ok_or(NO_CLI)?;
     let claude_bin = claude_bin(env, client);
+    if client == Client::Claude && claude_bin.is_none() {
+        return Err(claude_missing(&Row::terminal_command_for(
+            client, "install",
+        )));
+    }
     // Agent writes and project trust stay off: only `mcp`.
     let out = connect_env(
         client,
@@ -204,21 +258,38 @@ pub fn connect(env: &Env, client: Client) -> Result<String, String> {
         &cli.display().to_string(),
         &["mcp".to_owned()],
     )?;
+    if !out.changed {
+        return Ok(Done {
+            line: format!(
+                "Rigel was already connected to {}; nothing was changed.",
+                client.label()
+            ),
+            changed: false,
+        });
+    }
     let note = out.note.map(|n| format!(" {n}")).unwrap_or_default();
-    Ok(format!(
-        "Connected {}. Changed {}.{note}",
-        client.label(),
-        out.path.display()
-    ))
+    Ok(Done {
+        line: format!(
+            "Connected {}. Changed {}.{note}",
+            client.label(),
+            out.path.display()
+        ),
+        changed: true,
+    })
 }
 
-/// Remove Rigel from one assistant at user level; returns the result line. The one place
-/// Disconnect goes through.
-pub fn disconnect(env: &Env, client: Client) -> Result<String, String> {
+/// Remove Rigel from one assistant at user level; the one place Disconnect goes through.
+pub fn disconnect(env: &Env, client: Client) -> Result<Done, String> {
     if env.lib.home.as_os_str().is_empty() {
         return Err("The home folder was not found.".into());
     }
     let claude_bin = claude_bin(env, client);
+    if client == Client::Claude && claude_bin.is_none() {
+        return Err(claude_missing(&Row::terminal_command_for(
+            client,
+            "uninstall",
+        )));
+    }
     match disconnect_env(
         client,
         Scope::User,
@@ -227,11 +298,10 @@ pub fn disconnect(env: &Env, client: Client) -> Result<String, String> {
         claude_bin.as_deref(),
         true,
     )? {
-        RemoveOutcome::Removed(p) | RemoveOutcome::WouldRemove(p) => Ok(format!(
-            "Disconnected {}. Changed {}.",
-            client.label(),
-            p.display()
-        )),
+        RemoveOutcome::Removed(p) | RemoveOutcome::WouldRemove(p) => Ok(Done {
+            line: format!("Disconnected {}. Changed {}.", client.label(), p.display()),
+            changed: true,
+        }),
         RemoveOutcome::LeftAlone(p) => Err(format!(
             "The rigel entry in {} runs something else, so it was left alone.",
             p.display()
@@ -242,7 +312,7 @@ pub fn disconnect(env: &Env, client: Client) -> Result<String, String> {
 
 fn claude_bin(env: &Env, client: Client) -> Option<PathBuf> {
     (client == Client::Claude)
-        .then(|| find_binary(client, env.path_var.as_deref()))
+        .then(|| find_binary_env(client, env.path_var.as_deref(), &env.lib))
         .flatten()
 }
 
@@ -327,7 +397,8 @@ impl AppSettingsView {
         self.run_assist(cx, move || (scan(&env), None));
     }
 
-    /// Run `work` off the UI thread; it returns the new rows (empty keeps the old ones) and a note.
+    /// Run `work` off the UI thread; it returns a fresh scan (it replaces the rows) and an
+    /// optional result note.
     fn run_assist(
         &mut self,
         cx: &mut Context<Self>,
@@ -366,8 +437,12 @@ impl AppSettingsView {
                 disconnect(&env, client)
             };
             let note = match res {
-                Ok(line) => Note {
-                    text: format!("{line} {RESTART}"),
+                Ok(done) => Note {
+                    text: if done.changed {
+                        format!("{} {RESTART}", done.line)
+                    } else {
+                        done.line
+                    },
                     bad: false,
                 },
                 Err(e) => Note {
@@ -454,7 +529,7 @@ impl AppSettingsView {
 
         let mut col = settings_group(
             "AI assistants",
-            "Let an AI assistant run your Rigel tests. Connecting adds Rigel to the assistant's own config file and touches nothing else in it. The assistant can read your project and run tests; it cannot change files (agent writes stay off).",
+            "Let an AI assistant run your Rigel tests. Connecting adds Rigel to the assistant's own config file and touches nothing else in it. The assistant can read your project and run tests. Requests that change data ask you first (agent writes stay off).",
             p,
         )
         .child(head);
@@ -492,7 +567,7 @@ impl AppSettingsView {
     ) -> gpui::Div {
         let client = r.client;
         let (tone, glyph) = match &r.conn {
-            Conn::Connected => (p.c(p.ok), "circle-check"),
+            Conn::Connected { .. } => (p.c(p.ok), "circle-check"),
             Conn::NotConnected => (p.c(p.muted), "circle-dot"),
             Conn::Other(_) => (p.c(p.warn), "triangle-alert"),
             Conn::Unreadable(_) => (p.c(p.err), "circle-alert"),
@@ -500,7 +575,7 @@ impl AppSettingsView {
         let can_c = r.can_connect(has_cli, busy);
         let can_d = r.can_disconnect(busy);
         let show_c = matches!(r.conn, Conn::NotConnected | Conn::Unreadable(_));
-        let show_d = matches!(r.conn, Conn::Connected);
+        let show_d = matches!(r.conn, Conn::Connected { .. });
         let path = r.config.as_ref().map(|c| c.display().to_string());
         let mut info = div()
             .flex()
@@ -545,6 +620,14 @@ impl AppSettingsView {
                             .child(SharedString::from(r.state_label())),
                     ),
             );
+        if matches!(r.conn, Conn::Unreadable(_)) {
+            info = info.child(
+                div()
+                    .text_size(s(font::XS))
+                    .text_color(p.c(p.muted))
+                    .child("Fix or remove the file, then Refresh."),
+            );
+        }
         if r.client == Client::Antigravity {
             info = info.child(
                 div()
@@ -604,18 +687,11 @@ impl AppSettingsView {
         }
         if let Some(path) = path {
             actions = actions.child(
-                button(
-                    ("ai-copy-path", i),
-                    "",
-                    Some("copy"),
-                    BtnKind::Ghost,
-                    BtnSize::Sm,
-                    false,
-                    p,
-                )
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-                })),
+                icon_btn(("ai-copy-path", i), "@copy", "Copy the config file path", p).on_click(
+                    cx.listener(move |_, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+                    }),
+                ),
             );
         }
         div()
@@ -690,6 +766,18 @@ impl AppSettingsView {
                             cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
                             this.assist.copied = Some(name);
                             cx.notify();
+                            cx.spawn(async move |this, cx| {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_secs(2))
+                                    .await;
+                                let _ = this.update(cx, |this, cx| {
+                                    if this.assist.copied == Some(name) {
+                                        this.assist.copied = None;
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                            .detach();
                         })),
                     ),
             );
@@ -733,11 +821,16 @@ mod tests {
         assert!(!r.can_connect(true, true), "busy disables Connect");
         assert!(!r.can_disconnect(false));
 
-        let line = connect(&e, Client::Cursor).unwrap();
+        let line = connect(&e, Client::Cursor).unwrap().line;
         assert!(line.starts_with("Connected Cursor. Changed "));
         let file = path_of(&line);
         let r = row(&e, Client::Cursor);
-        assert_eq!(r.conn, Conn::Connected);
+        assert_eq!(
+            r.conn,
+            Conn::Connected {
+                extra: String::new()
+            }
+        );
         assert!(r.can_disconnect(false) && !r.can_connect(true, false));
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains("/opt/rigel") && text.contains("\"mcp\""));
@@ -746,6 +839,7 @@ mod tests {
         assert!(
             disconnect(&e, Client::Cursor)
                 .unwrap()
+                .line
                 .starts_with("Disconnected")
         );
         assert_eq!(row(&e, Client::Cursor).conn, Conn::NotConnected);
@@ -811,17 +905,17 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let bin = d.path().join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
-        assert_eq!(find_cli(None, Some(d.path()), None), None);
+        assert_eq!(find_cli(None, Some(d.path()), None, false), None);
         std::fs::write(bin.join(cli_name()), "").unwrap();
         assert_eq!(
-            find_cli(None, Some(d.path()), None),
+            find_cli(None, Some(d.path()), None, false),
             Some(bin.join(cli_name()))
         );
         let app = d.path().join("app");
         std::fs::create_dir(&app).unwrap();
         std::fs::write(app.join(cli_name()), "").unwrap();
         assert_eq!(
-            find_cli(Some(&app), Some(d.path()), None),
+            find_cli(Some(&app), Some(d.path()), None, false),
             Some(app.join(cli_name()))
         );
         // The scan (background) resolves it; building the Env does not touch files.
@@ -867,6 +961,61 @@ mod tests {
         assert!(
             args.contains("mcp add") && args.contains("--scope user"),
             "{r:?} {args}"
+        );
+    }
+
+    #[test]
+    fn extra_flags_show_in_the_state() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join(".cursor")).unwrap();
+        std::fs::write(
+            home.path().join(".cursor/mcp.json"),
+            r#"{"mcpServers":{"rigel":{"command":"/x/rigel","args":["mcp","--trust-project","--allow-agent-writes"]}}}"#,
+        )
+        .unwrap();
+        let e = env(home.path(), Some(PathBuf::from("/opt/rigel")));
+        let r = row(&e, Client::Cursor);
+        assert_eq!(
+            r.state_label(),
+            "Connected (agent writes on, trusts project)"
+        );
+        assert!(r.can_disconnect(false));
+    }
+
+    #[test]
+    fn claude_without_its_command_is_refused_with_the_terminal_line() {
+        let home = tempfile::tempdir().unwrap();
+        let e = env(home.path(), Some(PathBuf::from("/opt/rigel")));
+        let c = connect(&e, Client::Claude).unwrap_err();
+        assert!(c.contains("`claude` command wasn't found"), "{c}");
+        assert!(c.contains("rigel mcp install --client claude --scope user --write"));
+        let d = disconnect(&e, Client::Claude).unwrap_err();
+        assert!(d.contains("rigel mcp uninstall --client claude --scope user --write"));
+        assert!(!home.path().join(".claude.json").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_is_found_in_a_well_known_folder_when_path_is_short() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let claude = bin.join("claude");
+        let log = home.path().join("args.txt");
+        std::fs::write(
+            &claude,
+            format!("#!/bin/sh\necho \"$@\" > '{}'\n", log.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let e = env(home.path(), Some(PathBuf::from("/opt/rigel")));
+        // PATH is empty, as for an app started by the OS.
+        let _ = connect(&e, Client::Claude);
+        assert!(
+            std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .contains("mcp add")
         );
     }
 }

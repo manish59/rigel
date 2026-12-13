@@ -165,7 +165,7 @@ message and Kafka publishes, e-mail, gRPC calls and WebSocket sends. This covers
 The desktop app does the same from **Settings > AI assistants**: one row per assistant
 (Found / Not found; Connected / Not connected / another `rigel` entry / config unreadable),
 Connect, Disconnect, Connect all found and Refresh, user level only, with the `rigel` program
-found next to the app, in `~/.local/bin`, or on `PATH`. File work runs in the background; agent
+found next to the app, in `~/.local/bin`, on `PATH` or in `/opt/homebrew/bin` and `/usr/local/bin`; Claude Code needs its own `claude` command (the page shows the terminal line when it is missing). File work runs in the background; agent
 writes and project trust are never enabled from the page.
 
 ### `rigel mcp install`

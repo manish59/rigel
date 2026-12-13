@@ -19,10 +19,11 @@
 mod manage;
 
 pub use manage::{
-    ConnectOutcome, Detected, Env, RemoveOutcome, Status, Via, config_file, config_file_env,
-    connect, connect_env, detect, detect_env, detect_system, disconnect, disconnect_env,
-    find_binary, home_dir, install_write, install_write_env, remove, remove_env, remove_text,
-    status, status_env, user_config_path, write_keeping_mode,
+    ConnectOutcome, Detected, Env, RemoveOutcome, Status, Via, candidate_names, check_owner,
+    config_file, config_file_env, connect, connect_env, detect, detect_env, detect_system,
+    disconnect, disconnect_env, extra_bin_dirs, find_binary, find_binary_env, home_dir,
+    install_write, install_write_env, remove, remove_env, remove_text, status, status_env,
+    user_config_path, write_keeping_mode,
 };
 
 use serde_json::{Map, Value, json};

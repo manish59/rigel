@@ -12,7 +12,7 @@
 //! `claude` program, for [`connect`] and [`disconnect`] of Claude Code's user-level config
 //! (its `~/.claude.json` is a live state file that a running session rewrites, so Claude's own
 //! `claude mcp add|remove` does the edit); it is run with an argument list, a time limit and
-//! captured stderr. Without `claude` the file is edited directly and the outcome says so.
+//! captured stderr, in its own process group that a timeout kills. Without `claude` the file is edited directly and the outcome says so.
 //! Only the `rigel` entry is ever added or removed; every other server and key is kept, a
 //! symlinked file is written through, a dangling symlink is refused, and a file keeps its
 //! permissions (and is refused when it belongs to another user).
@@ -90,6 +90,8 @@ pub struct ConnectOutcome {
     pub via: Via,
     /// The config file that now holds the entry.
     pub path: PathBuf,
+    /// False when Rigel was already connected and nothing was changed.
+    pub changed: bool,
     /// Something the user should know (for example that `claude` was not found and the file
     /// was edited directly, or that Rigel was already connected).
     pub note: Option<String>,
@@ -109,6 +111,9 @@ pub struct Env {
     pub codex_home: Option<PathBuf>,
     /// `CLAUDE_CONFIG_DIR` (Claude Code's folder instead of the home folder).
     pub claude_config_dir: Option<PathBuf>,
+    /// Also look for programs in well-known system folders (`/opt/homebrew/bin`,
+    /// `/usr/local/bin`): a desktop app started by the OS has a short `PATH`. Off for tests.
+    pub search_system_dirs: bool,
 }
 
 fn env_path(name: &str) -> Option<PathBuf> {
@@ -134,6 +139,7 @@ impl Env {
             xdg_config_home: env_path("XDG_CONFIG_HOME"),
             codex_home: env_path("CODEX_HOME"),
             claude_config_dir: env_path("CLAUDE_CONFIG_DIR"),
+            search_system_dirs: true,
         }
     }
 
@@ -249,27 +255,74 @@ fn markers(client: Client) -> (&'static [&'static str], &'static [&'static str])
     }
 }
 
-fn find_on_path(name: &str, path_var: &OsStr) -> Option<PathBuf> {
-    let exts: &[&str] = if cfg!(windows) {
-        &["", ".exe", ".cmd", ".bat"]
+/// The file names tried for the program `name` in one folder. On Windows never the bare name
+/// (an extensionless file next to `claude.cmd` is not runnable): `.exe`, `.cmd`, `.bat` in that
+/// order; elsewhere the bare name.
+pub fn candidate_names(name: &str, windows: bool) -> Vec<String> {
+    if windows {
+        ["exe", "cmd", "bat"]
+            .iter()
+            .map(|e| format!("{name}.{e}"))
+            .collect()
     } else {
-        &[""]
-    };
-    for dir in std::env::split_paths(path_var) {
-        for ext in exts {
-            let p = dir.join(format!("{name}{ext}"));
-            if p.is_file() {
-                return Some(p);
-            }
+        vec![name.to_owned()]
+    }
+}
+
+fn find_in_dirs(name: &str, dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    let names = candidate_names(name, cfg!(windows));
+    dirs.into_iter()
+        .flat_map(|d| names.iter().map(move |n| d.join(n)))
+        .find(|p| p.is_file())
+}
+
+fn find_on_path(name: &str, path_var: &OsStr) -> Option<PathBuf> {
+    find_in_dirs(name, std::env::split_paths(path_var))
+}
+
+/// Folders where command-line programs are usually installed, besides `PATH`: the user's
+/// `~/.local/bin`, `~/.claude/local`, npm's global folder, and (with
+/// [`Env::search_system_dirs`]) Homebrew's and `/usr/local/bin`.
+pub fn extra_bin_dirs(env: &Env) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if !env.home.as_os_str().is_empty() {
+        v.push(env.home.join(".local").join("bin"));
+        v.push(env.home.join(".claude").join("local"));
+        if cfg!(windows) {
+            v.push(
+                env.appdata
+                    .clone()
+                    .unwrap_or_else(|| env.home.join("AppData").join("Roaming"))
+                    .join("npm"),
+            );
+        } else {
+            v.push(env.home.join(".npm-global").join("bin"));
         }
     }
-    None
+    if let Some(d) = &env.claude_config_dir {
+        v.push(d.join("local"));
+    }
+    if env.search_system_dirs && !cfg!(windows) {
+        v.push(PathBuf::from("/opt/homebrew/bin"));
+        v.push(PathBuf::from("/usr/local/bin"));
+    }
+    v
 }
 
 /// The program of `client` on `path_var` (for example `claude`), if any.
 pub fn find_binary(client: Client, path_var: Option<&OsStr>) -> Option<PathBuf> {
     let pv = path_var?;
     markers(client).0.iter().find_map(|b| find_on_path(b, pv))
+}
+
+/// [`find_binary`] that also looks in the well-known folders of [`extra_bin_dirs`] (a GUI app
+/// started by the OS has a minimal `PATH`).
+pub fn find_binary_env(client: Client, path_var: Option<&OsStr>, env: &Env) -> Option<PathBuf> {
+    markers(client).0.iter().find_map(|b| {
+        path_var
+            .and_then(|pv| find_on_path(b, pv))
+            .or_else(|| find_in_dirs(b, extra_bin_dirs(env)))
+    })
 }
 
 /// Which assistants are installed, judged from files only: a program on `path_var` or a config
@@ -284,7 +337,7 @@ pub fn detect_env(env: &Env, path_var: Option<&OsStr>) -> Vec<Detected> {
         .iter()
         .map(|&client| {
             let (_, dirs) = markers(client);
-            let binary = find_binary(client, path_var);
+            let binary = find_binary_env(client, path_var, env);
             let mut marker = dirs.iter().any(|d| join_rel(&env.home, d).exists());
             marker |= match client {
                 Client::Claude => env.claude_config_dir.as_ref().is_some_and(|d| d.exists()),
@@ -442,6 +495,48 @@ fn check_same_owner(tmp_uid: u32, target_uid: u32, target: &Path) -> Result<(), 
     ))
 }
 
+/// The user id this process runs as, learned from the owner of a file it just created.
+#[cfg(unix)]
+fn effective_uid() -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let p = std::env::temp_dir().join(format!(".rigel-uid-{}-{nanos}", std::process::id()));
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&p)
+        .ok()?;
+    let uid = f.metadata().ok().map(|m| m.uid());
+    drop(f);
+    let _ = std::fs::remove_file(&p);
+    uid
+}
+
+/// Refuses (Unix) when `target`, or the nearest existing folder above it, belongs to another
+/// user than the one running this: the command was run with `sudo`. Checked before any write
+/// and before `claude` is started. Nothing is changed when it refuses.
+pub fn check_owner(target: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let Some(me) = effective_uid() else {
+            return Ok(());
+        };
+        let owner = target
+            .ancestors()
+            .find_map(|p| std::fs::metadata(p).ok())
+            .map(|m| m.uid());
+        if let Some(owner) = owner {
+            return check_same_owner(me, owner, target);
+        }
+    }
+    let _ = target;
+    Ok(())
+}
+
 /// Write `bytes` to `target` through a temp file in the same folder (atomic rename). An
 /// existing file's permissions are kept: the temp file gets them at creation, so the new
 /// content is never readable by more users than the old file was. Refused when `target` is a
@@ -540,13 +635,9 @@ pub fn install_write_env(
     })?;
     check_not_dangling(&target)?;
     if let Status::ConfiguredOther { command: c, .. } = status_env(client, scope, base, env) {
-        return Err(format!(
-            "{} already has a `rigel` entry that runs {}; Rigel will not replace it. Remove or \
-             rename that entry, then run this again. Nothing was changed.",
-            target.display(),
-            if c.is_empty() { "something else" } else { &c }
-        ));
+        return Err(other_entry_message(&target, &c));
     }
+    check_owner(&target)?;
     let existing = read_existing(&target)?;
     let text = merge_at(
         existing.as_deref(),
@@ -561,6 +652,19 @@ pub fn install_write_env(
     }
     write_keeping_mode(&target, text.as_bytes())?;
     Ok(target)
+}
+
+fn other_entry_message(target: &Path, command: &str) -> String {
+    format!(
+        "{} already has a `rigel` entry that runs {}; Rigel will not replace it. Remove or \
+         rename that entry, then run this again. Nothing was changed.",
+        target.display(),
+        if command.is_empty() {
+            "something else"
+        } else {
+            command
+        }
+    )
 }
 
 /// Longest time a `claude` command may run.
@@ -582,8 +686,15 @@ fn run_program(bin: &Path, args: &[&str], env: &Env, timeout: Duration) -> Resul
         .stderr(Stdio::piped())
         .env("HOME", &env.home)
         .env("USERPROFILE", &env.home);
-    if let Some(d) = &env.claude_config_dir {
-        cmd.env("CLAUDE_CONFIG_DIR", d);
+    match &env.claude_config_dir {
+        Some(d) => cmd.env("CLAUDE_CONFIG_DIR", d),
+        None => cmd.env_remove("CLAUDE_CONFIG_DIR"),
+    };
+    #[cfg(unix)]
+    {
+        // Its own process group, so a timeout stops the program and everything it started.
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
     }
     let mut child = cmd
         .spawn()
@@ -602,9 +713,16 @@ fn run_program(bin: &Path, args: &[&str], env: &Env, timeout: Duration) -> Resul
         match child.try_wait() {
             Ok(Some(s)) => break s,
             Ok(None) if start.elapsed() >= timeout => {
+                #[cfg(unix)]
+                let _ = Command::new("kill")
+                    .args(["-s", "KILL", "--", &format!("-{}", child.id())])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = reader.join();
+                // A grandchild may still hold the pipe: do not wait for the reader.
+                drop(reader);
                 return Err(format!(
                     "`{name}` did not finish within {} seconds and was stopped. Nothing was \
                      changed by Rigel.",
@@ -668,6 +786,7 @@ pub fn connect_env(
         return Ok(ConnectOutcome {
             via: Via::File,
             path,
+            changed: true,
             note: None,
         });
     }
@@ -682,16 +801,17 @@ pub fn connect_env(
                     Via::File
                 },
                 path,
-                note: Some("Rigel was already connected; nothing changed".into()),
+                changed: false,
+                note: Some("Rigel was already connected, so nothing was changed.".into()),
             });
         }
-        Status::ConfiguredOther { .. } | Status::Unreadable(_) => {
-            // The direct path gives the precise refusal message for both cases.
-            install_write_env(client, scope, base, env, command, args)?;
-            return Err("unexpected state in Claude Code's config; nothing was changed".into());
+        Status::ConfiguredOther { command: c, .. } => {
+            return Err(other_entry_message(&path, &c));
         }
+        Status::Unreadable(why) => return Err(format!("{why}. Nothing was changed.")),
         Status::NotConfigured => {}
     }
+    check_owner(&path)?;
     if let Some(bin) = claude_bin {
         let mut a: Vec<&str> = vec!["mcp", "add", "--scope", "user", "rigel", "--", command];
         a.extend(args.iter().map(String::as_str));
@@ -699,6 +819,7 @@ pub fn connect_env(
         return Ok(ConnectOutcome {
             via: Via::Cli,
             path,
+            changed: true,
             note: None,
         });
     }
@@ -706,11 +827,8 @@ pub fn connect_env(
     Ok(ConnectOutcome {
         via: Via::File,
         path,
-        note: Some(
-            "the `claude` program was not found, so Claude Code's config file was edited \
-             directly; restart Claude Code if it is running"
-                .into(),
-        ),
+        changed: true,
+        note: Some("Quit Claude Code first; it may overwrite this file while running.".into()),
     })
 }
 
@@ -755,6 +873,7 @@ pub fn remove_env(
     if !write {
         return Ok(RemoveOutcome::WouldRemove(path));
     }
+    check_owner(&path)?;
     write_keeping_mode(&path, new.as_bytes())?;
     Ok(RemoveOutcome::Removed(path))
 }
@@ -797,6 +916,7 @@ pub fn disconnect_env(
         Status::Unreadable(why) => Err(format!("{why}. Nothing was changed.")),
         Status::Configured { .. } if !write => Ok(RemoveOutcome::WouldRemove(path)),
         Status::Configured { .. } => {
+            check_owner(&path)?;
             run_program(
                 bin,
                 &["mcp", "remove", "--scope", "user", "rigel"],
@@ -1365,7 +1485,7 @@ esac"#;
         )
         .unwrap();
         assert_eq!(out.via, Via::File);
-        assert!(out.note.unwrap().contains("not found"));
+        assert!(out.note.unwrap().contains("Quit Claude Code first"));
         assert!(matches!(
             status(Client::Claude, Scope::User, d.path()),
             Status::Configured { .. }
@@ -1412,5 +1532,166 @@ esac"#;
         write_keeping_mode(&f, b"{\"a\":2}").unwrap();
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "{\"a\":2}");
         assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn windows_never_matches_the_bare_name() {
+        assert_eq!(
+            candidate_names("claude", true),
+            ["claude.exe", "claude.cmd", "claude.bat"]
+        );
+        assert_eq!(candidate_names("claude", false), ["claude"]);
+        // A bare `claude` next to `claude.cmd` is found as the `.cmd` on Windows.
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("claude"), "").unwrap();
+        std::fs::write(d.path().join("claude.cmd"), "").unwrap();
+        let path = std::env::join_paths([d.path()]).unwrap();
+        let found = find_binary(Client::Claude, Some(&path)).unwrap();
+        assert_eq!(
+            found.file_name().unwrap(),
+            if cfg!(windows) {
+                "claude.cmd"
+            } else {
+                "claude"
+            }
+        );
+    }
+
+    #[test]
+    fn well_known_folders_are_searched_after_path() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let local = home.join(".local").join("bin");
+        std::fs::create_dir_all(&local).unwrap();
+        let name = candidate_names("claude", cfg!(windows)).remove(0);
+        std::fs::write(local.join(&name), "").unwrap();
+        let env = Env::bare(&home);
+        // Not on PATH (a GUI app's short PATH), still found.
+        let short = std::env::join_paths([d.path().join("empty")]).unwrap();
+        assert_eq!(
+            find_binary_env(Client::Claude, Some(&short), &env),
+            Some(local.join(&name))
+        );
+        assert_eq!(find_binary(Client::Claude, Some(&short)), None);
+        assert!(detect_env(&env, Some(&short))[0].binary.is_some());
+        let dirs = extra_bin_dirs(&Env {
+            search_system_dirs: true,
+            ..env.clone()
+        });
+        assert!(dirs.contains(&home.join(".claude").join("local")));
+        assert!(
+            dirs.iter()
+                .any(|p| p.ends_with("homebrew/bin") || p.ends_with("local/bin"))
+        );
+        assert!(!extra_bin_dirs(&env).iter().any(|p| p.starts_with("/opt")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_owned_by_another_user_is_refused_before_any_write() {
+        // `/etc/hosts` belongs to root; skip as root (then it is our own file).
+        if effective_uid() == Some(0) {
+            return;
+        }
+        let e = check_owner(Path::new("/etc/hosts")).unwrap_err();
+        assert!(e.contains("not with sudo"), "{e}");
+        // The nearest existing folder decides for a file that does not exist yet.
+        assert!(check_owner(Path::new("/etc/rigel-not-there/x.json")).is_err());
+        let d = tempfile::tempdir().unwrap();
+        assert!(check_owner(&d.path().join("new/dir/a.json")).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stuck_claude_and_its_children_are_stopped_without_waiting() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        // The child inherits stderr and outlives a plain kill of the script.
+        let slow = fake_claude(
+            &d.path().join("slow"),
+            "sleep 30 &\necho $! > \"$HOME/child.pid\"\nwait",
+        );
+        let t = std::time::Instant::now();
+        let e = run_program(
+            &slow,
+            &["mcp"],
+            &Env::bare(&home),
+            Duration::from_millis(300),
+        )
+        .unwrap_err();
+        assert!(e.contains("did not finish"), "{e}");
+        assert!(
+            t.elapsed() < Duration::from_secs(5),
+            "waited for the reader"
+        );
+        let pid = std::fs::read_to_string(home.join("child.pid")).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let alive = std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        assert!(!alive, "the grandchild was left running");
+    }
+
+    #[test]
+    fn unreadable_and_other_entries_return_the_reason_without_writing() {
+        let d = tempfile::tempdir().unwrap();
+        let f = config_file(Client::Claude, Scope::User, d.path()).unwrap();
+        std::fs::write(&f, "{ nope").unwrap();
+        let e = connect(
+            Client::Claude,
+            Scope::User,
+            d.path(),
+            None,
+            "rigel",
+            &margs(),
+        )
+        .unwrap_err();
+        assert!(
+            e.contains("not valid JSON") && e.contains("Nothing was changed"),
+            "{e}"
+        );
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "{ nope");
+        let other = r#"{"mcpServers":{"rigel":{"command":"node","args":["x"]}}}"#;
+        std::fs::write(&f, other).unwrap();
+        let e = connect(
+            Client::Claude,
+            Scope::User,
+            d.path(),
+            None,
+            "rigel",
+            &margs(),
+        )
+        .unwrap_err();
+        assert!(e.contains("will not replace"), "{e}");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), other);
+    }
+
+    #[test]
+    fn already_connected_says_nothing_changed() {
+        let d = tempfile::tempdir().unwrap();
+        connect(
+            Client::Claude,
+            Scope::User,
+            d.path(),
+            None,
+            "rigel",
+            &margs(),
+        )
+        .unwrap();
+        let again = connect(
+            Client::Claude,
+            Scope::User,
+            d.path(),
+            None,
+            "rigel",
+            &margs(),
+        )
+        .unwrap();
+        assert!(!again.changed);
+        assert!(again.note.unwrap().contains("so nothing was changed"));
     }
 }

@@ -181,13 +181,7 @@ fn rigel_on_path() -> bool {
         .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
 }
 
-/// The user's home folder.
-fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from)
-}
+use rigel_mcp::install::home_dir;
 
 fn parse_scope(s: Option<&str>) -> Result<Option<rigel_mcp::install::Scope>> {
     use rigel_mcp::install::Scope;
@@ -242,9 +236,33 @@ fn search_path(
 /// The program Claude Code is told to start: this running `rigel`, by absolute path, so the
 /// entry works even when the folder is not on Claude's `PATH`.
 fn claude_command() -> String {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.to_str().map(str::to_owned))
+    command_for(
+        std::env::current_exe().ok(),
+        std::env::var_os("PATH").as_deref(),
+    )
+}
+
+/// The first `rigel` on `path_var` that is the same file as `exe` (kept as the PATH spells it,
+/// so a Homebrew or version-manager symlink survives an upgrade); else `exe` itself.
+fn command_for(exe: Option<PathBuf>, path_var: Option<&std::ffi::OsStr>) -> String {
+    let want = exe
+        .as_deref()
+        .and_then(|e| rigel_model::portable::canonicalize(e).ok());
+    if let (Some(want), Some(pv)) = (want, path_var) {
+        let names = rigel_mcp::install::candidate_names("rigel", cfg!(windows));
+        for dir in std::env::split_paths(pv) {
+            for n in &names {
+                let c = dir.join(n);
+                if c.is_file()
+                    && rigel_model::portable::canonicalize(&c).is_ok_and(|x| x == want)
+                    && let Some(s) = c.to_str()
+                {
+                    return s.to_owned();
+                }
+            }
+        }
+    }
+    exe.and_then(|p| p.to_str().map(str::to_owned))
         .unwrap_or_else(|| "rigel".to_owned())
 }
 
@@ -329,7 +347,11 @@ fn install_all(a: &InstallArgs) -> Result<bool> {
             Status::NotConfigured => match connect_one(&d, scope, &base, &env, &args) {
                 Ok(o) => {
                     wrote = true;
-                    println!("{label}: connected ({})", o.path.display());
+                    if o.changed {
+                        println!("{label}: connected ({})", o.path.display());
+                    } else {
+                        println!("{label}: already connected ({})", o.path.display());
+                    }
                     if let Some(n) = o.note {
                         eprintln!("note: {n}");
                     }
@@ -458,7 +480,7 @@ fn mcp_status(a: StatusArgs) -> Result<bool> {
 }
 
 fn uninstall(a: UninstallArgs) -> Result<bool> {
-    use rigel_mcp::install::{Client, Env, RemoveOutcome, Scope, disconnect_env, find_binary};
+    use rigel_mcp::install::{Client, Env, RemoveOutcome, Scope, disconnect_env, find_binary_env};
     let all = a.client.trim().eq_ignore_ascii_case("all");
     let clients: Vec<Client> = if all {
         Client::ALL.to_vec()
@@ -483,10 +505,10 @@ fn uninstall(a: UninstallArgs) -> Result<bool> {
         }
         let base = scope_base(scope, &a.project, a.home.as_ref())?;
         let label = c.label();
-        let cli = (c == Client::Claude && scope == Scope::User)
-            .then(|| find_binary(c, search_path(a.home.as_ref(), &a.path).as_deref()))
-            .flatten();
         let env = Env::for_base(&base);
+        let cli = (c == Client::Claude && scope == Scope::User)
+            .then(|| find_binary_env(c, search_path(a.home.as_ref(), &a.path).as_deref(), &env))
+            .flatten();
         match disconnect_env(c, scope, &base, &env, cli.as_deref(), a.write) {
             Ok(RemoveOutcome::NotConfigured) => {
                 if !all {
@@ -612,7 +634,11 @@ fn install(a: InstallArgs) -> Result<bool> {
         return Ok(true);
     }
     let claude_bin = if client == Client::Claude && scope == Scope::User {
-        rigel_mcp::install::find_binary(client, search_path(a.home.as_ref(), &a.path).as_deref())
+        rigel_mcp::install::find_binary_env(
+            client,
+            search_path(a.home.as_ref(), &a.path).as_deref(),
+            &rigel_mcp::install::Env::for_base(&base),
+        )
     } else {
         None
     };
@@ -624,6 +650,16 @@ fn install(a: InstallArgs) -> Result<bool> {
     let out =
         rigel_mcp::install::connect(client, scope, &base, claude_bin.as_deref(), &command, &args)
             .map_err(|e| anyhow::anyhow!(e))?;
+    if !out.changed {
+        println!(
+            "Rigel was already connected; nothing was changed ({})",
+            out.path.display()
+        );
+        if everywhere {
+            println!("This is your user-level config: it applies to every project.");
+        }
+        return Ok(true);
+    }
     match out.via {
         rigel_mcp::install::Via::Cli => {
             println!(
@@ -773,6 +809,31 @@ pub async fn run(args: McpArgs) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_command_keeps_the_path_spelling_of_this_program() {
+        let d = tempfile::tempdir().unwrap();
+        let real = d.path().join("cellar");
+        let bin = d.path().join("bin");
+        let other = d.path().join("other");
+        for p in [&real, &bin, &other] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        std::fs::write(real.join("rigel"), "").unwrap();
+        std::fs::write(other.join("rigel"), "different").unwrap();
+        std::os::unix::fs::symlink(real.join("rigel"), bin.join("rigel")).unwrap();
+        let pv = std::env::join_paths([&other, &bin]).unwrap();
+        let exe = real.join("rigel");
+        // The first `rigel` on PATH that is this file (not the unrelated one before it).
+        assert_eq!(
+            command_for(Some(exe.clone()), Some(&pv)),
+            bin.join("rigel").to_str().unwrap()
+        );
+        // Not on PATH: the running program's own path.
+        assert_eq!(command_for(Some(exe.clone()), None), exe.to_str().unwrap());
+        assert_eq!(command_for(None, None), "rigel");
+    }
 
     fn args(dir: &std::path::Path, client: &str) -> InstallArgs {
         InstallArgs {
