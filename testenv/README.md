@@ -51,6 +51,7 @@ scripts/test-services.sh env       # print the RIGEL_TEST_* variables
 | S3 API | `rustfs/rustfs:1.0.7` | 19000 | `rigelminio` / `rigelminio-secret`, bucket `rigel-test` (created by `s3-setup`) |
 | Loki | `grafana/loki:3.1.1` | 13100 | push `/loki/api/v1/push`, query `/loki/api/v1/query_range` |
 | Jaeger all-in-one | `jaegertracing/all-in-one:1.60.0` | 16686 (query API, UI), 14318 (OTLP/HTTP) | in-memory store |
+| Databricks stand-in | built from `databricks-sim/` (Python + DuckDB) | 18180 | SQL Statement Execution, Jobs and Unity Catalog table APIs; tokens in `databricks-sim/sim.json`; a test double, see [its README](databricks-sim/README.md) |
 | OpenSearch (`full` profile) | `opensearchproject/opensearch:2.16.0` | 19200 | security plugin off; `FULL=1` |
 
 Why RustFS and not MinIO: MinIO's images are no longer published on Docker Hub or quay.io. RustFS

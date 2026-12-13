@@ -1,0 +1,32 @@
+name = "local"
+# The local Databricks stand-in (testenv/databricks-sim, `scripts/test-services.sh up
+# databricks`). Its throwaway tokens are in testenv/databricks-sim/sim.json; supply them like any
+# secret: RIGEL_SECRET_DATABRICKS_TOKEN=sim-validator-token and
+# RIGEL_SECRET_DATABRICKS_RESTRICTED_TOKEN=sim-restricted-token. Use qa.toml for a real workspace.
+
+[[variables]]
+key = "databricks_url"
+value = "http://127.0.0.1:18180"
+description = "databricks-sim on its testenv port."
+
+[[variables]]
+key = "databricks_warehouse_id"
+value = "local-warehouse"
+description = "The only warehouse the stand-in knows."
+
+[[variables]]
+key = "databricks_job_id"
+value = "1001"
+description = "The nightly load job in the stand-in's seed data."
+
+[[variables]]
+key = "databricks_token"
+value = ""
+secret = true
+description = "Token of the validation principal (SELECT only)."
+
+[[variables]]
+key = "databricks_restricted_token"
+value = ""
+secret = true
+description = "Token of a principal that must NOT be able to read the table."

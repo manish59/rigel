@@ -1,0 +1,10 @@
+{
+  "_comment": "Throwaway principals for the local stand-in only. Not real tokens; never reuse them.",
+  "catalogs": ["gxp"],
+  "warehouses": ["local-warehouse"],
+  "principals": {
+    "sim-validator-token": { "name": "validation-sp", "read": ["gxp.*"], "write": [] },
+    "sim-restricted-token": { "name": "no-grants-sp", "read": [], "write": [] },
+    "sim-loader-token": { "name": "etl-sp", "read": ["gxp.*"], "write": ["gxp.raw.*", "gxp.mes.*"] }
+  }
+}
