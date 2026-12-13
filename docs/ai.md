@@ -63,6 +63,8 @@ HTTP and the bearer token is the only protection (put TLS in front of it). Prefe
 | `create_item` | Write one item file (TOML text or a JSON object) into a collection folder, **validated first**. |
 | `update_item` | Replace an existing item file, validated the same way. |
 | `create_cross_test` | Write a cross-service test: a folder of numbered `http` / `db` / `message` / `redis` steps with Python test scripts; `save` passes values to later steps, `expect` checks them. |
+| `create_connection` | Write a connection file (`connections/<family>/<name>.toml`) for a database, broker, object store or log backend, **validated first**: known kind and required fields; literal passwords, tokens and keys, passwords inside URLs and `allow_writes = true` are refused (connections stay read-only; a person makes one writable). Returns the secret names (`*_var`) the user must store. |
+| `test_connection` | Check a connection in an environment without running a statement or sending a message: a database is opened with the stored secrets (connect, log in, ping); brokers, storage and log backends get a TCP reachability check of the addresses in the file (no login). Trusted projects only; the policy's host rules apply. |
 | `validate` | The `rigel validate` report for the project or one file/folder. |
 | `run` | Run an item or folder; one compact entry per step: ok, status, what was sent, failing assertions, output lines, end-to-end timeline; plus `what_this_tests` (the plain-English summary). |
 | `summarize` | What a folder or item tests, in plain English (as `rigel summary`): one line per check, `no check` warnings, `custom logic, review the code` for code it does not recognise. |

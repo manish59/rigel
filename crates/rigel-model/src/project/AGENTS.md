@@ -14,8 +14,9 @@ reviews, edits and runs them.
 - **Check.** `rigel validate .` lists every problem as `file:line` with a fix hint (exit 1 on
   errors). Run with `rigel run collections/<service> -e local`.
 - **MCP.** `rigel mcp` (run from this folder or below; it finds the project like git does)
-  serves `project_overview`, `create_item`, `update_item`, `create_cross_test`, `validate` and
-  `run`. `--trust-project` lets runs use scripts, databases and brokers.
+  serves `project_overview`, `create_connection`, `test_connection`, `create_item`,
+  `update_item`, `create_cross_test`, `validate` and `run`. `--trust-project` lets runs use
+  scripts, databases and brokers.
 
 ## Validation protocols (GxP / SOX, audits)
 

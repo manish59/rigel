@@ -578,6 +578,8 @@ never values; without `--trust`, `run` executes no scripts and reaches no databa
 | `create_item` | Write one item from TOML text (`toml`) or a JSON object (`item`) into `folder`. Validated first. |
 | `update_item` | Replace an existing item by its `path`. |
 | `create_cross_test` | Write a folder of numbered steps (`http`, `db`, `message`, `redis`) with Python scripts; `save: [{var, path}]` passes values to later steps, `expect: [{path, equals}]` checks them. |
+| `create_connection` | Write `connections/<family>/<name>.toml` from `kind` and a `settings` object. Credentials only as `*_var` names; literal secrets, passwords in URLs and `allow_writes` are refused. Returns the secret names the user must set. |
+| `test_connection` | Check a connection in an environment: databases are opened (connect, log in, ping); brokers, storage and log backends get a TCP reachability check. Trusted projects only. |
 | `validate` | The `rigel validate` report. |
 | `run` | Run an item or folder; per step: ok, status, what was sent, failing assertions, output, timeline. |
 
