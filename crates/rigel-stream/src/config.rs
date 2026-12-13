@@ -684,6 +684,21 @@ pub struct OAuthTokenData {
 pub trait TokenProvider: Send + Sync {
     /// Produces a fresh token.
     fn token(&self) -> Result<OAuthTokenData>;
+
+    /// A hash of what decides the tokens this provider hands out (the token or command,
+    /// region, credentials), so clients with different sources are told apart. Only the
+    /// hash leaves; implementations must not return a value in the clear.
+    fn fingerprint(&self) -> u64 {
+        0
+    }
+}
+
+/// Hash of `parts`, in order.
+pub(crate) fn hash_of(parts: &[&str]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    parts.hash(&mut h);
+    h.finish()
 }
 
 pub(crate) fn now_ms() -> i64 {
@@ -695,6 +710,10 @@ pub(crate) fn now_ms() -> i64 {
 struct StaticToken(String);
 
 impl TokenProvider for StaticToken {
+    fn fingerprint(&self) -> u64 {
+        hash_of(&["static", &self.0])
+    }
+
     fn token(&self) -> Result<OAuthTokenData> {
         Ok(OAuthTokenData {
             token: self.0.clone(),
@@ -707,6 +726,10 @@ impl TokenProvider for StaticToken {
 struct CommandToken(String);
 
 impl TokenProvider for CommandToken {
+    fn fingerprint(&self) -> u64 {
+        hash_of(&["command", &self.0])
+    }
+
     fn token(&self) -> Result<OAuthTokenData> {
         let (shell, flag) = if cfg!(windows) {
             ("cmd", "/C")

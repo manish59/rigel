@@ -6,13 +6,14 @@
 //! first. Only the source, never the payload, is written to the report timeline.
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use rigel_engine::single::SendGuard;
 use rigel_queues::Message;
 use serde_json::{Value, json};
 
+use crate::clients::{Client, ClientKey, MessagePool};
 use crate::messages::{
     amqp_config, aws, kafka_profile_with, mqtt_config, nats_config, redis_config, s, secret,
     sqs_client,
@@ -150,7 +151,88 @@ pub(crate) fn endpoints(
 /// Publish kinds supported, for error messages.
 pub(crate) const KINDS: &str = "kafka, sqs, sns, redis, mqtt, amqp, nats, pubsub, servicebus";
 
+/// The pool a publish takes its client from, and the key of this publish's settings.
+pub(crate) struct Lease<'a> {
+    /// Where finished clients wait for the next publish.
+    pub pool: &'a MessagePool,
+    /// Project and environment the clients belong to.
+    pub scope: &'a str,
+    /// This publish took a kept client instead of connecting.
+    reused: std::sync::atomic::AtomicBool,
+}
+
+impl<'a> Lease<'a> {
+    /// A lease over `pool` for clients of `scope`, for one publish.
+    pub fn new(pool: &'a MessagePool, scope: &'a str) -> Self {
+        Self {
+            pool,
+            scope,
+            reused: Default::default(),
+        }
+    }
+
+    /// A kept client for `key` (`pick` says whether it is the right type), else a new one
+    /// from `connect`. The time spent is noted for the run result either way.
+    async fn get<T>(
+        &self,
+        key: Option<&ClientKey>,
+        pick: fn(Client) -> Option<T>,
+        connect: impl std::future::Future<Output = Result<T>>,
+    ) -> Result<T> {
+        if let Some(k) = key
+            && let Some(c) = self.pool.take(k).await
+        {
+            // The key holds the kind, so the type always matches.
+            if let Some(t) = pick(c) {
+                self.reused
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                crate::timing::note(Duration::ZERO, true);
+                return Ok(t);
+            }
+        }
+        let start = Instant::now();
+        self.pool.count_open();
+        let t = connect.await?;
+        crate::timing::note(start.elapsed(), false);
+        Ok(t)
+    }
+
+    /// Hand a client back after a publish that worked (a failed one is dropped).
+    async fn keep(&self, key: Option<ClientKey>, client: Client) {
+        if let Some(k) = key {
+            self.pool.put(k, client).await;
+        }
+    }
+
+    fn key(&self, kind: &'static str, t: &toml::Table) -> ClientKey {
+        ClientKey::new(self.scope, kind, t)
+    }
+}
+
+/// Whether `e` looks like a dropped connection (as opposed to a refusal by the broker).
+fn is_transport_error(e: &anyhow::Error) -> bool {
+    let t = format!("{e:#}").to_ascii_lowercase();
+    [
+        "broken pipe",
+        "connection reset",
+        "connection closed",
+        "closed",
+        "transport",
+        "eof",
+        "timed out",
+        "timeout",
+        "not connected",
+        "refused",
+    ]
+    .iter()
+    .any(|w| t.contains(w))
+}
+
 /// Send one message; the result is the broker's receipt as JSON.
+///
+/// A publish that fails on a kept (reused) client is not retried: the failure may have
+/// come after the broker accepted the message, and a second send would duplicate it. The
+/// kept client is dropped, the next publish connects afresh, and the error says so.
 #[allow(
     clippy::too_many_arguments,
     reason = "the interpolator and environment travel with the call"
@@ -164,6 +246,37 @@ pub(crate) async fn publish(
     guard: Option<&dyn SendGuard>,
     interp: &dyn Fn(&str) -> String,
     env: Option<&str>,
+    lease: &Lease<'_>,
+) -> Result<Value> {
+    let out = publish_kind(kind, target, t, root, p, guard, interp, env, lease).await;
+    match out {
+        Err(e)
+            if lease.reused.load(std::sync::atomic::Ordering::Relaxed)
+                && is_transport_error(&e) =>
+        {
+            Err(e.context(
+                "the connection was reused and had dropped; it was closed and the message was \
+                 not sent again (it may or may not have been accepted): run it again",
+            ))
+        }
+        other => other,
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the interpolator and environment travel with the call"
+)]
+async fn publish_kind(
+    kind: &str,
+    target: &str,
+    t: &toml::Table,
+    root: &Path,
+    p: &Publish,
+    guard: Option<&dyn SendGuard>,
+    interp: &dyn Fn(&str) -> String,
+    env: Option<&str>,
+    lease: &Lease<'_>,
 ) -> Result<Value> {
     if t.get("allow_publish").and_then(toml::Value::as_bool) == Some(false) {
         bail!(
@@ -178,7 +291,7 @@ pub(crate) async fn publish(
         }
     }
     match kind {
-        "kafka" => kafka(target, t, root, p, interp, env).await,
+        "kafka" => kafka(target, t, root, p, interp, env, lease).await,
         "sqs" => {
             let client = sqs_client(t)?;
             let m = rigel_queues::sqs::SqsSend {
@@ -211,39 +324,71 @@ pub(crate) async fn publish(
             Ok(json!({"id": client.publish(&m).await?}))
         }
         "redis" => {
-            let client =
-                rigel_queues::redis_client::RedisClient::connect(&redis_config(t)?).await?;
-            match target.split_once(':') {
-                Some(("channel", name)) => {
-                    let n = client.publish(name, &p.bytes()).await?;
-                    Ok(json!({"receivers": n}))
-                }
-                other => {
-                    let name = match other {
-                        Some(("stream", n)) => n,
-                        _ => target,
-                    };
-                    // An object becomes the entry's fields; anything else one `body` field.
-                    let fields: Vec<(String, Vec<u8>)> = match &p.value {
-                        Value::Object(m) => m
-                            .iter()
-                            .map(|(k, v)| {
-                                let b = match v {
-                                    Value::String(x) => x.clone().into_bytes(),
-                                    o => o.to_string().into_bytes(),
-                                };
-                                (k.clone(), b)
-                            })
-                            .collect(),
-                        _ => vec![("body".to_owned(), p.bytes())],
-                    };
-                    let id = client.xadd(name, None, &fields, None).await?;
-                    Ok(json!({"id": id}))
+            let key = Some(lease.key("redis", t));
+            let client = lease
+                .get(
+                    key.as_ref(),
+                    |c| match c {
+                        Client::Redis(r) => Some(r),
+                        _ => None,
+                    },
+                    async {
+                        rigel_queues::redis_client::RedisClient::connect(&redis_config(t)?).await
+                    },
+                )
+                .await?;
+            let out: Result<Value> = async {
+                match target.split_once(':') {
+                    Some(("channel", name)) => {
+                        let n = client.publish(name, &p.bytes()).await?;
+                        Ok(json!({"receivers": n}))
+                    }
+                    other => {
+                        let name = match other {
+                            Some(("stream", n)) => n,
+                            _ => target,
+                        };
+                        // An object becomes the entry's fields; anything else one `body` field.
+                        let fields: Vec<(String, Vec<u8>)> = match &p.value {
+                            Value::Object(m) => m
+                                .iter()
+                                .map(|(k, v)| {
+                                    let b = match v {
+                                        Value::String(x) => x.clone().into_bytes(),
+                                        o => o.to_string().into_bytes(),
+                                    };
+                                    (k.clone(), b)
+                                })
+                                .collect(),
+                            _ => vec![("body".to_owned(), p.bytes())],
+                        };
+                        let id = client.xadd(name, None, &fields, None).await?;
+                        Ok(json!({"id": id}))
+                    }
                 }
             }
+            .await;
+            if out.is_ok() {
+                lease.keep(key, Client::Redis(client)).await;
+            }
+            out
         }
         "mqtt" => {
-            let client = rigel_messaging::mqtt::MqttClient::connect(&mqtt_config(t)?).await?;
+            // A fixed client id is one session on the broker: a second connection with it
+            // would kick the first, so such a client is never kept.
+            let key = s(t, "client_id").is_none().then(|| lease.key("mqtt", t));
+            let client = lease
+                .get(
+                    key.as_ref(),
+                    |c| match c {
+                        Client::Mqtt(m) => Some(m),
+                        _ => None,
+                    },
+                    async {
+                        Ok(rigel_messaging::mqtt::MqttClient::connect(&mqtt_config(t)?).await?)
+                    },
+                )
+                .await?;
             let qos = p
                 .arg
                 .get("qos")
@@ -256,10 +401,23 @@ pub(crate) async fn publish(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             client.publish(target, p.bytes(), qos, retain).await?;
+            lease.keep(key, Client::Mqtt(client)).await;
             Ok(json!({"ok": true}))
         }
         "amqp" => {
-            let client = rigel_messaging::amqp::AmqpClient::connect(&amqp_config(t)?).await?;
+            let key = Some(lease.key("amqp", t));
+            let client = lease
+                .get(
+                    key.as_ref(),
+                    |c| match c {
+                        Client::Amqp(a) => Some(a),
+                        _ => None,
+                    },
+                    async {
+                        Ok(rigel_messaging::amqp::AmqpClient::connect(&amqp_config(t)?).await?)
+                    },
+                )
+                .await?;
             let spec = rigel_messaging::amqp::AmqpPublish {
                 exchange: p.opt_str("exchange").unwrap_or_default(),
                 routing_key: target.to_owned(),
@@ -271,13 +429,27 @@ pub(crate) async fn publish(
                 ..Default::default()
             };
             client.publish(&spec, &p.bytes()).await?;
+            lease.keep(key, Client::Amqp(client)).await;
             Ok(json!({"ok": true}))
         }
         "nats" => {
-            let client = rigel_messaging::nats::NatsClient::connect(&nats_config(t)?).await?;
+            let key = Some(lease.key("nats", t));
+            let client = lease
+                .get(
+                    key.as_ref(),
+                    |c| match c {
+                        Client::Nats(n) => Some(n),
+                        _ => None,
+                    },
+                    async {
+                        Ok(rigel_messaging::nats::NatsClient::connect(&nats_config(t)?).await?)
+                    },
+                )
+                .await?;
             client
                 .publish(target, p.opt_str("reply").as_deref(), &p.headers, p.bytes())
                 .await?;
+            lease.keep(key, Client::Nats(client)).await;
             Ok(json!({"ok": true}))
         }
         "pubsub" => {
@@ -381,11 +553,12 @@ async fn kafka(
     p: &Publish,
     interp: &dyn Fn(&str) -> String,
     env: Option<&str>,
+    lease: &Lease<'_>,
 ) -> Result<Value> {
     use rigel_stream::StreamClient;
     let value = kafka_value(t, root, p, interp, env).await?;
     let spec = kafka_spec(topic, p, value);
-    let client = rigel_stream::kafka::KafkaClient::with_trust(
+    let built = rigel_stream::kafka::KafkaClient::with_trust(
         &kafka_profile_with(t, root, interp, env)?,
         // The engine runs these steps only for trusted workspaces, where weakened TLS is
         // honoured as it is for HTTP (`verify_tls = false`); token commands stay off.
@@ -394,9 +567,27 @@ async fn kafka(
             allow_insecure_properties: true,
         },
     )?;
+    // The key is a hash of every librdkafka setting the profile resolved to.
+    let key = Some(ClientKey::with_fingerprint(
+        lease.scope,
+        "kafka",
+        built.fingerprint(),
+    ));
+    let client = lease
+        .get(
+            key.as_ref(),
+            |c| match c {
+                Client::Kafka(k) => Some(k),
+                _ => None,
+            },
+            // `localhost` is tried on every address it resolves to, and a failure names them.
+            built.settle_localhost(),
+        )
+        .await?;
     let summary = tokio::time::timeout(Duration::from_secs(30), client.produce(spec))
         .await
         .map_err(|_| anyhow!("kafka produce timed out"))??;
+    lease.keep(key, Client::Kafka(client)).await;
     let r = summary
         .first
         .context("broker returned no delivery report")?;
@@ -415,4 +606,72 @@ pub(crate) fn to_sink(
     sink.try_send(m)
         .map_err(|e| anyhow!("in-process sink `{name}` is not accepting messages: {e}"))?;
     Ok(json!({"ok": true}))
+}
+
+#[cfg(test)]
+mod lease_tests {
+    use super::*;
+
+    fn kafka_client() -> rigel_stream::kafka::KafkaClient {
+        let p = rigel_stream::config::KafkaProfile {
+            brokers: "127.0.0.1:1".into(),
+            ..Default::default()
+        };
+        rigel_stream::kafka::KafkaClient::new(&p).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_kept_client_is_taken_instead_of_connecting() {
+        let pool = MessagePool::new();
+        let lease = Lease::new(&pool, "p|dev");
+        let key = ClientKey::with_fingerprint("p|dev", "kafka", 7);
+        let pick: fn(Client) -> Option<rigel_stream::kafka::KafkaClient> = |c| match c {
+            Client::Kafka(k) => Some(k),
+            _ => None,
+        };
+        // Nothing kept: connects, and the connect is noted.
+        let (first, note) =
+            crate::timing::scoped(lease.get(Some(&key), pick, async { Ok(kafka_client()) })).await;
+        let k = first.unwrap();
+        assert!(!note.unwrap().reused);
+        assert_eq!(pool.opened(), 1);
+        lease.keep(Some(key.clone()), Client::Kafka(k)).await;
+        // Kept: the connect future is never run.
+        let (second, note) = crate::timing::scoped(lease.get(Some(&key), pick, async {
+            Err(anyhow!("must not connect again"))
+        }))
+        .await;
+        assert!(second.is_ok());
+        assert!(note.unwrap().reused);
+        assert_eq!((pool.opened(), pool.reused()), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_failed_publish_on_a_reused_client_is_not_retried_and_says_so() {
+        let pool = MessagePool::new();
+        let key = ClientKey::with_fingerprint("s", "kafka", 1);
+        pool.put(key.clone(), Client::Kafka(kafka_client())).await;
+        let lease = Lease::new(&pool, "s");
+        let pick: fn(Client) -> Option<rigel_stream::kafka::KafkaClient> = |c| match c {
+            Client::Kafka(k) => Some(k),
+            _ => None,
+        };
+        let _ = lease
+            .get(Some(&key), pick, async { Err(anyhow!("unused")) })
+            .await
+            .unwrap();
+        assert!(lease.reused.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(is_transport_error(&anyhow!("Broken pipe (os error 32)")));
+        assert!(!is_transport_error(&anyhow!(
+            "WRONGTYPE Operation against a key"
+        )));
+    }
+
+    #[tokio::test]
+    async fn a_publish_without_a_key_never_keeps_its_client() {
+        let pool = MessagePool::new();
+        let lease = Lease::new(&pool, "s");
+        lease.keep(None, Client::Kafka(kafka_client())).await;
+        assert_eq!(pool.idle_count(), 0);
+    }
 }

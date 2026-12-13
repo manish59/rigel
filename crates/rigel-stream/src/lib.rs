@@ -4,6 +4,7 @@
 pub mod config;
 pub mod filter;
 pub mod kafka;
+pub mod localhost;
 pub mod msk_iam;
 pub mod pipeline;
 pub mod registry;

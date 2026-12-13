@@ -290,10 +290,36 @@ fn db_pool() -> &'static Arc<rigel_hubs::DbPool> {
     P.get_or_init(rigel_hubs::DbPool::new)
 }
 
-/// Close the session's idle database connections (the project closed). Connections a run
-/// is using are not touched; they go back to the pool, or close, when that run ends.
+/// The publish clients (Redis, MQTT, AMQP, NATS, Kafka producers) of this session.
+fn message_pool() -> &'static Arc<rigel_hubs::MessagePool> {
+    static P: OnceLock<Arc<rigel_hubs::MessagePool>> = OnceLock::new();
+    P.get_or_init(rigel_hubs::MessagePool::new)
+}
+
+/// Start (once) the timer that closes idle connections past their limit, so nothing stays
+/// open long after the last run.
+fn start_sweeper() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        runtime().spawn(async {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
+            loop {
+                tick.tick().await;
+                db_pool().sweep().await;
+                message_pool().sweep().await;
+            }
+        });
+    });
+}
+
+/// Close the session's idle database connections and publish clients (the project closed).
+/// Connections a run is using are not touched; they go back to the pool, or close, when
+/// that run ends.
 pub fn evict_hubs() {
-    runtime().spawn(async { db_pool().close_idle().await });
+    runtime().spawn(async {
+        db_pool().close_idle().await;
+        message_pool().close_idle().await;
+    });
 }
 
 impl Hubs {
@@ -330,6 +356,17 @@ impl Hubs {
         if let Some(h) = &db {
             h.use_pool(db_pool().clone());
         }
+        if let Some(h) = &messages {
+            h.use_pool(message_pool().clone());
+        }
+        start_sweeper();
+        // A run in another project or environment closes what the last one left open: the
+        // old connections would only sit there until their idle time ends.
+        let scope = rigel_hubs::session_scope(root, environment.map(|e| e.name.as_str()));
+        runtime().spawn(async move {
+            db_pool().evict_other_than(&scope).await;
+            message_pool().evict_other_than(&scope).await;
+        });
         Self { db, messages }
     }
 
