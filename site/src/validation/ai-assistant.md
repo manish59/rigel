@@ -17,7 +17,7 @@ The install script (`install.sh`, `install.ps1`) offers this at the end of the i
 when it finds an assistant: it asks once, and only edits the other tool's config if you
 answer yes (or pass `--with-mcp`; `--no-mcp` skips the question). It never turns on
 `--trust` or `--allow-agent-writes`. Uninstalling Rigel with the script removes the entries
-again; with an MSI, run the `uninstall` line first. Only the `rigel` entry is touched.
+again; with an MSI, run the `uninstall` line first. Only the `rigel` entry is touched. For Claude Code the change is made with its own `claude mcp add` / `claude mcp remove` when `claude` is installed, because its config file is live state. Do not run these commands with `sudo`: the scripts skip the question when run as root or in CI.
 
 ## Install one assistant
 
@@ -32,7 +32,7 @@ it first; with `--write` it merges the entry into the file and prints the full p
 | Cursor | `rigel mcp install --client cursor` | `.cursor/mcp.json` (`--scope user`: `~/.cursor/mcp.json`) | this project |
 | Codex CLI | `rigel mcp install --client codex` | `~/.codex/config.toml` (`--scope project`: `.codex/config.toml`) | every project |
 | GitHub Copilot CLI | `rigel mcp install --client copilot` | `~/.copilot/mcp-config.json` | every project |
-| Antigravity | `rigel mcp install --client antigravity` | `~/.gemini/config/mcp_config.json` (`--scope project`: `.agents/mcp_config.json`) | every project |
+| Antigravity (not part of `--client all`: its docs name this file, but the IDE may read another one; check "Copy Config File Path" in its MCP Servers screen) | `rigel mcp install --client antigravity` | `~/.gemini/config/mcp_config.json` (`--scope project`: `.agents/mcp_config.json`) | every project |
 | Any other client | `rigel mcp install --client generic` | nothing: prints the command | - |
 
 A file in your home folder (Codex, Copilot CLI, Antigravity) applies to every project, so you

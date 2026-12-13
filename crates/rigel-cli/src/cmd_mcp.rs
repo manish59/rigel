@@ -89,12 +89,17 @@ pub struct UninstallArgs {
     /// `project` or `user`. Default: user for `all`, else the assistant's usual place.
     #[arg(long, value_name = "SCOPE")]
     scope: Option<String>,
-    /// Actually edit the files (without it, only shows what would be removed).
+    /// Actually edit the files (without it, only shows what would be removed). Removes any
+    /// entry named `rigel` that runs `rigel mcp ...`, including one a person added by hand
+    /// or with `--trust` / `--allow-agent-writes`; an entry that runs something else is kept.
     #[arg(long)]
     write: bool,
     /// Home folder (tests only).
     #[arg(skip)]
     home: Option<PathBuf>,
+    /// PATH to search for programs (tests only; used when `home` is set).
+    #[arg(skip)]
+    path: Option<std::ffi::OsString>,
 }
 
 #[derive(clap::Args)]
@@ -234,9 +239,39 @@ fn search_path(
     }
 }
 
+/// The program Claude Code is told to start: this running `rigel`, by absolute path, so the
+/// entry works even when the folder is not on Claude's `PATH`.
+fn claude_command() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.to_str().map(str::to_owned))
+        .unwrap_or_else(|| "rigel".to_owned())
+}
+
+/// Connect one detected assistant: through the `claude` program for Claude Code's user-level
+/// file, otherwise by editing its config file.
+fn connect_one(
+    d: &rigel_mcp::install::Detected,
+    scope: rigel_mcp::install::Scope,
+    base: &std::path::Path,
+    env: &rigel_mcp::install::Env,
+    args: &[String],
+) -> std::result::Result<rigel_mcp::install::ConnectOutcome, String> {
+    use rigel_mcp::install::{Client, Scope};
+    let cli = (d.client == Client::Claude && scope == Scope::User)
+        .then(|| d.binary.clone())
+        .flatten();
+    let cmd = if cli.is_some() {
+        claude_command()
+    } else {
+        "rigel".to_owned()
+    };
+    rigel_mcp::install::connect_env(d.client, scope, base, env, cli.as_deref(), &cmd, args)
+}
+
 /// `install --client all`: connect every assistant found on this machine.
 fn install_all(a: &InstallArgs) -> Result<bool> {
-    use rigel_mcp::install::{Scope, Status, detect, install_write, status};
+    use rigel_mcp::install::{Env, Scope, Status, detect_env, status_env};
     let scope = parse_scope(a.scope.as_deref())?.unwrap_or(Scope::User);
     if a.trust && scope == Scope::User {
         bail!(
@@ -255,7 +290,8 @@ fn install_all(a: &InstallArgs) -> Result<bool> {
     let home = scope_base(Scope::User, &a.project, a.home.as_ref())?;
     let base = scope_base(scope, &a.project, a.home.as_ref())?;
     let path_var = search_path(a.home.as_ref(), &a.path);
-    let found: Vec<_> = detect(&home, path_var.as_deref())
+    let env = Env::for_base(&home);
+    let found: Vec<_> = detect_env(&env, path_var.as_deref())
         .into_iter()
         .filter(|d| d.installed)
         .collect();
@@ -268,11 +304,19 @@ fn install_all(a: &InstallArgs) -> Result<bool> {
     for d in found {
         let c = d.client;
         let label = c.label();
+        if !c.auto_connect() {
+            println!(
+                "{label}: not connected automatically (its config location is not certain); \
+                 use `rigel mcp install --client {}` to do it explicitly",
+                c.name()
+            );
+            continue;
+        }
         if c.config_path(scope).is_none() {
             println!("{label}: has no config file at that scope; skipped");
             continue;
         }
-        match status(c, scope, &base) {
+        match status_env(c, scope, &base, &env) {
             Status::Configured { .. } => println!("{label}: already connected"),
             Status::ConfiguredOther { .. } => {
                 println!("{label}: has a `rigel` entry that runs something else; left alone");
@@ -282,10 +326,13 @@ fn install_all(a: &InstallArgs) -> Result<bool> {
                 eprintln!("{label}: {why}. Nothing was changed.");
             }
             Status::NotConfigured if !a.write => println!("{label}: would be connected"),
-            Status::NotConfigured => match install_write(c, scope, &base, "rigel", &args) {
-                Ok(p) => {
+            Status::NotConfigured => match connect_one(&d, scope, &base, &env, &args) {
+                Ok(o) => {
                     wrote = true;
-                    println!("{label}: connected ({})", p.display());
+                    println!("{label}: connected ({})", o.path.display());
+                    if let Some(n) = o.note {
+                        eprintln!("note: {n}");
+                    }
                 }
                 Err(e) => {
                     ok = false;
@@ -319,9 +366,10 @@ fn state_cell(s: &rigel_mcp::install::Status) -> String {
 }
 
 fn mcp_status(a: StatusArgs) -> Result<bool> {
-    use rigel_mcp::install::{Client, Scope, Status, detect, status};
+    use rigel_mcp::install::{Client, Env, Scope, Status, detect_env, status_env};
     let home = scope_base(Scope::User, &a.project, a.home.as_ref())?;
     let path_var = search_path(a.home.as_ref(), &a.path);
+    let env = Env::for_base(&home);
     let only = match a.client.as_deref() {
         None | Some("all") => None,
         Some(c) => Some(parse_client(c)?),
@@ -330,13 +378,16 @@ fn mcp_status(a: StatusArgs) -> Result<bool> {
         bail!("generic has no config file to check");
     }
     let project = rigel_model::portable::canonicalize(&a.project).ok();
-    let detected: Vec<_> = detect(&home, path_var.as_deref())
+    let detected: Vec<_> = detect_env(&env, path_var.as_deref())
         .into_iter()
         .filter(|d| only.is_none_or(|c| d.client == c))
         .collect();
     if a.porcelain {
-        for d in detected.iter().filter(|d| d.installed) {
-            let state = match status(d.client, Scope::User, &home) {
+        for d in detected
+            .iter()
+            .filter(|d| d.installed && d.client.auto_connect())
+        {
+            let state = match status_env(d.client, Scope::User, &home, &env) {
                 Status::NotConfigured => "not-connected",
                 Status::Configured { .. } => "connected",
                 Status::ConfiguredOther { .. } => "other",
@@ -350,12 +401,12 @@ fn mcp_status(a: StatusArgs) -> Result<bool> {
         .iter()
         .map(|d| {
             let user = if d.client.config_path(Scope::User).is_some() {
-                state_cell(&status(d.client, Scope::User, &home))
+                state_cell(&status_env(d.client, Scope::User, &home, &env))
             } else {
                 "-".into()
             };
             let proj = match (&project, d.client.config_path(Scope::Project)) {
-                (Some(p), Some(_)) => state_cell(&status(d.client, Scope::Project, p)),
+                (Some(p), Some(_)) => state_cell(&status_env(d.client, Scope::Project, p, &env)),
                 _ => "-".into(),
             };
             [
@@ -393,7 +444,7 @@ fn mcp_status(a: StatusArgs) -> Result<bool> {
         line([&r[0], &r[1], &r[2], &r[3]]);
     }
     for d in &detected {
-        if let Status::Unreadable(why) = status(d.client, Scope::User, &home) {
+        if let Status::Unreadable(why) = status_env(d.client, Scope::User, &home, &env) {
             eprintln!("{}: {why}", d.client.label());
         }
     }
@@ -407,7 +458,7 @@ fn mcp_status(a: StatusArgs) -> Result<bool> {
 }
 
 fn uninstall(a: UninstallArgs) -> Result<bool> {
-    use rigel_mcp::install::{Client, RemoveOutcome, Scope, remove};
+    use rigel_mcp::install::{Client, Env, RemoveOutcome, Scope, disconnect_env, find_binary};
     let all = a.client.trim().eq_ignore_ascii_case("all");
     let clients: Vec<Client> = if all {
         Client::ALL.to_vec()
@@ -432,7 +483,11 @@ fn uninstall(a: UninstallArgs) -> Result<bool> {
         }
         let base = scope_base(scope, &a.project, a.home.as_ref())?;
         let label = c.label();
-        match remove(c, scope, &base, a.write) {
+        let cli = (c == Client::Claude && scope == Scope::User)
+            .then(|| find_binary(c, search_path(a.home.as_ref(), &a.path).as_deref()))
+            .flatten();
+        let env = Env::for_base(&base);
+        match disconnect_env(c, scope, &base, &env, cli.as_deref(), a.write) {
             Ok(RemoveOutcome::NotConfigured) => {
                 if !all {
                     println!("{label}: Rigel is not connected; nothing to remove");
@@ -508,7 +563,7 @@ fn install(a: InstallArgs) -> Result<bool> {
         );
         return Ok(true);
     }
-    let Some(rel_path) = client.config_path(scope) else {
+    if client.config_path(scope).is_none() {
         bail!(
             "{} has no {} config file; use --scope {}",
             a.client,
@@ -523,7 +578,7 @@ fn install(a: InstallArgs) -> Result<bool> {
                 "user"
             }
         );
-    };
+    }
     let base = match scope {
         Scope::Project => rigel_model::portable::canonicalize(&a.project)
             .map_err(|e| anyhow::anyhow!("cannot open {}: {e}", a.project.display()))?,
@@ -533,11 +588,9 @@ fn install(a: InstallArgs) -> Result<bool> {
             .or_else(home_dir)
             .ok_or_else(|| anyhow::anyhow!("cannot find your home folder (HOME is not set)"))?,
     };
-    let mut target = rel_path.split('/').fold(base.clone(), |p, s| p.join(s));
     // A symlinked config file (dotfiles managers) is written through to its real file.
-    if let Ok(real) = rigel_model::portable::canonicalize(&target) {
-        target = real;
-    }
+    let target = rigel_mcp::install::config_file(client, scope, &base)
+        .ok_or_else(|| anyhow::anyhow!("no config file for {}", a.client))?;
     let everywhere = scope == Scope::User;
     if !a.write {
         println!(
@@ -558,9 +611,31 @@ fn install(a: InstallArgs) -> Result<bool> {
         }
         return Ok(true);
     }
-    let target = rigel_mcp::install::install_write(client, scope, &base, command, &args)
-        .map_err(|e| anyhow::anyhow!(e))?;
-    println!("wrote {}", target.display());
+    let claude_bin = if client == Client::Claude && scope == Scope::User {
+        rigel_mcp::install::find_binary(client, search_path(a.home.as_ref(), &a.path).as_deref())
+    } else {
+        None
+    };
+    let command = if claude_bin.is_some() {
+        claude_command()
+    } else {
+        command.to_owned()
+    };
+    let out =
+        rigel_mcp::install::connect(client, scope, &base, claude_bin.as_deref(), &command, &args)
+            .map_err(|e| anyhow::anyhow!(e))?;
+    match out.via {
+        rigel_mcp::install::Via::Cli => {
+            println!(
+                "connected through `claude mcp add` ({})",
+                out.path.display()
+            );
+        }
+        rigel_mcp::install::Via::File => println!("wrote {}", out.path.display()),
+    }
+    if let Some(n) = &out.note {
+        eprintln!("note: {n}");
+    }
     if everywhere {
         println!("This is your user-level config: it applies to every project, not only this one.");
     }
@@ -799,6 +874,7 @@ mod tests {
             scope: None,
             write,
             home: Some(home.clone()),
+            path: None,
         };
         assert!(uninstall(un(false)).unwrap());
         assert!(read_json(&home.join(".cursor/mcp.json"))["mcpServers"]["rigel"].is_object());
@@ -808,6 +884,64 @@ mod tests {
             std::fs::read_to_string(home.join(".codex/config.toml")).unwrap(),
             "model = \"m\"\n"
         );
+    }
+
+    #[test]
+    fn all_skips_antigravity_and_single_install_keeps_another_rigel_entry() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        std::fs::create_dir_all(home.join(".gemini/antigravity")).unwrap();
+        std::fs::create_dir_all(home.join(".cursor")).unwrap();
+        assert!(install(args(d.path(), "all")).unwrap());
+        assert!(home.join(".cursor/mcp.json").is_file());
+        assert!(!home.join(".gemini/config/mcp_config.json").exists());
+        // An explicit request still works for Antigravity.
+        install(args(d.path(), "antigravity")).unwrap();
+        assert!(home.join(".gemini/config/mcp_config.json").is_file());
+        // A `rigel` entry that runs something else is never overwritten.
+        let c = home.join(".copilot/mcp-config.json");
+        std::fs::create_dir_all(c.parent().unwrap()).unwrap();
+        let text = r#"{"mcpServers":{"rigel":{"command":"node","args":["x"]}}}"#;
+        std::fs::write(&c, text).unwrap();
+        let e = install(args(d.path(), "copilot")).unwrap_err().to_string();
+        assert!(e.contains("will not replace"), "{e}");
+        assert_eq!(std::fs::read_to_string(&c).unwrap(), text);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn all_and_uninstall_use_the_claude_program_when_it_is_on_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        let bin = d.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let script = bin.join("claude");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho \"$@\" >> \"$HOME/args.log\"\ncase \"$2\" in\n  add) printf '{\"mcpServers\":{\"rigel\":{\"command\":\"rigel\",\"args\":[\"mcp\"]}}}' > \"$HOME/.claude.json\" ;;\n  remove) echo '{\"mcpServers\":{}}' > \"$HOME/.claude.json\" ;;\nesac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut a = args(d.path(), "all");
+        a.path = Some(bin.clone().into_os_string());
+        assert!(install(a).unwrap());
+        let log = std::fs::read_to_string(home.join("args.log")).unwrap();
+        assert!(log.starts_with("mcp add --scope user rigel -- "), "{log}");
+        assert!(read_json(&home.join(".claude.json"))["mcpServers"]["rigel"].is_object());
+        let un = UninstallArgs {
+            client: "claude".into(),
+            project: d.path().to_owned(),
+            scope: Some("user".into()),
+            write: true,
+            home: Some(home.clone()),
+            path: Some(bin.into_os_string()),
+        };
+        assert!(uninstall(un).unwrap());
+        let log = std::fs::read_to_string(home.join("args.log")).unwrap();
+        assert!(log.contains("mcp remove --scope user rigel"), "{log}");
+        assert!(read_json(&home.join(".claude.json"))["mcpServers"]["rigel"].is_null());
     }
 
     #[test]

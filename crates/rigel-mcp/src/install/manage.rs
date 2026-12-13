@@ -1,15 +1,25 @@
 //! Looking at, writing and removing Rigel's entry in AI assistants' config files: which
 //! assistants are installed ([`detect`]), whether Rigel is connected ([`status`]), connecting
-//! ([`install_write`]) and disconnecting ([`remove`]).
+//! ([`connect`], [`install_write`]) and disconnecting ([`disconnect`], [`remove`]).
 //!
 //! Every function takes the folders it works in as arguments (`base` is the project folder for
 //! [`Scope::Project`] and the home folder for [`Scope::User`]), so tests use temp folders and
-//! never touch the real home. Nothing here starts a process or uses the network. Only the
-//! `rigel` entry is ever added or removed; every other server and key is kept, a symlinked file
-//! is written through, and a file keeps its permissions.
+//! never touch the real home. Environment overrides (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
+//! `XDG_CONFIG_HOME`, `APPDATA`) travel in an [`Env`]; the short names use the process
+//! environment only when `base` is the real home folder, the `*_env` names take it explicitly.
+//!
+//! No network is used and no shell is involved. The only process ever started is the
+//! `claude` program, for [`connect`] and [`disconnect`] of Claude Code's user-level config
+//! (its `~/.claude.json` is a live state file that a running session rewrites, so Claude's own
+//! `claude mcp add|remove` does the edit); it is run with an argument list, a time limit and
+//! captured stderr. Without `claude` the file is edited directly and the outcome says so.
+//! Only the `rigel` entry is ever added or removed; every other server and key is kept, a
+//! symlinked file is written through, a dangling symlink is refused, and a file keeps its
+//! permissions (and is refused when it belongs to another user).
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -64,21 +74,162 @@ pub enum RemoveOutcome {
     WouldRemove(PathBuf),
 }
 
-/// The user's home folder (`HOME`, else `USERPROFILE`).
-pub fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .filter(|h| !h.is_empty())
+/// How [`connect`] made the change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Via {
+    /// Through the assistant's own command (`claude mcp add`).
+    Cli,
+    /// By editing the config file.
+    File,
+}
+
+/// What [`connect`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectOutcome {
+    /// How the entry was added.
+    pub via: Via,
+    /// The config file that now holds the entry.
+    pub path: PathBuf,
+    /// Something the user should know (for example that `claude` was not found and the file
+    /// was edited directly, or that Rigel was already connected).
+    pub note: Option<String>,
+}
+
+/// Environment values that move an assistant's config file. Pass it explicitly so tests never
+/// read the real environment.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Env {
+    /// The home folder.
+    pub home: PathBuf,
+    /// `%APPDATA%` (Windows; VS Code's user folder).
+    pub appdata: Option<PathBuf>,
+    /// `XDG_CONFIG_HOME` (Linux; VS Code's user folder).
+    pub xdg_config_home: Option<PathBuf>,
+    /// `CODEX_HOME` (Codex's folder instead of `~/.codex`).
+    pub codex_home: Option<PathBuf>,
+    /// `CLAUDE_CONFIG_DIR` (Claude Code's folder instead of the home folder).
+    pub claude_config_dir: Option<PathBuf>,
+}
+
+fn env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
+}
+
+impl Env {
+    /// `home` with no overrides.
+    pub fn bare(home: &Path) -> Self {
+        Self {
+            home: home.to_path_buf(),
+            ..Self::default()
+        }
+    }
+
+    /// `home` with the overrides found in this process's environment.
+    pub fn from_process(home: &Path) -> Self {
+        Self {
+            home: home.to_path_buf(),
+            appdata: env_path("APPDATA"),
+            xdg_config_home: env_path("XDG_CONFIG_HOME"),
+            codex_home: env_path("CODEX_HOME"),
+            claude_config_dir: env_path("CLAUDE_CONFIG_DIR"),
+        }
+    }
+
+    /// Process overrides when `base` is the real home folder, none otherwise (a temp folder in
+    /// a test is never affected by the developer's environment).
+    pub fn for_base(base: &Path) -> Self {
+        let real = home_dir().is_some_and(|h| {
+            h == base
+                || matches!(
+                    (
+                        rigel_model::portable::canonicalize(&h),
+                        rigel_model::portable::canonicalize(base)
+                    ),
+                    (Ok(a), Ok(b)) if a == b
+                )
+        });
+        if real {
+            Self::from_process(base)
+        } else {
+            Self::bare(base)
+        }
+    }
+}
+
+/// The user's home folder (`USERPROFILE`, else `HOME` on Windows; `HOME`, else `USERPROFILE`
+/// elsewhere).
+pub fn home_dir() -> Option<PathBuf> {
+    let (first, second) = if cfg!(windows) {
+        ("USERPROFILE", "HOME")
+    } else {
+        ("HOME", "USERPROFILE")
+    };
+    env_path(first).or_else(|| env_path(second))
+}
+
+fn join_rel(base: &Path, rel: &str) -> PathBuf {
+    rel.split('/').fold(base.to_path_buf(), |p, s| p.join(s))
+}
+
+/// The user-level config file of `client` (before symlinks are resolved), honouring `env`.
+/// `None` when the client has none.
+pub fn user_config_path(client: Client, env: &Env) -> Option<PathBuf> {
+    let rel = client.config_path(Scope::User)?;
+    Some(match client {
+        Client::Claude => match &env.claude_config_dir {
+            Some(d) => d.join(".claude.json"),
+            None => join_rel(&env.home, rel),
+        },
+        Client::Codex => match &env.codex_home {
+            Some(d) => d.join("config.toml"),
+            None => join_rel(&env.home, rel),
+        },
+        Client::Vscode if cfg!(windows) => env
+            .appdata
+            .clone()
+            .unwrap_or_else(|| env.home.join("AppData").join("Roaming"))
+            .join("Code")
+            .join("User")
+            .join("mcp.json"),
+        Client::Vscode if !cfg!(target_os = "macos") => env
+            .xdg_config_home
+            .clone()
+            .unwrap_or_else(|| env.home.join(".config"))
+            .join("Code")
+            .join("User")
+            .join("mcp.json"),
+        _ => join_rel(&env.home, rel),
+    })
 }
 
 /// The config file of `client` at `scope` under `base` (the project folder for project scope,
 /// the home folder for user scope). A symlinked file is resolved to its real path. `None` when
 /// the client has no file at that scope.
 pub fn config_file(client: Client, scope: Scope, base: &Path) -> Option<PathBuf> {
-    let rel = client.config_path(scope)?;
-    let target = rel.split('/').fold(base.to_path_buf(), |p, s| p.join(s));
+    config_file_env(client, scope, base, &Env::for_base(base))
+}
+
+/// [`config_file`] with explicit environment overrides (used for user scope).
+pub fn config_file_env(client: Client, scope: Scope, base: &Path, env: &Env) -> Option<PathBuf> {
+    let target = match scope {
+        Scope::User => user_config_path(client, env)?,
+        Scope::Project => join_rel(base, client.config_path(scope)?),
+    };
     Some(rigel_model::portable::canonicalize(&target).unwrap_or(target))
+}
+
+/// Refuses a path that is still a symlink after resolution (its target does not exist).
+fn check_not_dangling(path: &Path) -> Result<(), String> {
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(format!(
+            "{} is a symlink whose target does not exist; fix or remove the link, then run \
+             this again. Nothing was changed.",
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 /// The program names and home-relative paths that show an assistant is installed.
@@ -93,7 +244,7 @@ fn markers(client: Client) -> (&'static [&'static str], &'static [&'static str])
         Client::Cursor => (&["cursor"], &[".cursor"]),
         Client::Codex => (&["codex"], &[".codex"]),
         Client::Copilot => (&["copilot"], &[".copilot"]),
-        Client::Antigravity => (&["antigravity"], &[".gemini/antigravity", ".gemini/config"]),
+        Client::Antigravity => (&["antigravity"], &[".gemini/antigravity"]),
         Client::Generic => (&[], &[]),
     }
 }
@@ -115,34 +266,49 @@ fn find_on_path(name: &str, path_var: &OsStr) -> Option<PathBuf> {
     None
 }
 
+/// The program of `client` on `path_var` (for example `claude`), if any.
+pub fn find_binary(client: Client, path_var: Option<&OsStr>) -> Option<PathBuf> {
+    let pv = path_var?;
+    markers(client).0.iter().find_map(|b| find_on_path(b, pv))
+}
+
 /// Which assistants are installed, judged from files only: a program on `path_var` or a config
 /// folder under `home`. One entry per client in [`Client::ALL`] order.
 pub fn detect(home: &Path, path_var: Option<&OsStr>) -> Vec<Detected> {
+    detect_env(&Env::for_base(home), path_var)
+}
+
+/// [`detect`] with explicit environment overrides.
+pub fn detect_env(env: &Env, path_var: Option<&OsStr>) -> Vec<Detected> {
     Client::ALL
         .iter()
         .map(|&client| {
-            let (bins, dirs) = markers(client);
-            let binary = path_var.and_then(|pv| bins.iter().find_map(|b| find_on_path(b, pv)));
-            let marker = dirs.iter().any(|d| {
-                d.split('/')
-                    .fold(home.to_path_buf(), |p, s| p.join(s))
-                    .exists()
-            });
+            let (_, dirs) = markers(client);
+            let binary = find_binary(client, path_var);
+            let mut marker = dirs.iter().any(|d| join_rel(&env.home, d).exists());
+            marker |= match client {
+                Client::Claude => env.claude_config_dir.as_ref().is_some_and(|d| d.exists()),
+                Client::Codex => env.codex_home.as_ref().is_some_and(|d| d.exists()),
+                _ => false,
+            };
             Detected {
                 client,
                 installed: binary.is_some() || marker,
                 binary,
-                user_config: config_file(client, Scope::User, home),
+                user_config: config_file_env(client, Scope::User, &env.home, env),
             }
         })
         .collect()
 }
 
-/// [`detect`] for this machine: the real home folder and `PATH`. Without a home folder only
-/// programs on `PATH` are found.
+/// [`detect`] for this machine: the real home folder, process environment and `PATH`. Without
+/// a home folder only programs on `PATH` are found.
 pub fn detect_system() -> Vec<Detected> {
     let home = home_dir().unwrap_or_default();
-    detect(&home, std::env::var_os("PATH").as_deref())
+    detect_env(
+        &Env::from_process(&home),
+        std::env::var_os("PATH").as_deref(),
+    )
 }
 
 fn read_existing(path: &Path) -> Result<Option<String>, String> {
@@ -236,9 +402,17 @@ fn is_ours(command: &str, args: &[String]) -> bool {
 /// Whether Rigel is connected to `client` at `scope`. Read-only; a missing file is
 /// [`Status::NotConfigured`].
 pub fn status(client: Client, scope: Scope, base: &Path) -> Status {
-    let Some(path) = config_file(client, scope, base) else {
+    status_env(client, scope, base, &Env::for_base(base))
+}
+
+/// [`status`] with explicit environment overrides.
+pub fn status_env(client: Client, scope: Scope, base: &Path, env: &Env) -> Status {
+    let Some(path) = config_file_env(client, scope, base, env) else {
         return Status::NotConfigured;
     };
+    if let Err(e) = check_not_dangling(&path) {
+        return Status::Unreadable(e);
+    }
     let text = match read_existing(&path) {
         Ok(Some(t)) => t,
         Ok(None) => return Status::NotConfigured,
@@ -254,13 +428,33 @@ pub fn status(client: Client, scope: Scope, base: &Path) -> Status {
     }
 }
 
+/// Refuses to continue when the temp file and the file it replaces have different owners (the
+/// command was run with `sudo`, which would leave a root-owned file in the user's home).
+#[cfg(unix)]
+fn check_same_owner(tmp_uid: u32, target_uid: u32, target: &Path) -> Result<(), String> {
+    if tmp_uid == target_uid {
+        return Ok(());
+    }
+    Err(format!(
+        "{} belongs to another user; run this as the user who owns it, not with sudo. \
+         Nothing was changed.",
+        target.display()
+    ))
+}
+
 /// Write `bytes` to `target` through a temp file in the same folder (atomic rename). An
 /// existing file's permissions are kept: the temp file gets them at creation, so the new
-/// content is never readable by more users than the old file was.
+/// content is never readable by more users than the old file was. Refused when `target` is a
+/// dangling symlink, or (Unix) when it belongs to another user than the one running this.
 pub fn write_keeping_mode(target: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
+    check_not_dangling(target)?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     let tmp = target.with_file_name(format!(
-        ".{}.rigel-{}.tmp",
+        ".{}.rigel-{}-{nanos}.tmp",
         target
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -277,8 +471,19 @@ pub fn write_keeping_mode(target: &Path, bytes: &[u8]) -> Result<(), String> {
             .unwrap_or(0o644);
         o.mode(mode);
     }
+    let mut refusal: Option<String> = None;
     let result = (|| -> std::io::Result<()> {
         let mut f = o.open(&tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if let Ok(t) = std::fs::metadata(target)
+                && let Err(e) = check_same_owner(f.metadata()?.uid(), t.uid(), target)
+            {
+                refusal = Some(e);
+                return Err(std::io::Error::other("owner differs"));
+            }
+        }
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
@@ -293,14 +498,16 @@ pub fn write_keeping_mode(target: &Path, bytes: &[u8]) -> Result<(), String> {
     })();
     if let Err(e) = result {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("cannot write {}: {e}", target.display()));
+        return Err(refusal.unwrap_or_else(|| format!("cannot write {}: {e}", target.display())));
     }
     Ok(())
 }
 
 /// Merge the `rigel` entry (`command` with `args`) into `client`'s config file at `scope` and
 /// write it; returns the file written. Refuses what [`merge_at`] refuses (invalid file, an
-/// existing Codex table) and leaves the file untouched then.
+/// existing Codex table), an existing `rigel` entry that runs something else, and a dangling
+/// symlink, and leaves the file untouched then. This edits the file directly; for Claude Code's
+/// user-level config prefer [`connect`].
 pub fn install_write(
     client: Client,
     scope: Scope,
@@ -308,7 +515,19 @@ pub fn install_write(
     command: &str,
     args: &[String],
 ) -> Result<PathBuf, String> {
-    let target = config_file(client, scope, base).ok_or_else(|| {
+    install_write_env(client, scope, base, &Env::for_base(base), command, args)
+}
+
+/// [`install_write`] with explicit environment overrides.
+pub fn install_write_env(
+    client: Client,
+    scope: Scope,
+    base: &Path,
+    env: &Env,
+    command: &str,
+    args: &[String],
+) -> Result<PathBuf, String> {
+    let target = config_file_env(client, scope, base, env).ok_or_else(|| {
         format!(
             "{} has no {} config file",
             client.label(),
@@ -319,6 +538,15 @@ pub fn install_write(
             }
         )
     })?;
+    check_not_dangling(&target)?;
+    if let Status::ConfiguredOther { command: c, .. } = status_env(client, scope, base, env) {
+        return Err(format!(
+            "{} already has a `rigel` entry that runs {}; Rigel will not replace it. Remove or \
+             rename that entry, then run this again. Nothing was changed.",
+            target.display(),
+            if c.is_empty() { "something else" } else { &c }
+        ));
+    }
     let existing = read_existing(&target)?;
     let text = merge_at(
         existing.as_deref(),
@@ -335,21 +563,184 @@ pub fn install_write(
     Ok(target)
 }
 
+/// Longest time a `claude` command may run.
+const CLAUDE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Run `bin` with `args` (no shell), a time limit and captured stderr. Home and the Claude
+/// config folder are passed from `env`, so a fake home stays fake.
+fn run_program(bin: &Path, args: &[&str], env: &Env, timeout: Duration) -> Result<(), String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let name = bin
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "program".into());
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .env("HOME", &env.home)
+        .env("USERPROFILE", &env.home);
+    if let Some(d) = &env.claude_config_dir {
+        cmd.env("CLAUDE_CONFIG_DIR", d);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("cannot start {}: {e}", bin.display()))?;
+    let stderr = child.stderr.take();
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut s) = stderr {
+            let _ = s.by_ref().take(8192).read_to_end(&mut buf);
+            let _ = std::io::copy(&mut s, &mut std::io::sink());
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if start.elapsed() >= timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err(format!(
+                    "`{name}` did not finish within {} seconds and was stopped. Nothing was \
+                     changed by Rigel.",
+                    timeout.as_secs()
+                ));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Err(e) => return Err(format!("cannot wait for `{name}`: {e}")),
+        }
+    };
+    let err = reader.join().unwrap_or_default();
+    if status.success() {
+        return Ok(());
+    }
+    let detail: String = err.trim().chars().take(400).collect();
+    Err(format!(
+        "`{name} {}` failed ({status}){}{detail}",
+        args.iter().take(3).copied().collect::<Vec<_>>().join(" "),
+        if detail.is_empty() { "" } else { ": " }
+    ))
+}
+
+/// Connect Rigel to `client` at `scope`. For Claude Code's user-level config with `claude_bin`
+/// given (see [`find_binary`]) this runs `claude mcp add --scope user rigel -- <command>
+/// <args>`, because `~/.claude.json` is Claude's live state file; otherwise it edits the file
+/// like [`install_write`] (and says so in the outcome's note when `claude` was expected).
+/// An entry named `rigel` that runs something else is refused; one that is already ours is
+/// left as is.
+pub fn connect(
+    client: Client,
+    scope: Scope,
+    base: &Path,
+    claude_bin: Option<&Path>,
+    command: &str,
+    args: &[String],
+) -> Result<ConnectOutcome, String> {
+    connect_env(
+        client,
+        scope,
+        base,
+        &Env::for_base(base),
+        claude_bin,
+        command,
+        args,
+    )
+}
+
+/// [`connect`] with explicit environment overrides.
+pub fn connect_env(
+    client: Client,
+    scope: Scope,
+    base: &Path,
+    env: &Env,
+    claude_bin: Option<&Path>,
+    command: &str,
+    args: &[String],
+) -> Result<ConnectOutcome, String> {
+    let claude_user = client == Client::Claude && scope == Scope::User;
+    if !claude_user {
+        let path = install_write_env(client, scope, base, env, command, args)?;
+        return Ok(ConnectOutcome {
+            via: Via::File,
+            path,
+            note: None,
+        });
+    }
+    let path = config_file_env(client, scope, base, env)
+        .ok_or_else(|| "Claude Code has no user-level config file".to_owned())?;
+    match status_env(client, scope, base, env) {
+        Status::Configured { .. } => {
+            return Ok(ConnectOutcome {
+                via: if claude_bin.is_some() {
+                    Via::Cli
+                } else {
+                    Via::File
+                },
+                path,
+                note: Some("Rigel was already connected; nothing changed".into()),
+            });
+        }
+        Status::ConfiguredOther { .. } | Status::Unreadable(_) => {
+            // The direct path gives the precise refusal message for both cases.
+            install_write_env(client, scope, base, env, command, args)?;
+            return Err("unexpected state in Claude Code's config; nothing was changed".into());
+        }
+        Status::NotConfigured => {}
+    }
+    if let Some(bin) = claude_bin {
+        let mut a: Vec<&str> = vec!["mcp", "add", "--scope", "user", "rigel", "--", command];
+        a.extend(args.iter().map(String::as_str));
+        run_program(bin, &a, env, CLAUDE_TIMEOUT)?;
+        return Ok(ConnectOutcome {
+            via: Via::Cli,
+            path,
+            note: None,
+        });
+    }
+    let path = install_write_env(client, scope, base, env, command, args)?;
+    Ok(ConnectOutcome {
+        via: Via::File,
+        path,
+        note: Some(
+            "the `claude` program was not found, so Claude Code's config file was edited \
+             directly; restart Claude Code if it is running"
+                .into(),
+        ),
+    })
+}
+
 /// Remove the `rigel` entry from `client`'s config file at `scope`, keeping everything else.
-/// Only an entry that runs Rigel (`rigel mcp ...`) is removed; one that runs something else is
-/// [`RemoveOutcome::LeftAlone`]. Without `write` nothing changes and the result says what
-/// would happen. Codex: only the `[mcp_servers.rigel]` table Rigel writes is cut out; any other
-/// shape is refused with a message.
+/// Only an entry that runs Rigel (`rigel mcp ...`, with any extra flags) is removed; one that
+/// runs something else is [`RemoveOutcome::LeftAlone`]. Without `write` nothing changes and the
+/// result says what would happen. Codex: only the `[mcp_servers.rigel]` table Rigel writes is
+/// cut out; any other shape is refused with a message. For Claude Code's user-level config use
+/// [`disconnect`].
 pub fn remove(
     client: Client,
     scope: Scope,
     base: &Path,
     write: bool,
 ) -> Result<RemoveOutcome, String> {
-    let Some(path) = config_file(client, scope, base) else {
+    remove_env(client, scope, base, &Env::for_base(base), write)
+}
+
+/// [`remove`] with explicit environment overrides.
+pub fn remove_env(
+    client: Client,
+    scope: Scope,
+    base: &Path,
+    env: &Env,
+    write: bool,
+) -> Result<RemoveOutcome, String> {
+    let Some(path) = config_file_env(client, scope, base, env) else {
         return Ok(RemoveOutcome::NotConfigured);
     };
-    match status(client, scope, base) {
+    match status_env(client, scope, base, env) {
         Status::NotConfigured => return Ok(RemoveOutcome::NotConfigured),
         Status::ConfiguredOther { .. } => return Ok(RemoveOutcome::LeftAlone(path)),
         Status::Unreadable(why) => return Err(format!("{why}. Nothing was changed.")),
@@ -366,6 +757,55 @@ pub fn remove(
     }
     write_keeping_mode(&path, new.as_bytes())?;
     Ok(RemoveOutcome::Removed(path))
+}
+
+/// Disconnect Rigel from `client` at `scope`. For Claude Code's user-level config with
+/// `claude_bin` given and an entry that is ours, this runs `claude mcp remove --scope user
+/// rigel`; in every other case it is [`remove`]. Without `write` nothing changes.
+pub fn disconnect(
+    client: Client,
+    scope: Scope,
+    base: &Path,
+    claude_bin: Option<&Path>,
+    write: bool,
+) -> Result<RemoveOutcome, String> {
+    disconnect_env(client, scope, base, &Env::for_base(base), claude_bin, write)
+}
+
+/// [`disconnect`] with explicit environment overrides.
+pub fn disconnect_env(
+    client: Client,
+    scope: Scope,
+    base: &Path,
+    env: &Env,
+    claude_bin: Option<&Path>,
+    write: bool,
+) -> Result<RemoveOutcome, String> {
+    let via_cli = client == Client::Claude && scope == Scope::User && claude_bin.is_some();
+    if !via_cli {
+        return remove_env(client, scope, base, env, write);
+    }
+    let Some(bin) = claude_bin else {
+        return remove_env(client, scope, base, env, write);
+    };
+    let Some(path) = config_file_env(client, scope, base, env) else {
+        return Ok(RemoveOutcome::NotConfigured);
+    };
+    match status_env(client, scope, base, env) {
+        Status::NotConfigured => Ok(RemoveOutcome::NotConfigured),
+        Status::ConfiguredOther { .. } => Ok(RemoveOutcome::LeftAlone(path)),
+        Status::Unreadable(why) => Err(format!("{why}. Nothing was changed.")),
+        Status::Configured { .. } if !write => Ok(RemoveOutcome::WouldRemove(path)),
+        Status::Configured { .. } => {
+            run_program(
+                bin,
+                &["mcp", "remove", "--scope", "user", "rigel"],
+                env,
+                CLAUDE_TIMEOUT,
+            )?;
+            Ok(RemoveOutcome::Removed(path))
+        }
+    }
 }
 
 /// The config text without the `rigel` entry; `None` when it has none. `label` names the file
@@ -689,5 +1129,288 @@ mod tests {
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&real).unwrap()).unwrap();
         assert!(v["mcpServers"].get("rigel").is_none());
         assert_eq!(v["mcpServers"]["o"]["command"], "x");
+    }
+
+    #[test]
+    fn env_overrides_move_the_config_files() {
+        let h = Path::new("/h");
+        let bare = Env::bare(h);
+        assert_eq!(
+            user_config_path(Client::Claude, &bare),
+            Some(PathBuf::from("/h/.claude.json"))
+        );
+        let e = Env {
+            claude_config_dir: Some("/cc".into()),
+            codex_home: Some("/cx".into()),
+            ..Env::bare(h)
+        };
+        assert_eq!(
+            user_config_path(Client::Claude, &e),
+            Some(PathBuf::from("/cc/.claude.json"))
+        );
+        assert_eq!(
+            user_config_path(Client::Codex, &e),
+            Some(PathBuf::from("/cx/config.toml"))
+        );
+        assert_eq!(
+            user_config_path(Client::Cursor, &e),
+            Some(PathBuf::from("/h/.cursor/mcp.json"))
+        );
+        let v = Env {
+            appdata: Some("/ad".into()),
+            xdg_config_home: Some("/xdg".into()),
+            ..Env::bare(h)
+        };
+        let vs = user_config_path(Client::Vscode, &v).unwrap();
+        if cfg!(windows) {
+            assert!(vs.starts_with("/ad"));
+        } else if cfg!(target_os = "macos") {
+            assert!(vs.starts_with("/h/Library/Application Support"));
+        } else {
+            assert!(vs.starts_with("/xdg"));
+        }
+        assert!(vs.ends_with("Code/User/mcp.json") || vs.ends_with(r"Code\User\mcp.json"));
+        // Status reads the moved file; detection sees the moved folder.
+        let d = tempfile::tempdir().unwrap();
+        let cc = d.path().join("cc");
+        std::fs::create_dir_all(&cc).unwrap();
+        let env = Env {
+            claude_config_dir: Some(cc.clone()),
+            ..Env::bare(&d.path().join("home"))
+        };
+        std::fs::write(
+            cc.join(".claude.json"),
+            r#"{"mcpServers":{"rigel":{"command":"rigel","args":["mcp"]}}}"#,
+        )
+        .unwrap();
+        let base = d.path().join("home");
+        assert!(matches!(
+            status_env(Client::Claude, Scope::User, &base, &env),
+            Status::Configured { .. }
+        ));
+        assert!(
+            detect_env(&env, None)
+                .iter()
+                .any(|x| x.client == Client::Claude && x.installed)
+        );
+    }
+
+    #[test]
+    fn antigravity_is_not_connected_automatically() {
+        assert!(!Client::Antigravity.auto_connect());
+        assert!(Client::Claude.auto_connect() && Client::Codex.auto_connect());
+    }
+
+    #[test]
+    fn other_entry_is_never_replaced_by_a_write() {
+        let d = tempfile::tempdir().unwrap();
+        let p = config_file(Client::Cursor, Scope::User, d.path()).unwrap();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let text = r#"{"mcpServers":{"rigel":{"command":"node","args":["x.js"]}}}"#;
+        std::fs::write(&p, text).unwrap();
+        let e =
+            install_write(Client::Cursor, Scope::User, d.path(), "rigel", &margs()).unwrap_err();
+        assert!(e.contains("will not replace"), "{e}");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), text);
+    }
+
+    #[cfg(unix)]
+    fn fake_claude(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir).unwrap();
+        let p = dir.join("claude");
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    #[cfg(unix)]
+    const FAKE_OK: &str = r#"echo "$@" > "$HOME/args.log"
+case "$1 $2" in
+  "mcp add") printf '{"mcpServers":{"rigel":{"command":"%s","args":["mcp"]}}}' "$7" > "$HOME/.claude.json" ;;
+  "mcp remove") echo '{"mcpServers":{}}' > "$HOME/.claude.json" ;;
+esac"#;
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_user_scope_goes_through_the_claude_program() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let bin = fake_claude(&d.path().join("bin"), FAKE_OK);
+        // The detection finds it on a temp PATH.
+        let path = std::env::join_paths([d.path().join("bin")]).unwrap();
+        assert_eq!(find_binary(Client::Claude, Some(&path)), Some(bin.clone()));
+        let out = connect(
+            Client::Claude,
+            Scope::User,
+            &home,
+            Some(&bin),
+            "/opt/rigel",
+            &margs(),
+        )
+        .unwrap();
+        assert_eq!(out.via, Via::Cli);
+        assert_eq!(
+            std::fs::read_to_string(home.join("args.log"))
+                .unwrap()
+                .trim(),
+            "mcp add --scope user rigel -- /opt/rigel mcp"
+        );
+        assert!(matches!(
+            status(Client::Claude, Scope::User, &home),
+            Status::Configured { .. }
+        ));
+        // Connecting again changes nothing and does not spawn.
+        std::fs::remove_file(home.join("args.log")).unwrap();
+        let again = connect(
+            Client::Claude,
+            Scope::User,
+            &home,
+            Some(&bin),
+            "/opt/rigel",
+            &margs(),
+        )
+        .unwrap();
+        assert!(again.note.is_some() && !home.join("args.log").exists());
+        // Disconnect: dry run does not spawn, write does.
+        assert!(matches!(
+            disconnect(Client::Claude, Scope::User, &home, Some(&bin), false).unwrap(),
+            RemoveOutcome::WouldRemove(_)
+        ));
+        assert!(!home.join("args.log").exists());
+        assert!(matches!(
+            disconnect(Client::Claude, Scope::User, &home, Some(&bin), true).unwrap(),
+            RemoveOutcome::Removed(_)
+        ));
+        assert_eq!(
+            std::fs::read_to_string(home.join("args.log"))
+                .unwrap()
+                .trim(),
+            "mcp remove --scope user rigel"
+        );
+        assert_eq!(
+            status(Client::Claude, Scope::User, &home),
+            Status::NotConfigured
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_program_failure_timeout_and_other_entries() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let bad = fake_claude(&d.path().join("bad"), "echo 'boom: nope' >&2\nexit 3");
+        let e = connect(
+            Client::Claude,
+            Scope::User,
+            &home,
+            Some(&bad),
+            "rigel",
+            &margs(),
+        )
+        .unwrap_err();
+        assert!(e.contains("boom: nope") && e.contains("failed"), "{e}");
+        assert!(!home.join(".claude.json").exists());
+        // A stuck program is stopped.
+        let slow = fake_claude(&d.path().join("slow"), "exec sleep 5");
+        let t = std::time::Instant::now();
+        let e = run_program(
+            &slow,
+            &["mcp"],
+            &Env::bare(&home),
+            Duration::from_millis(200),
+        )
+        .unwrap_err();
+        assert!(
+            e.contains("did not finish") && t.elapsed() < Duration::from_secs(4),
+            "{e}"
+        );
+        // An entry that is not ours is refused and the program is never run.
+        let ok = fake_claude(&d.path().join("ok"), FAKE_OK);
+        std::fs::write(
+            home.join(".claude.json"),
+            r#"{"mcpServers":{"rigel":{"command":"node","args":["x"]}}}"#,
+        )
+        .unwrap();
+        let e = connect(
+            Client::Claude,
+            Scope::User,
+            &home,
+            Some(&ok),
+            "rigel",
+            &margs(),
+        )
+        .unwrap_err();
+        assert!(e.contains("will not replace"), "{e}");
+        assert!(!home.join("args.log").exists());
+        assert!(matches!(
+            disconnect(Client::Claude, Scope::User, &home, Some(&ok), true).unwrap(),
+            RemoveOutcome::LeftAlone(_)
+        ));
+        assert!(!home.join("args.log").exists());
+    }
+
+    #[test]
+    fn without_claude_the_file_is_edited_and_the_note_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let out = connect(
+            Client::Claude,
+            Scope::User,
+            d.path(),
+            None,
+            "rigel",
+            &margs(),
+        )
+        .unwrap();
+        assert_eq!(out.via, Via::File);
+        assert!(out.note.unwrap().contains("not found"));
+        assert!(matches!(
+            status(Client::Claude, Scope::User, d.path()),
+            Status::Configured { .. }
+        ));
+        assert!(matches!(
+            disconnect(Client::Claude, Scope::User, d.path(), None, true).unwrap(),
+            RemoveOutcome::Removed(_)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_symlink_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let link = config_file(Client::Cursor, Scope::User, d.path()).unwrap();
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(d.path().join("missing.json"), &link).unwrap();
+        let e =
+            install_write(Client::Cursor, Scope::User, d.path(), "rigel", &margs()).unwrap_err();
+        assert!(e.contains("symlink"), "{e}");
+        assert!(matches!(
+            status(Client::Cursor, Scope::User, d.path()),
+            Status::Unreadable(_)
+        ));
+        assert!(write_keeping_mode(&link, b"{}").is_err());
+        assert!(!d.path().join("missing.json").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_owned_by_someone_else_is_refused() {
+        let p = Path::new("/home/u/.claude.json");
+        assert!(check_same_owner(501, 501, p).is_ok());
+        let e = check_same_owner(0, 501, p).unwrap_err();
+        assert!(
+            e.contains("not with sudo") && e.contains(".claude.json"),
+            "{e}"
+        );
+        // The normal case still writes and leaves no temp file behind.
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("a.json");
+        std::fs::write(&f, "{}").unwrap();
+        write_keeping_mode(&f, b"{\"a\":1}").unwrap();
+        write_keeping_mode(&f, b"{\"a\":2}").unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "{\"a\":2}");
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
     }
 }
