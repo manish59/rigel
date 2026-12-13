@@ -1,5 +1,9 @@
 //! Find the Rigel collections inside a folder that is not one itself.
 //!
+//! A folder holding `rigel-project.toml` is reported once, as itself (it may have no
+//! `rigel.toml`), and its inside is not searched, unless the searched folder is itself in a
+//! project: then nested projects are searched like any folder.
+//!
 //! Opening a folder must never walk an unbounded tree: the search is breadth
 //! first, depth-limited, capped by the number of directories it reads, skips
 //! hidden and build/dependency directories, never follows symlinks, does not
@@ -46,7 +50,8 @@ impl Default for FindLimits {
     }
 }
 
-/// A collection found under the searched folder.
+/// A collection (or a project root, which may hold no `rigel.toml` itself) found under the
+/// searched folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FoundCollection {
     /// Absolute path of the collection root.
@@ -88,6 +93,9 @@ fn is_project(dir: &Path) -> bool {
 /// are skipped.
 pub fn find_collections(dir: &Path, limits: FindLimits, cancel: &AtomicBool) -> FindResult {
     let mut out = FindResult::default();
+    // Inside a project its nested projects are searched like any folder (they are not
+    // one member each); a project boundary stops the search only from outside one.
+    let inside_project = rigel_model::project::find_project(dir).is_some();
     let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::new();
     queue.push_back((dir.to_owned(), 0));
     while let Some((d, depth)) = queue.pop_front() {
@@ -119,7 +127,7 @@ pub fn find_collections(dir: &Path, limits: FindLimits, cancel: &AtomicBool) -> 
         for sub in subdirs {
             // A project root is reported once, as itself: its inner collections are
             // its own business (opening it shows them all).
-            if is_collection(&sub) || is_project(&sub) {
+            if is_collection(&sub) || (!inside_project && is_project(&sub)) {
                 out.found.push(found(dir, &sub));
             } else if depth + 1 < limits.max_depth {
                 queue.push_back((sub, depth + 1));
@@ -214,6 +222,21 @@ mod tests {
         assert_eq!(r.found.len(), 1);
         assert_eq!(r.found[0].rel, "shop");
         assert_eq!(r.found[0].name, "Shop");
+    }
+
+    #[test]
+    fn inside_a_project_nested_projects_are_searched_through() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("shop");
+        std::fs::create_dir_all(p.join("legacy")).unwrap();
+        for d in [&p, &p.join("legacy")] {
+            std::fs::write(d.join(rigel_model::project::PROJECT_FILE), "name = \"P\"\n").unwrap();
+        }
+        coll(&p.join("api"), "Api");
+        coll(&p.join("legacy/old"), "Old");
+        let r = run(&p, FindLimits::default());
+        let rels: Vec<&str> = r.found.iter().map(|f| f.rel.as_str()).collect();
+        assert_eq!(rels, ["api", "legacy/old"]);
     }
 
     #[test]

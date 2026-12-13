@@ -1089,12 +1089,12 @@ mod tests {
             );
 
             // Runner path: the options the Runner panel builds, with the hubs attached.
-            let mut opts = rigel_engine::RunOptions {
-                trust: rigel_engine::Trust::Full,
-                base_dir: root.to_path_buf(),
+            // Built as the Runner panel builds them.
+            let cfg = crate::panels::runner::model::RunConfig {
                 only: Some("one.req.toml".into()),
                 ..Default::default()
             };
+            let mut opts = cfg.to_options(&collection, Vec::new(), root, rigel_engine::Trust::Full);
             let hubs = Hubs::attach_run(root, &mut opts);
             // The db hub and the messaging hub (a `kind = "message"` item needs it).
             assert!(opts.db.is_some() && opts.messages.is_some());
@@ -1105,7 +1105,10 @@ mod tests {
             let r = &summary.results[0];
             assert!(r.error.is_none(), "{:?}", r.error);
             assert!(
-                !r.tests.is_empty() && r.tests.iter().all(|t| t.error.is_none()),
+                !r.tests.is_empty()
+                    && r.tests
+                        .iter()
+                        .all(|t| t.status == rigel_script::TestStatus::Passed),
                 "{:?}",
                 r.tests
             );

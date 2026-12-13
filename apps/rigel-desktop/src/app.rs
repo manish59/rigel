@@ -859,15 +859,15 @@ impl AppView {
                     // A folder inside a project with nothing in it: the project opens.
                     return Opened::Project(pr);
                 }
-                // Everything found belongs to one project (a folder above it): that project
-                // opens directly, no chooser (BUG-013).
-                if !found.found.is_empty() {
-                    // A collection that is its own project is one of several choices, not
-                    // "the project": it keeps the chooser.
-                    let mut roots = found.found.iter().map(|c| {
-                        rigel_model::project::find_project(&c.root)
-                            .filter(|p| *p != c.root || !rigel_workspace::is_collection(&c.root))
-                    });
+                // Everything found belongs to one project (a folder above it, or a subfolder
+                // of it: opening any folder of a project opens the project): that project
+                // opens directly, no chooser (BUG-013). A truncated search may have missed
+                // other projects, so it asks.
+                if !found.found.is_empty() && !found.truncated {
+                    let mut roots = found
+                        .found
+                        .iter()
+                        .map(|c| rigel_model::project::find_project(&c.root));
                     if let Some(Some(first)) = roots.next()
                         && first != r2
                         && roots.all(|p| p.as_ref() == Some(&first))

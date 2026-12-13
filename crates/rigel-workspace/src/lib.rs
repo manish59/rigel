@@ -4,7 +4,7 @@
 //! * [`WorkspaceIndex`]: compact binary sidebar index, validated in the
 //!   background by mtime/size.
 //! * [`SessionState`]: restore tabs, drafts and scroll positions.
-//! * [`find_collections`]: bounded search for collections in a folder.
+//! * [`find_collections`]: bounded search for collections in a folder (a project root with no `rigel.toml` counts as one entry).
 //! * [`scaffold`]: create a new (empty or example) collection.
 //! * [`validate`]: check a project, collection or file (`rigel validate`, MCP authoring).
 //! * [`ResponseCache`]: content-addressed, memory-mapped response bodies.

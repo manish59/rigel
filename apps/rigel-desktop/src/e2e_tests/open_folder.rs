@@ -185,10 +185,11 @@ fn missing_folder_shows_an_error_and_keeps_the_open_collection(cx: &mut TestAppC
     // A folder of collections over an open one: chooser, current one stays.
     let t2 = tempfile::tempdir().unwrap();
     coll(&t2.path().join("one"), "One");
+    coll(&t2.path().join("two"), "Two");
     view.update(cx, |v, _| v.opening = None);
     open(&view, cx, t2.path());
     settled(&view, cx);
-    assert_eq!(chooser(&view, cx).map(|c| c.len()), Some(1));
+    assert_eq!(chooser(&view, cx).map(|c| c.len()), Some(2));
     assert_eq!(ws_root(&view, cx), before);
 }
 
@@ -389,4 +390,68 @@ fn focus_returns_to_the_app_when_the_focused_element_is_dropped(cx: &mut TestApp
         let focus = view.read(app).focus.clone();
         assert!(focus.is_focused(window), "the app view took focus back");
     });
+}
+
+#[gpui::test]
+fn the_parent_of_a_single_collection_project_opens_it(cx: &mut TestAppContext) {
+    let t = tempfile::tempdir().unwrap();
+    project_with(&t.path().join("shop"), "Shop", &["api"]);
+    let (view, cx) = welcome(cx);
+    open(&view, cx, t.path());
+    let (root, names) = opened_project(&view, cx);
+    assert_eq!(
+        root,
+        rigel_model::portable::canonicalize(&t.path().join("shop")).unwrap()
+    );
+    assert_eq!(names, ["api"]);
+}
+
+/// The shape of `examples/cross-service-e2e/project`, in a temp folder: opening the
+/// project, its parent, and a collection folder inside it all open the one project.
+#[gpui::test]
+fn a_cross_service_shaped_project_opens_from_every_level(cx: &mut TestAppContext) {
+    let t = tempfile::tempdir().unwrap();
+    let outer = t.path().join("cross-service-e2e");
+    let p = outer.join("project");
+    project_with(
+        &p,
+        "Cross",
+        &[
+            "collections/e2e",
+            "collections/fake-data",
+            "collections/load",
+        ],
+    );
+    std::fs::create_dir_all(p.join("connections/databases")).unwrap();
+    std::fs::create_dir_all(p.join("environments")).unwrap();
+    std::fs::write(p.join("environments/local.toml"), "name = \"local\"\n").unwrap();
+    let want = rigel_model::portable::canonicalize(&p).unwrap();
+    for dir in [p.clone(), outer, p.join("collections")] {
+        let (view, cx) = welcome(cx);
+        open(&view, cx, &dir);
+        let (root, names) = opened_project(&view, cx);
+        assert_eq!(root, want, "opened from {}", dir.display());
+        assert_eq!(
+            names,
+            [
+                "collections/e2e",
+                "collections/fake-data",
+                "collections/load"
+            ]
+        );
+    }
+}
+
+/// A project nested in the open project does not become a broken member: the collections
+/// inside it are listed like any other (the CLI and MCP list them too).
+#[gpui::test]
+fn a_nested_project_inside_an_open_project_lists_its_collections(cx: &mut TestAppContext) {
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path().join("shop");
+    project_with(&p, "Shop", &["api"]);
+    project_with(&p.join("legacy"), "Legacy", &["old"]);
+    let (view, cx) = welcome(cx);
+    open(&view, cx, &p);
+    let (_, names) = opened_project(&view, cx);
+    assert_eq!(names, ["api", "old"]);
 }
