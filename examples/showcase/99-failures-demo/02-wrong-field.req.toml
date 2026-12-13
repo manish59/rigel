@@ -5,6 +5,6 @@ url = "{{base}}/users/1"
 
 [scripts.tests]
 code = '''
-pm.test("name is Grace (it is Ada)", () => pm.expect(pm.response.json().name).to.equal("Grace"));
-pm.test("has a phone field (it does not)", () => pm.expect(pm.response.json()).to.have.property("phone"));
+rigel.test("name is Grace (it is Ada)", () => rigel.expect(rigel.response.json().name).to.equal("Grace"));
+rigel.test("has a phone field (it does not)", () => rigel.expect(rigel.response.json()).to.have.property("phone"));
 '''

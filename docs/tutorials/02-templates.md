@@ -35,9 +35,9 @@ braces don't matter. Integer-looking variables are numbers inside expressions:
 | Body (JSON, raw, form fields, GraphQL) | yes | yes; `{% for %}` / `{% if %}` blocks too |
 | Auth fields (bearer token, API key, basic user/password, ...) | yes | yes |
 | Variable values (a variable can contain `{{other}}`) | yes, 10 levels deep | yes |
-| Scripts (`pm.*` JavaScript) | no: read values with `pm.variables.get("x")` | no |
+| Scripts (`rigel.*` JavaScript) | no: read values with `rigel.variables.get("x")` | no |
 
-`pm.variables.replaceIn("...")` in a script resolves plain variables only (not `$dynamic` or
+`rigel.variables.replaceIn("...")` in a script resolves plain variables only (not `$dynamic` or
 expressions).
 
 ## URL, query and headers
@@ -99,7 +99,7 @@ Bodies can use blocks: `{% for %}`, `{% if %}`, and `{%- -%}` to trim whitespace
 ```
 
 What Rigel sent (`rigel run . -e local --trust --folder "03 Build a JSON body" -v` prints the
-script's `console.log(pm.request.body.raw)`):
+script's `console.log(rigel.request.body.raw)`):
 
 ```text
   [log] {
@@ -207,13 +207,13 @@ correctly (the response below is the real `201`):
 
 ![Expressions flagged as unresolved in the desktop app](img/02-templates-desktop.png)
 
-Until that is fixed, look at the URL in the run output, or assert on `pm.request` in a test as
+Until that is fixed, look at the URL in the run output, or assert on `rigel.request` in a test as
 this tutorial's collection does:
 
 ```js
-const sent = JSON.parse(pm.request.body.raw);   // the rendered body
-pm.request.url.toString();                      // the rendered URL
-pm.request.headers.get("X-Customer");           // a rendered header
+const sent = JSON.parse(rigel.request.body.raw);   // the rendered body
+rigel.request.url.toString();                      // the rendered URL
+rigel.request.headers.get("X-Customer");           // a rendered header
 ```
 
 ### Autocomplete: type `{{` to pick a variable
@@ -222,7 +222,7 @@ In the desktop app, typing `{{` in a field that takes templates opens a list of 
 you can use there. It works in the URL bar, the value cells of Params, Headers and form bodies,
 the Authorization fields, the raw/JSON/XML body editor, GraphQL variables, the target and
 message fields of protocol tabs (WebSocket, gRPC, Kafka, messaging) and the value cells of the
-environment editor. Script editors use `pm.*` completion instead.
+environment editor. Script editors use `rigel.*` (or `pm.*`) completion instead.
 
 - Each variable shows the scope whose value wins (`ENV`, `COLL`, `GLOBAL`, `LOCAL`, `DATA`),
   "overrides collection" when a lower scope defines it too, and a one-line preview of the value.

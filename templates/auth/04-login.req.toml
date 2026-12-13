@@ -18,11 +18,11 @@ text = '''
 
 [scripts.tests]
 code = '''
-pm.test("login succeeds", () => pm.response.to.have.status(200));
-const body = pm.response.json();
-pm.test("returns a token", () => pm.expect(body.token).to.be.a("string").and.not.empty);
+rigel.test("login succeeds", () => rigel.response.to.have.status(200));
+const body = rigel.response.json();
+rigel.test("returns a token", () => rigel.expect(body.token).to.be.a("string").and.not.empty);
 
 // Keep it for the rest of the run (not written to any file).
-pm.environment.set("session_token", body.token);
-pm.environment.set("user_id", String(body.user.id));
+rigel.environment.set("session_token", body.token);
+rigel.environment.set("user_id", String(body.user.id));
 '''

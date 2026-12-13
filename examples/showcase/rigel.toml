@@ -7,20 +7,20 @@ description = "One request folder per kind of test Rigel supports. Runs offline 
 [scripts.setup]
 code = '''
 // Tell the app a run started. Teardown below tells it the run ended.
-pm.sendRequest({
+rigel.sendRequest({
   method: "POST",
-  url: pm.environment.get("base") + "/events",
+  url: rigel.environment.get("base") + "/events",
   header: { "Content-Type": "application/json" },
-  body: { mode: "raw", raw: JSON.stringify({ event: "collection-setup", run: pm.run.id }) },
+  body: { mode: "raw", raw: JSON.stringify({ event: "collection-setup", run: rigel.run.id }) },
 });
 '''
 
 [scripts.teardown]
 code = '''
-pm.sendRequest({
+rigel.sendRequest({
   method: "POST",
-  url: pm.environment.get("base") + "/events",
+  url: rigel.environment.get("base") + "/events",
   header: { "Content-Type": "application/json" },
-  body: { mode: "raw", raw: JSON.stringify({ event: "collection-teardown", run: pm.run.id }) },
+  body: { mode: "raw", raw: JSON.stringify({ event: "collection-teardown", run: rigel.run.id }) },
 });
 '''

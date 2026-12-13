@@ -19,8 +19,8 @@ value = "{{not_defined}}"
 
 [scripts.tests]
 code = '''
-pm.test("an unknown variable is sent as written", () =>
-  pm.expect(pm.request.headers.get("X-Unknown")).to.equal("{{not_defined}}"));
-pm.test("{% raw %} keeps braces", () =>
-  pm.expect(pm.request.body.raw.trim()).to.equal("kept: {{ handlebars }}"));
+rigel.test("an unknown variable is sent as written", () =>
+  rigel.expect(rigel.request.headers.get("X-Unknown")).to.equal("{{not_defined}}"));
+rigel.test("{% raw %} keeps braces", () =>
+  rigel.expect(rigel.request.body.raw.trim()).to.equal("kept: {{ handlebars }}"));
 '''

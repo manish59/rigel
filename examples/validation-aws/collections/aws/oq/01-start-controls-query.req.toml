@@ -35,10 +35,10 @@ path = "QueryExecutionId"
 [scripts.tests]
 lang = "python"
 code = '''
-@pm.test("query accepted")
+@rigel.test("query accepted")
 def _():
-    assert pm.response.code == 200, pm.response.text()
-    assert "QueryExecutionId" in pm.response.json()
+    assert rigel.response.code == 200, rigel.response.text()
+    assert "QueryExecutionId" in rigel.response.json()
 '''
 
 [validation]

@@ -41,7 +41,7 @@ creates an empty collection (its project's `local` environment holds `base_url`,
 | `load` | Load / performance | `load/smoke.load.toml`: stages, p95 latency and error-rate thresholds | yes |
 | `mock` | Mock server | `rigel mock` from a spec: examples, named examples, forced status, request validation | yes |
 | `realtime` | Realtime | Server-Sent Events (offline), WebSocket and gRPC health check (need a server) | SSE only |
-| `database` | Database checks | API result matches the Postgres row (`pm.db`), a `db` query item; `databases/app.toml` with env tags and `*_var` credentials | needs Postgres |
+| `database` | Database checks | API result matches the Postgres row (`rigel.db`), a `db` query item; `databases/app.toml` with env tags and `*_var` credentials | needs Postgres |
 | `messaging` | Messaging | Kafka publish and wait-for-message, API-published event, Amazon SQS send and receive (no destructive reads) | needs Kafka, SQS or LocalStack |
 | `e2e` | Full-stack end-to-end | Sign-up: API call → DB row → welcome mail (capture) → verify → Kafka event; teardown deletes the user | needs your app, Postgres, Kafka |
 

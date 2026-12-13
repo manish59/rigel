@@ -23,10 +23,10 @@ query { user(id: "2") { nickname } }
 
 [scripts.tests]
 code = '''
-const body = pm.response.json();
-pm.test("the error is reported in the body", () => {
-  pm.expect(body.errors).to.be.an("array").that.is.not.empty;
-  pm.expect(body.errors[0].message).to.include("nickname");
+const body = rigel.response.json();
+rigel.test("the error is reported in the body", () => {
+  rigel.expect(body.errors).to.be.an("array").that.is.not.empty;
+  rigel.expect(body.errors[0].message).to.include("nickname");
 });
-pm.test("no partial data", () => pm.expect(body.data).to.be.null);
+rigel.test("no partial data", () => rigel.expect(body.data).to.be.null);
 '''

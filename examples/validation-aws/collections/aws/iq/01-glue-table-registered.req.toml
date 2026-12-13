@@ -27,10 +27,10 @@ text = '''
 [scripts.tests]
 lang = "python"
 code = '''
-@pm.test("table is registered with its columns")
+@rigel.test("table is registered with its columns")
 def _():
-    assert pm.response.code == 200, pm.response.text()
-    cols = [c["Name"] for c in pm.response.json()["Table"]["StorageDescriptor"]["Columns"]]
+    assert rigel.response.code == 200, rigel.response.text()
+    cols = [c["Name"] for c in rigel.response.json()["Table"]["StorageDescriptor"]["Columns"]]
     for needed in ["journal_id", "account", "amount", "period", "posted_by", "approved_by"]:
         assert needed in cols, cols
 '''

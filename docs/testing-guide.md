@@ -34,20 +34,20 @@ The full run (all folders, with capture, hooks and a seed):
 
 | You want to check | Use | Where it lives |
 |---|---|---|
-| Status, headers, timing, body, JSON fields | `pm.test` + `pm.expect` / `pm.response.to.*` | `01-basics` |
-| The shape of a response | `pm.response.to.have.jsonSchema(...)` | `02-schema` |
+| Status, headers, timing, body, JSON fields | `rigel.test` + `rigel.expect` / `rigel.response.to.*` | `01-basics` |
+| The shape of a response | `rigel.response.to.have.jsonSchema(...)` | `02-schema` |
 | A multi-step flow (login, create, fetch, delete) | Saved variables + request order | `03-chaining` |
-| The same request over many inputs | `-d data.csv` / `-d data.json`, `pm.iterationData` | `04-data-driven` |
+| The same request over many inputs | `-d data.csv` / `-d data.json`, `rigel.iterationData` | `04-data-driven` |
 | Setup and cleanup of test data | `[scripts.setup]` / `[scripts.teardown]`, `--before-all` / `--after-all` | `05-hooks-fixtures` |
-| Shared or generated test data | `pm.fixtures`, `pm.faker`, `--seed`, `pm.run.id` | `05-hooks-fixtures` |
-| Something that becomes true later | `pm.eventually` | `06-resilience` |
+| Shared or generated test data | `rigel.fixtures`, `rigel.faker`, `--seed`, `rigel.run.id` | `05-hooks-fixtures` |
+| Something that becomes true later | `rigel.eventually` | `06-resilience` |
 | An unreliable test you cannot fix today | `[scripts.retry]`, tag `quarantine` | `06-resilience` |
-| Authentication works, and refuses what it should | Request auth, `pm.jwt`, `rigel test auth` | `07-auth` |
-| What the app *sends out* (mail, webhook, SMS) | `--capture`, `pm.mail`, `pm.webhook`, `pm.sms` | `08-end-to-end` |
-| Two-factor codes | `pm.otp.totp` / `pm.otp.hotp` | `08-end-to-end` |
-| DNS records, open ports, TLS certificates | `pm.dns`, `pm.tcp`, `pm.tls` (or `rigel check ...`) | `09-infrastructure` |
-| Database contents | `rigel db query` (scripts get `pm.db` later) | `10-database` |
-| GraphQL, cookies, extra calls, visual output | GraphQL body, `pm.cookies`, `pm.sendRequest`, `pm.visualizer` | `11-graphql-cookies-more` |
+| Authentication works, and refuses what it should | Request auth, `rigel.jwt`, `rigel test auth` | `07-auth` |
+| What the app *sends out* (mail, webhook, SMS) | `--capture`, `rigel.mail`, `rigel.webhook`, `rigel.sms` | `08-end-to-end` |
+| Two-factor codes | `rigel.otp.totp` / `rigel.otp.hotp` | `08-end-to-end` |
+| DNS records, open ports, TLS certificates | `rigel.dns`, `rigel.tcp`, `rigel.tls` (or `rigel check ...`) | `09-infrastructure` |
+| Database contents | `rigel db query` (scripts get `rigel.db` later) | `10-database` |
+| GraphQL, cookies, extra calls, visual output | GraphQL body, `rigel.cookies`, `rigel.sendRequest`, `rigel.visualizer` | `11-graphql-cookies-more` |
 | A stand-in server from saved examples | `rigel mock` | `12-mock` |
 | What a failing run looks like | `--no-quarantine` on the failures folder | `99-failures-demo` |
 
@@ -90,35 +90,35 @@ Exit codes: 0 all passed, 1 requests or tests failed, 2 usage error, 3 network o
 **For:** the everyday checks on one response. Files: `01-basics/*.req.toml`.
 
 ```js
-pm.test("status is 200", () => pm.response.to.have.status(200));
-pm.test("content-type is JSON", () =>
-  pm.expect(pm.response.headers.get("Content-Type")).to.include("application/json"));
-pm.test("request id looks right", () =>
-  pm.expect(pm.response.headers.get("X-Request-Id")).to.match(/^req-[0-9a-f]{8}$/));
-pm.test("responds within 2 seconds", () => pm.expect(pm.response.responseTime).to.be.below(2000));
+rigel.test("status is 200", () => rigel.response.to.have.status(200));
+rigel.test("content-type is JSON", () =>
+  rigel.expect(rigel.response.headers.get("Content-Type")).to.include("application/json"));
+rigel.test("request id looks right", () =>
+  rigel.expect(rigel.response.headers.get("X-Request-Id")).to.match(/^req-[0-9a-f]{8}$/));
+rigel.test("responds within 2 seconds", () => rigel.expect(rigel.response.responseTime).to.be.below(2000));
 
-const body = pm.response.json();
-pm.test("status field is ok", () => pm.expect(body.status).to.eql("ok"));
-pm.test("nested field", () => pm.expect(body).to.have.nested.property("checks.database", "up"));
+const body = rigel.response.json();
+rigel.test("status field is ok", () => rigel.expect(body.status).to.eql("ok"));
+rigel.test("nested field", () => rigel.expect(body).to.have.nested.property("checks.database", "up"));
 ```
 
 Arrays and types (`03-users`):
 
 ```js
-pm.expect(body.users).to.be.an("array").and.have.lengthOf(3);
-pm.expect(u.id).to.be.a("number");   pm.expect(u.manager).to.be.null;
-pm.expect(body.users.map((u) => u.name)).to.include.members(["Ada", "Grace"]);
-pm.expect(u.role).to.be.oneOf(["admin", "user"]);
+rigel.expect(body.users).to.be.an("array").and.have.lengthOf(3);
+rigel.expect(u.id).to.be.a("number");   rigel.expect(u.manager).to.be.null;
+rigel.expect(body.users.map((u) => u.name)).to.include.members(["Ada", "Grace"]);
+rigel.expect(u.role).to.be.oneOf(["admin", "user"]);
 ```
 
 Negative assertions (`04-not-found`) check what must *not* happen:
 
 ```js
-pm.response.to.have.status(404);
-pm.response.to.not.be.success;
-pm.expect(body).to.not.have.property("id");
-pm.expect(body.error).to.not.include("exception");       // no stack traces leaked
-pm.response.to.not.have.header("Set-Cookie");
+rigel.response.to.have.status(404);
+rigel.response.to.not.be.success;
+rigel.expect(body).to.not.have.property("id");
+rigel.expect(body.error).to.not.include("exception");       // no stack traces leaked
+rigel.response.to.not.have.header("Set-Cookie");
 ```
 
 Run: `rigel run examples/showcase -e local --folder 01-basics`
@@ -155,8 +155,8 @@ const userSchema = {
     // ...
   },
 };
-pm.test("body matches the user schema", () => pm.response.to.have.jsonSchema(userSchema));
-pm.test("chai style", () => pm.expect(pm.response.json()).to.have.jsonSchema(userSchema));
+rigel.test("body matches the user schema", () => rigel.response.to.have.jsonSchema(userSchema));
+rigel.test("chai style", () => rigel.expect(rigel.response.json()).to.have.jsonSchema(userSchema));
 ```
 
 A violation reads like this (from the failures demo):
@@ -175,13 +175,13 @@ To check a schema you already have in an OpenAPI file, see `rigel lint` and `rig
 
 ```js
 // 01-login: save what later requests need
-pm.environment.set("token", pm.response.json().token);
+rigel.environment.set("token", rigel.response.json().token);
 // 03-create-order:
-pm.collectionVariables.set("order_id", pm.response.json().id);
+rigel.collectionVariables.set("order_id", rigel.response.json().id);
 ```
 
-Values set by scripts (`pm.environment.set`, `pm.collectionVariables.set`,
-`pm.globals.set`) stay in memory only: for the run in the CLI, and in the desktop app
+Values set by scripts (`rigel.environment.set`, `rigel.collectionVariables.set`,
+`rigel.globals.set`) stay in memory only: for the run in the CLI, and in the desktop app
 while the collection stays open (switching to another collection or quitting ends them). They are never written to
 `environments/*.toml` or any other file, so tokens never end up in git.
 
@@ -205,7 +205,7 @@ token = "{{token}}"
   DELETE http://127.0.0.1:49756/orders/ord-1 [204 No Content, 0 B, 0 ms]
 ```
 
-Use `pm.execution.setNextRequest("name")` to branch or loop when order alone is not enough.
+Use `rigel.execution.setNextRequest("name")` to branch or loop when order alone is not enough.
 
 ## 04 Data-driven: CSV and JSON files
 
@@ -220,9 +220,9 @@ id,name,role,missing_id
 ```
 
 ```js
-const row = pm.info.iteration + 1;
-pm.test(`row ${row}: user is ${pm.iterationData.get("name")}`, () =>
-  pm.expect(pm.response.json().name).to.equal(pm.iterationData.get("name")));
+const row = rigel.info.iteration + 1;
+rigel.test(`row ${row}: user is ${rigel.iterationData.get("name")}`, () =>
+  rigel.expect(rigel.response.json().name).to.equal(rigel.iterationData.get("name")));
 ```
 
 Columns are also variables, so the URL is just `{{base}}/users/{{id}}`. The showcase scripts fall
@@ -263,13 +263,13 @@ visible to its requests and to teardown:
 
 ```js
 // 05-hooks-fixtures/folder.toml, setup
-const tenant = pm.run.name("tenant");                    // "tenant-<run id>"
-pm.collectionVariables.set("tenant", tenant);
-pm.sendRequest({ method: "POST", url: base + "/tenants", /* ... */ }, (err, res) => {
-  pm.collectionVariables.set("tenant_id", res.json().id);
+const tenant = rigel.run.name("tenant");                    // "tenant-<run id>"
+rigel.collectionVariables.set("tenant", tenant);
+rigel.sendRequest({ method: "POST", url: base + "/tenants", /* ... */ }, (err, res) => {
+  rigel.collectionVariables.set("tenant_id", res.json().id);
 });
 // teardown
-pm.sendRequest({ method: "DELETE", url: base + "/tenants/" + pm.collectionVariables.get("tenant_id") });
+rigel.sendRequest({ method: "DELETE", url: base + "/tenants/" + rigel.collectionVariables.get("tenant_id") });
 ```
 
 The JSON report records every hook (`hooks[]`, with `kind`, `scope`, `ok`), and a failed hook fails
@@ -291,47 +291,47 @@ setup created was deleted by the teardown.
 **Fixtures.** `fixtures/users.json` and `fixtures/plans.csv` are shared test data:
 
 ```js
-const users = pm.fixtures.get("users");      // parsed JSON
-const plans = pm.fixtures.get("plans");      // CSV -> [{plan: "free", price: "0", seats: "1"}, ...] (strings)
-pm.fixtures.list();                          // ["plans", "users"]
+const users = rigel.fixtures.get("users");      // parsed JSON
+const plans = rigel.fixtures.get("plans");      // CSV -> [{plan: "free", price: "0", seats: "1"}, ...] (strings)
+rigel.fixtures.list();                          // ["plans", "users"]
 ```
 
 **Seeded fake data and run ids.**
 
 ```js
-pm.faker.name();  pm.faker.email("example.test");  pm.faker.uuid();  pm.faker.int(18, 90);
-pm.run.id;                    // 8 hex chars, unique per run
-pm.run.email("alice");        // run-<id>+alice@test.local
-pm.run.name("tenant");        // tenant-<id>
+rigel.faker.name();  rigel.faker.email("example.test");  rigel.faker.uuid();  rigel.faker.int(18, 90);
+rigel.run.id;                    // 8 hex chars, unique per run
+rigel.run.email("alice");        // run-<id>+alice@test.local
+rigel.run.name("tenant");        // tenant-<id>
 ```
 
 `--seed 42` reproduces the same names and emails; run the same folder twice with the same seed and
 the data is identical, a different seed gives different data (the Rust test asserts both). Put the run id
 in everything you create, so parallel CI runs never collide and a crashed run's leftovers are easy to find.
 
-A pre-request script can rewrite what is sent: `pm.request.body.update(text)` (or `pm.request.body.raw = text`)
-replaces the body, and `pm.request.headers.add/upsert/remove` and `pm.request.url = ...` change headers and URL.
+A pre-request script can rewrite what is sent: `rigel.request.body.update(text)` (or `rigel.request.body.raw = text`)
+replaces the body, and `rigel.request.headers.add/upsert/remove` and `rigel.request.url = ...` change headers and URL.
 The faker request builds its whole JSON body this way.
 
 ## 06 Resilience: eventually, retries, quarantine
 
-**`pm.eventually`: wait for something that becomes true later** (queues, search indexes, async jobs).
+**`rigel.eventually`: wait for something that becomes true later** (queues, search indexes, async jobs).
 No `sleep` guessing:
 
 ```js
-pm.test("job reaches DONE", async () => {
-  const url = pm.variables.replaceIn("{{base}}/jobs/{{job_id}}");
-  const result = await pm.eventually(async (attempt) => {
-    const r = await pm.sendRequest(url);
-    pm.expect(r.json().status).to.equal("DONE");     // throws until true
+rigel.test("job reaches DONE", async () => {
+  const url = rigel.variables.replaceIn("{{base}}/jobs/{{job_id}}");
+  const result = await rigel.eventually(async (attempt) => {
+    const r = await rigel.sendRequest(url);
+    rigel.expect(r.json().status).to.equal("DONE");     // throws until true
     return { attempt, body: r.json() };
   }, { timeout: 4000, interval: 100 });
-  pm.expect(result.attempt).to.be.above(1);          // it really had to wait
+  rigel.expect(result.attempt).to.be.above(1);          // it really had to wait
 });
 ```
 
 If it never becomes true the failure says so:
-`pm.eventually: gave up after N attempts in T ms (timeout X ms). Last error: <message>`.
+`rigel.eventually: gave up after N attempts in T ms (timeout X ms). Last error: <message>`.
 The wait is capped by `--timeout-script` (default 5000 ms); raise it for long waits.
 
 **Retries and flaky marking.** The app's `/flaky` fails twice, then recovers.
@@ -389,14 +389,14 @@ secret = "showcase-secret"
 payload = '{"sub":"showcase-client","scope":"read"}'
 ```
 
-**`pm.jwt`** decodes a token (it does not verify the signature) so you can assert on claims and expiry:
+**`rigel.jwt`** decodes a token (it does not verify the signature) so you can assert on claims and expiry:
 
 ```js
-const token = pm.environment.get("token");
-pm.expect(pm.jwt.decode(token).header.alg).to.equal("HS256");
-const c = pm.jwt.claims(token);                       // { sub: "1", role: "admin", iss: "showcase-app", ... }
-pm.expect(pm.jwt.isExpired(token)).to.be.false;
-pm.expect(pm.jwt.expiresIn(token)).to.be.within(3000, 3600);   // seconds left
+const token = rigel.environment.get("token");
+rigel.expect(rigel.jwt.decode(token).header.alg).to.equal("HS256");
+const c = rigel.jwt.claims(token);                       // { sub: "1", role: "admin", iss: "showcase-app", ... }
+rigel.expect(rigel.jwt.isExpired(token)).to.be.false;
+rigel.expect(rigel.jwt.expiresIn(token)).to.be.within(3000, 3600);   // seconds left
 ```
 
 **Negative checks by hand** (`06`, `07`, `08`): no credentials, a garbage token, an expired token are
@@ -443,21 +443,21 @@ the capture servers are, using the variables above:
 ```
 
 ```js
-pm.test("welcome mail arrives with a 6-digit code", async () => {
-  const mail = await pm.mail.waitFor(
+rigel.test("welcome mail arrives with a 6-digit code", async () => {
+  const mail = await rigel.mail.waitFor(
     { to: `run-${runId}+alice@example.test`, subject: "^Welcome", runOnly: true }, { timeout: 4000 });
-  pm.expect(mail.links[0]).to.match(/\/verify\?token=/);
+  rigel.expect(mail.links[0]).to.match(/\/verify\?token=/);
   const code = mail.code("code is (\\d{6})");          // first capture group
-  pm.collectionVariables.set("mail_code", code);       // the next request submits it
+  rigel.collectionVariables.set("mail_code", code);       // the next request submits it
 });
-pm.test("billing webhook is delivered", async () => {
-  const hook = await pm.webhook.waitFor({ path: `/hooks/run-${runId}/signup`, method: "POST" });
-  pm.expect(hook.json.event).to.equal("user.signed_up");
+rigel.test("billing webhook is delivered", async () => {
+  const hook = await rigel.webhook.waitFor({ path: `/hooks/run-${runId}/signup`, method: "POST" });
+  rigel.expect(hook.json.event).to.equal("user.signed_up");
 });
-pm.test("SMS code is sent", async () => {
-  const sms = await pm.sms.waitFor({ to: "+15550001111" });
-  pm.expect(sms.provider).to.equal("twilio");
-  pm.expect(sms.code()).to.match(/^\d{6}$/);           // first 4-8 digit number
+rigel.test("SMS code is sent", async () => {
+  const sms = await rigel.sms.waitFor({ to: "+15550001111" });
+  rigel.expect(sms.provider).to.equal("twilio");
+  rigel.expect(sms.code()).to.match(/^\d{6}$/);           // first 4-8 digit number
 });
 ```
 
@@ -478,13 +478,13 @@ Run ids keep parallel runs apart: use `run-<id>+name@...` recipients and `/hooks
   ✓ the emailed code verifies the account
 ```
 
-**`pm.otp`** computes the codes authenticator apps show, so a test can pass 2FA. The showcase checks
+**`rigel.otp`** computes the codes authenticator apps show, so a test can pass 2FA. The showcase checks
 the published RFC vectors (RFC 6238 and RFC 4226) so it needs no server:
 
 ```js
-pm.otp.totp("12345678901234567890", { encoding: "ascii", digits: 8, timestamp: 59000 });  // "94287082"
-pm.otp.hotp("12345678901234567890", 0, { encoding: "ascii" });                             // "755224"
-pm.otp.totp("JBSWY3DPEHPK3PXP");    // base32 secret from the QR code, the code for "now"
+rigel.otp.totp("12345678901234567890", { encoding: "ascii", digits: 8, timestamp: 59000 });  // "94287082"
+rigel.otp.hotp("12345678901234567890", 0, { encoding: "ascii" });                             // "755224"
+rigel.otp.totp("JBSWY3DPEHPK3PXP");    // base32 secret from the QR code, the code for "now"
 ```
 
 ## 09 Infrastructure: DNS, TCP, TLS
@@ -492,17 +492,17 @@ pm.otp.totp("JBSWY3DPEHPK3PXP");    // base32 secret from the QR code, the code 
 **For:** checks outside HTTP. They honour the run's network policy like requests do.
 
 ```js
-const r = await pm.dns.resolve("api.example.test", "A", { resolver: "127.0.0.1:5353" });
-pm.expect(r.records.map((x) => x.data)).to.have.members(["192.0.2.7", "192.0.2.8"]);
-pm.expect(r.min_ttl).to.be.at.least(60);
-(await pm.dns.resolve("nope.example.test", "A", { resolver })).status;   // "nxdomain"
+const r = await rigel.dns.resolve("api.example.test", "A", { resolver: "127.0.0.1:5353" });
+rigel.expect(r.records.map((x) => x.data)).to.have.members(["192.0.2.7", "192.0.2.8"]);
+rigel.expect(r.min_ttl).to.be.at.least(60);
+(await rigel.dns.resolve("nope.example.test", "A", { resolver })).status;   // "nxdomain"
 
-const t = await pm.tcp.check("127.0.0.1", 8080, { timeout: 2000 });
-pm.expect(t.open).to.be.true;  pm.expect(t.connect_ms).to.be.below(1000);
+const t = await rigel.tcp.check("127.0.0.1", 8080, { timeout: 2000 });
+rigel.expect(t.open).to.be.true;  rigel.expect(t.connect_ms).to.be.below(1000);
 // a closed port is a result ({ open: false, status: "closed" }), not an error
 
-const cert = await pm.tls.inspect("example.com", 443);        // against a real host
-pm.expect(cert.days_left).to.be.above(14);  pm.expect(cert.trusted).to.be.true;
+const cert = await rigel.tls.inspect("example.com", 443);        // against a real host
+rigel.expect(cert.days_left).to.be.above(14);  rigel.expect(cert.trusted).to.be.true;
 ```
 
 The showcase runs against a tiny local resolver and the fake app's port. It has no TLS server (it must
@@ -558,15 +558,15 @@ See [Testing with databases](#testing-with-databases) for how to use this in tes
 
 * **GraphQL:** `[body] type = "graphql"` with `query` and `variables`; assert on `data` and `errors`
   (GraphQL answers `200` even for errors, so check the body).
-* **Cookies:** one cookie jar is shared by every request in a run, like a browser session. `pm.cookies.get/has/toObject`
-  read it, `pm.cookies.jar()` edits it. Request 03 receives `Set-Cookie`, request 04 proves it was sent back.
-* **`pm.sendRequest`:** extra calls from a script, with `await` or a callback; counts toward the per-script send limit.
-* **`pm.visualizer.set(template, data)`:** renders an HTML view of the result in the app and the HTML report.
+* **Cookies:** one cookie jar is shared by every request in a run, like a browser session. `rigel.cookies.get/has/toObject`
+  read it, `rigel.cookies.jar()` edits it. Request 03 receives `Set-Cookie`, request 04 proves it was sent back.
+* **`rigel.sendRequest`:** extra calls from a script, with `await` or a callback; counts toward the per-script send limit.
+* **`rigel.visualizer.set(template, data)`:** renders an HTML view of the result in the app and the HTML report.
 
 ```js
-const res = await pm.sendRequest({ method: "POST", url: base + "/echo",
+const res = await rigel.sendRequest({ method: "POST", url: base + "/echo",
   header: { "Content-Type": "application/json" }, body: { mode: "raw", raw: JSON.stringify({ ping: "pong" }) } });
-pm.visualizer.set("<table>{{#each users}}<tr><td>{{id}}</td><td>{{name}}</td></tr>{{/each}}</table>", { users });
+rigel.visualizer.set("<table>{{#each users}}<tr><td>{{id}}</td><td>{{name}}</td></tr>{{/each}}</table>", { users });
 ```
 
 ## 12 Mock: saved examples as a server
@@ -585,15 +585,15 @@ against the real app, which makes the saved example a contract check.
 ### Verify what the mock received, and make it misbehave
 
 `rigel run <collection> --mock <dir>` serves the saved examples of `<dir>` on loopback for the duration of the
-run (global `rigel_mock_base`) and enables `pm.mock`:
+run (global `rigel_mock_base`) and enables `rigel.mock`:
 
 ```js
-await pm.mock.verify({ method: "POST", path: "/orders", bodyContains: "sku-42", times: 1 });
-await pm.mock.verify({ method: "DELETE", path: "/orders/*", never: true });      // never called
-await pm.mock.verifyInOrder([{ path: "/login" }, { path: "/orders" }]);          // in this order
-const calls = await pm.mock.calls({ method: "POST" });                            // what it received
-await pm.mock.fault({ kind: "status", status: 503, path: "/orders", times: 2 });  // inject a fault
-await pm.mock.clearFaults();
+await rigel.mock.verify({ method: "POST", path: "/orders", bodyContains: "sku-42", times: 1 });
+await rigel.mock.verify({ method: "DELETE", path: "/orders/*", never: true });      // never called
+await rigel.mock.verifyInOrder([{ path: "/login" }, { path: "/orders" }]);          // in this order
+const calls = await rigel.mock.calls({ method: "POST" });                            // what it received
+await rigel.mock.fault({ kind: "status", status: 503, path: "/orders", times: 2 });  // inject a fault
+await rigel.mock.clearFaults();
 ```
 
 A failed `verify` names the expected and actual counts and lists the calls received. Expectations take
@@ -802,7 +802,7 @@ rigel --json db query ./c local --sql "SELECT count(*) AS n FROM orders" | jq -e
 
 **Upcoming (not available yet).**
 
-* `pm.db` inside scripts (query the database from a test or a hook, for example to assert the row a request
+* `rigel.db` inside scripts (query the database from a test or a hook, for example to assert the row a request
   created, or to clean up in a teardown). Another lane is building it; the showcase does not use it.
 * Code-first tests: the same engine driven from a test file in your language instead of TOML, so a database
   assertion sits next to the request that caused it.
@@ -812,24 +812,24 @@ through `--json`, and keep request assertions in the collection.
 
 ## Testing with message brokers: publish, then wait
 
-`pm.messages` is two-way. `waitFor` and `listen` read what the app emits; `publish` sends the event
+`rigel.messages` is two-way. `waitFor` and `listen` read what the app emits; `publish` sends the event
 that starts a flow, so a test can drive an event-driven app without a helper service.
 `examples/e2e-orders` does the whole loop against Kafka: publish `order.created`, poll the API until
 the order appears, then wait for `order.processed`.
 
 ```js
-await pm.messages.listen("kafka:order-events");               // buffer first
-const receipt = await pm.messages.publish({
+await rigel.messages.listen("kafka:order-events");               // buffer first
+const receipt = await rigel.messages.publish({
   source: "kafka:orders",            // kind:target, same as waitFor
   key: "ord-1",
   value: { type: "order.created", order_id: "ord-1", total: 42 },   // string, or JSON-encoded
-  headers: { "x-test-run": pm.run.id },
+  headers: { "x-test-run": rigel.run.id },
   // partition: 0,
   // schema: { subject: "orders-value" },   // Schema Registry wire format (or { id: 7 })
 });
 // Kafka receipt: { partition, offset }
-await pm.eventually(async () => { /* GET /orders/ord-1 must be 200 */ });
-await pm.messages.waitFor({ source: "kafka:order-events", match: { json: { path: "$.type", value: "order.processed" } } });
+await rigel.eventually(async () => { /* GET /orders/ord-1 must be 200 */ });
+await rigel.messages.waitFor({ source: "kafka:order-events", match: { json: { path: "$.type", value: "order.processed" } } });
 ```
 
 What each source accepts. Connection settings come from `messaging/<kind>.toml` or a named
@@ -878,7 +878,7 @@ Publishing is a side effect, so it is guarded:
 * In a production environment (red, or a name containing "prod" but not "preprod"/"non-prod"),
   publishing needs `--allow-prod-publish`; the desktop asks you to type the environment's name.
 
-`rigel test` (code-first) and `rigel send` on a request file wire `pm.db` and `pm.messages` the same way
+`rigel test` (code-first) and `rigel send` on a request file wire `rigel.db` and `rigel.messages` the same way
 as `rigel run`, and take `--production` / `--allow-prod-writes` / `--allow-prod-publish`.
 
 To try the example without a broker, the test suite swaps the two Kafka sources for in-process ones
@@ -888,6 +888,6 @@ To try the example without a broker, the test suite swaps the two Kafka sources 
 ## Where to go next
 
 * [cli.md](cli.md): exit codes, `--json`, trust, reporters, lint, docs.
-* [testing.md](testing.md): hooks, `pm.eventually`, fixtures, seeds, retries and OTP in detail.
+* [testing.md](testing.md): hooks, `rigel.eventually`, fixtures, seeds, retries and OTP in detail.
 * [capture.md](capture.md): the mail, webhook and SMS capture servers.
 * [TESTING_STRATEGY.md](TESTING_STRATEGY.md): how Rigel itself is tested.

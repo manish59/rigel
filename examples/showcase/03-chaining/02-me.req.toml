@@ -9,10 +9,10 @@ token = "{{token}}"
 
 [scripts.tests]
 code = '''
-pm.test("authenticated", () => pm.response.to.have.status(200));
-pm.test("it is the user we logged in as", () => {
-  const me = pm.response.json();
-  pm.expect(String(me.id)).to.equal(pm.environment.get("user_id"));
-  pm.expect(me.name).to.equal("Ada");
+rigel.test("authenticated", () => rigel.response.to.have.status(200));
+rigel.test("it is the user we logged in as", () => {
+  const me = rigel.response.json();
+  rigel.expect(String(me.id)).to.equal(rigel.environment.get("user_id"));
+  rigel.expect(me.name).to.equal("Ada");
 });
 '''

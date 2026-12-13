@@ -7,7 +7,7 @@ generates it three ways, all reproducible with a seed:
 |---|---|---|
 | Anywhere `{{ }}` works | Postman-style dynamic variables | `{{$randomEmail}}` |
 | Inside an expression | `faker.*`, `random.*`, `seq()` | `{{ faker.city()\|upper }}` |
-| In a script | `pm.faker`, `pm.run` | `pm.faker.email("example.test")` |
+| In a script | `rigel.faker`, `rigel.run` | `rigel.faker.email("example.test")` |
 
 Example: [`examples/tutorials/03-fake-data`](../../examples/tutorials/03-fake-data)
 
@@ -71,17 +71,17 @@ emails, usernames, order numbers), include the run id:
 }
 ```
 
-- `{{$runId}}` is 8 hex characters, new for every run (also `pm.run.id` in scripts). It also
+- `{{$runId}}` is 8 hex characters, new for every run (also `rigel.run.id` in scripts). It also
   makes leftovers of a crashed run easy to find and delete.
 - `seq()` counts 1, 2, 3 ... across the whole run.
-- In scripts: `pm.run.email("bob")` is `run-<id>+bob@test.local`, `pm.run.name("tenant")` is
+- In scripts: `rigel.run.email("bob")` is `run-<id>+bob@test.local`, `rigel.run.name("tenant")` is
   `tenant-<id>`.
 
 ## Seeding
 
 | Run | What is reproducible |
 |---|---|
-| `rigel run --seed N` | every `{{$random...}}`, `{{$guid}}`, `random.*`, `faker.*` and `pm.faker` value |
+| `rigel run --seed N` | every `{{$random...}}`, `{{$guid}}`, `random.*`, `faker.*` and `rigel.faker` value |
 | `rigel load --seed N` | faker data and think times in a load test |
 | no seed | a random seed, printed at the end of the run |
 
@@ -283,14 +283,14 @@ independently (as in Postman); pick one currency with
 `{% set c = random.choice(["USD", "EUR"]) %}` in a body with blocks if they must agree.
 `$randomBankAccountIban` has a valid ISO 13616 check digit, so validators accept it.
 
-## In scripts: `pm.faker`
+## In scripts: `rigel.faker`
 
 ```js
-pm.faker.name();  pm.faker.firstName();  pm.faker.email("example.test");
-pm.faker.uuid();  pm.faker.int(18, 90);  pm.faker.digits(6);  pm.faker.choice(["a", "b"]);
+rigel.faker.name();  rigel.faker.firstName();  rigel.faker.email("example.test");
+rigel.faker.uuid();  rigel.faker.int(18, 90);  rigel.faker.digits(6);  rigel.faker.choice(["a", "b"]);
 ```
 
-`pm.faker` is seeded by the same `--seed`. Its word lists are smaller than the template set
+`rigel.faker` is seeded by the same `--seed`. Its word lists are smaller than the template set
 (it has no cities, jobs or addresses); for anything beyond names, emails and numbers, generate in the
 template (`{{$randomCity}}`) or set a variable from a template.
 

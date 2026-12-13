@@ -12,27 +12,28 @@ rigel mock --from api.yaml --port 4010                         # terminal 1
 RIGEL_SECRET_PASSWORD=lovelace rigel run . -e local --trust    # terminal 2
 ```
 
-## `pm.test` and `pm.expect`
+## `rigel.test` and `rigel.expect`
 
-Scripts are JavaScript with Postman's `pm.*` API, so existing Postman tests run unchanged.
+Scripts are JavaScript (or Python) with the `rigel.*` API. `pm` is the same object under its
+Postman name, so existing Postman tests (`pm.test`, `pm.expect`, ...) run unchanged.
 A request has a pre-request script (`[scripts.pre_request]`) and a test script
 (`[scripts.tests]`):
 
 ```js
-pm.test("status is 200", () => pm.response.to.have.status(200));
-pm.test("same user as the login", () =>
-  pm.expect(String(pm.response.json().id)).to.equal(pm.environment.get("user_id")));
-pm.test("response time under 1 s", () => pm.expect(pm.response.responseTime).to.be.below(1000));
-pm.test("JSON content type", () => pm.response.to.have.header("Content-Type"));
-pm.test("matches the schema", () => pm.response.to.have.jsonSchema({
+rigel.test("status is 200", () => rigel.response.to.have.status(200));
+rigel.test("same user as the login", () =>
+  rigel.expect(String(rigel.response.json().id)).to.equal(rigel.environment.get("user_id")));
+rigel.test("response time under 1 s", () => rigel.expect(rigel.response.responseTime).to.be.below(1000));
+rigel.test("JSON content type", () => rigel.response.to.have.header("Content-Type"));
+rigel.test("matches the schema", () => rigel.response.to.have.jsonSchema({
   type: "object",
   required: ["id", "name", "plan"],
   properties: { id: { type: "integer" }, name: { type: "string" }, plan: { enum: ["free", "pro"] } },
 }));
 ```
 
-`pm.request` is the request as it was sent (variables and templates resolved), so a test can
-check that too: `pm.request.headers.get("Authorization")`.
+`rigel.request` is the request as it was sent (variables and templates resolved), so a test can
+check that too: `rigel.request.headers.get("Authorization")`.
 
 **Desktop.** Open a request, **Scripts** tab, pick *Tests*. Send with Cmd+Enter; the
 **Tests** tab of the response shows each result.
@@ -43,9 +44,9 @@ check that too: `pm.request.headers.get("Authorization")`.
 
 ```js
 // 01-login.req.toml, tests
-const body = pm.response.json();
-pm.environment.set("token", body.token);
-pm.environment.set("user_id", String(body.user.id));
+const body = rigel.response.json();
+rigel.environment.set("token", body.token);
+rigel.environment.set("user_id", String(body.user.id));
 ```
 
 ```toml
@@ -63,7 +64,7 @@ path = "$.plan"
 
 Requests run in `seq` order. Values set by scripts live for the run (in the desktop app: while
 the collection stays open); they are never written back to
-`environments/local.toml` or any other file, so tokens never end up in git. `pm.execution.setNextRequest("name")`
+`environments/local.toml` or any other file, so tokens never end up in git. `rigel.execution.setNextRequest("name")`
 jumps to another request when order alone is not enough. In the desktop app the response viewer
 has **Set as variable** on a JSON value, which writes the same `[[extract]]` rule.
 
@@ -79,7 +80,7 @@ note_id,title
 ```
 
 Every request runs once per row; columns are variables (`{{note_id}}`) and
-`pm.iterationData.get("note_id")`:
+`rigel.iterationData.get("note_id")`:
 
 ```sh
 RIGEL_SECRET_PASSWORD=lovelace rigel run . -e local --trust -d data/notes.csv
@@ -198,7 +199,7 @@ Next: [End-to-end with real services](05-end-to-end-services.md).
 ## Debugging what was sent: Network log and attempts
 
 The **Network log** (View → Network Log, ⌘⇧L, or "Network log" in ⌘K) lists every exchange the
-app put on the wire, from Send, the collection runner, `pm.sendRequest` and load tests (the
+app put on the wire, from Send, the collection runner, `rigel.sendRequest` and load tests (the
 first 50 load-test requests plus every failure). It shows each request exactly as sent: the
 method, URL, every header and body, the response, the timing phases and the redirects.
 

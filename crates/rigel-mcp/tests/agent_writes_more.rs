@@ -250,6 +250,59 @@ async fn a_database_write_the_prompt_never_mentioned_is_refused_by_the_guard() {
     assert!(!t.contains("database writes were not approved"), "{t}");
 }
 
+/// `rigel` is the same object as `pm`: a database write through `rigel.db` asks the
+/// same question, and is refused or allowed the same way, as one through `pm.db`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rigel_db_write_asks_like_a_pm_db_write() {
+    let f = Fixture::new().await;
+    let db = f.dir.path().join("app.db");
+    let db_text = db.display().to_string().replace('\\', "/");
+    std::fs::create_dir_all(f.root.join("connections/databases")).unwrap();
+    std::fs::write(
+        f.root.join("connections/databases/seed.toml"),
+        format!("kind = \"sqlite\"\ndatabase = '{db_text}'\nallow_writes = true\n"),
+    )
+    .unwrap();
+    for (api, table) in [("pm", "t_pm"), ("rigel", "t_rigel")] {
+        let mut r = rigel_model::Request::new("Seeder", "GET", "{{base_url}}/small");
+        r.scripts.tests = Some(rigel_model::Script {
+            lang: rigel_model::ScriptLang::Js,
+            code: format!(
+                "{api}.test('seeded', () => {{ {api}.db.exec('seed', 'CREATE TABLE {table} (x INTEGER)'); }});"
+            ),
+        });
+        let dir = format!("seed_{api}");
+        rigel_model::fs::save_request(&f.root.join(&dir).join("s.req.toml"), &r).unwrap();
+
+        // Declined: asked once, nothing written.
+        let s = connect(f.config(), Some(false)).await;
+        let _ = s.call("run", json!({"path": dir, "env": "dev"})).await;
+        let p = s.prompts();
+        assert_eq!(p.len(), 1, "{api}: {p:?}");
+        assert!(
+            p[0].contains(
+                "scripts of `Seeder` use rigel.db/rigel.redis and may write to databases"
+            ),
+            "{api}: {}",
+            p[0]
+        );
+
+        // Accepted: asked once, the write goes through.
+        let s = connect(f.config(), Some(true)).await;
+        let (t, _) = s.call("run", json!({"path": dir, "env": "dev"})).await;
+        assert_eq!(s.prompts().len(), 1, "{api}");
+        assert!(
+            !t.contains("database writes were not approved"),
+            "{api}: {t}"
+        );
+        assert!(t.contains("seeded"), "{api}: {t}");
+        // The table now exists: the approved write really ran.
+        let s = connect(f.config(), Some(true)).await;
+        let (t, _) = s.call("run", json!({"path": dir, "env": "dev"})).await;
+        assert!(t.contains("already exists"), "{api}: {t}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn prove_asks_once_and_says_it_replays_the_writes() {
     let f = Fixture::new().await;

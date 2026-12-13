@@ -5,7 +5,7 @@ url = "{{base}}/jobs"
 
 [scripts.tests]
 code = '''
-pm.test("accepted (202)", () => pm.response.to.have.status(202));
-pm.test("job starts QUEUED", () => pm.expect(pm.response.json().status).to.equal("QUEUED"));
-pm.collectionVariables.set("job_id", pm.response.json().id);
+rigel.test("accepted (202)", () => rigel.response.to.have.status(202));
+rigel.test("job starts QUEUED", () => rigel.expect(rigel.response.json().status).to.equal("QUEUED"));
+rigel.collectionVariables.set("job_id", rigel.response.json().id);
 '''

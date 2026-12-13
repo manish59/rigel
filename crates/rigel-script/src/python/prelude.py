@@ -1163,6 +1163,11 @@ class _Request:
     def remove_header(self, key):
         self.headers.remove(key)
 
+    def __call__(self, o=None, **kw):
+        # `rigel.request(...)` (= `pm.request(...)`) in `rigel test` files: an
+        # ad-hoc request through the code-first client, same as `pm.rigel.request`.
+        return pm.rigel.request(o, **kw)
+
     def set_header(self, key, value):
         self.headers.upsert(key, value)
 
@@ -2267,7 +2272,13 @@ class _PM:
         self.expect = _expect
         self.eventually = _eventually
         self.send_request = _send_request
+        # Rigel extensions (no Postman `pm.*` uses these names): `pm.rigel` is
+        # the code-first client, and its `send`/`set_var`/`get_var` are also
+        # reachable here, so `rigel.send(...)` works on the top-level `rigel`.
         self.rigel = _Rigel()
+        self.send = self.rigel.send
+        self.set_var = self.rigel.set_var
+        self.get_var = self.rigel.get_var
 
     @property
     def faker(self):
@@ -2283,6 +2294,9 @@ class _PM:
 
 
 pm = _PM()
+# Rigel's own name for the scripting API; `pm` is the same object, kept for
+# Postman compatibility (`rigel is pm`).
+rigel = pm
 
 
 # ------------------------------------------------------------ importable API
@@ -2347,10 +2361,8 @@ class _Ctx:
 def _resolve_fixture(name, ctx):
     if name in ctx.cache:
         return ctx.cache[name]
-    if name in ("pm",):
+    if name in ("pm", "rigel"):
         v = pm
-    elif name == "rigel":
-        v = pm.rigel
     elif name == "expect":
         v = _expect
     elif name in _fixtures:
@@ -2494,14 +2506,23 @@ _user = {
     "parametrize": _parametrize,
     "skip": _skip_deco,
     "only": _only,
-    "rigel": pm.rigel,
+    "rigel": pm,
     "__rigel_codefirst__": _codefirst,
     "__name__": "__main__",
 }
 
-_modules["rigel"] = _Module(
+
+class _RigelModule(_Module):
+    """`import rigel`: the code-first helpers, and every other name from `pm`
+    (`rigel.environment`, `rigel.db`, ...), so `import rigel` reads like the global."""
+
+    def __getattr__(self, name):
+        return getattr(pm, name)
+
+
+_modules["rigel"] = _RigelModule(
     pm=pm, expect=_expect, test=_test, fixture=_fixture, parametrize=_parametrize,
-    skip=_skip_deco, only=_only, rigel=pm.rigel, send=pm.rigel.send, request=pm.rigel.request,
+    skip=_skip_deco, only=_only, rigel=pm, send=pm.send, request=pm.request,
 )
 
 # Nothing in the sandbox reads files or the terminal. RustPython registers its

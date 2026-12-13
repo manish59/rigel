@@ -2,12 +2,12 @@ name = "06 Visualizer: render the response as a table"
 seq = 6
 method = "GET"
 url = "{{base}}/users"
-docs = "pm.visualizer.set(template, data) renders an HTML view of the response in the app and the HTML report."
+docs = "rigel.visualizer.set(template, data) renders an HTML view of the response in the app and the HTML report."
 
 [scripts.tests]
 code = '''
-pm.test("users load", () => pm.response.to.have.status(200));
-pm.visualizer.set(
+rigel.test("users load", () => rigel.response.to.have.status(200));
+rigel.visualizer.set(
   "<table>{{#each users}}<tr><td>{{id}}</td><td>{{name}}</td><td>{{role}}</td></tr>{{/each}}</table>",
-  { users: pm.response.json().users });
+  { users: rigel.response.json().users });
 '''

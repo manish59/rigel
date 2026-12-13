@@ -1,7 +1,11 @@
 # End-to-end test core
 
-Hooks, `pm.eventually`, fixtures, seeded data, run isolation, retries and OTP.
+Hooks, `rigel.eventually`, fixtures, seeded data, run isolation, retries and OTP.
 Everything here is additive: collections that use none of it behave exactly as before.
+
+Scripts use the `rigel` object. `pm` is the same object under its Postman name (`rigel === pm`),
+kept so Postman scripts run unchanged; every `rigel.x` below is also `pm.x`. See
+[Scripts in the file format](file-format.md#scripts).
 
 ## Hooks
 
@@ -9,10 +13,10 @@ Scripts under `[scripts]` in `rigel.toml` (collection) and `folder.toml` (folder
 
 ```toml
 [scripts.setup]
-code = "pm.collectionVariables.set('tenant', 'acme-' + pm.run.id);"
+code = "rigel.collectionVariables.set('tenant', 'acme-' + rigel.run.id);"
 
 [scripts.teardown]
-code = "pm.sendRequest({ method: 'DELETE', url: pm.variables.replaceIn('{{base}}/tenants/{{tenant}}') });"
+code = "rigel.sendRequest({ method: 'DELETE', url: rigel.variables.replaceIn('{{base}}/tenants/{{tenant}}') });"
 ```
 
 Run-level hooks come from the embedder (`RunOptions::before_all` / `after_all`) or the CLI
@@ -26,8 +30,8 @@ before_all -> collection setup
 collection teardown -> after_all
 ```
 
-- Hook scripts see the same `pm.*` API as pre-request scripts (`pm.sendRequest`, variables,
-  `pm.fixtures`, `pm.eventually`, ...). Variables they set are visible to later requests and
+- Hook scripts see the same `rigel.*` API as pre-request scripts (`rigel.sendRequest`, variables,
+  `rigel.fixtures`, `rigel.eventually`, ...). Variables they set are visible to later requests and
   to teardown, so a setup can store created ids for the teardown to delete.
 - A folder's setup runs when the run first enters the folder in an iteration; its teardown runs
   when the run leaves it or the iteration ends. Collection setup/teardown and run hooks run
@@ -40,29 +44,29 @@ collection teardown -> after_all
   error, tests and console, separate from request results. A failed hook fails the run
   (`stats.hooks_failed`).
 
-## `pm.eventually(fn, { timeout, interval })`
+## `rigel.eventually(fn, { timeout, interval })`
 
 Retries `fn` until it stops throwing (or its promise stops rejecting) or `timeout` ms pass.
-`fn` may be sync or async, may call `pm.sendRequest`, and receives the attempt number.
+`fn` may be sync or async, may call `rigel.sendRequest`, and receives the attempt number.
 Defaults: `timeout` 5000 ms, `interval` 250 ms. Resolves with `fn`'s return value.
 
 ```js
-pm.test("order reaches SHIPPED", async () => {
-  await pm.eventually(async () => {
-    const r = await pm.sendRequest(pm.variables.replaceIn("{{base}}/orders/{{id}}"));
-    pm.expect(r.json().status).to.equal("SHIPPED");
+rigel.test("order reaches SHIPPED", async () => {
+  await rigel.eventually(async () => {
+    const r = await rigel.sendRequest(rigel.variables.replaceIn("{{base}}/orders/{{id}}"));
+    rigel.expect(r.json().status).to.equal("SHIPPED");
   }, { timeout: 30000, interval: 500 });
 });
 ```
 
-On failure the error reads `pm.eventually: gave up after N attempts in T ms (timeout X ms).
+On failure the error reads `rigel.eventually: gave up after N attempts in T ms (timeout X ms).
 Last error: <message>`. Notes:
 
-- Await it (inside `pm.test` for a named result). An un-awaited call that fails is still
-  reported, as a failed test named `pm.eventually`.
+- Await it (inside `rigel.test` for a named result). An un-awaited call that fails is still
+  reported, as a failed test named `rigel.eventually`.
 - It never exceeds the script time limit (`--timeout-script`, default 5000 ms): the effective
   timeout is capped to what is left. Raise `--timeout-script` for long waits. Each
-  `pm.sendRequest` still counts toward the per-script send limit.
+  `rigel.sendRequest` still counts toward the per-script send limit.
 - Waiting sleeps through the host (no busy loop). Cancelling the run ends the wait with
   `cancelled after N attempts`.
 
@@ -70,16 +74,16 @@ Last error: <message>`. Notes:
 
 ```
 fixtures/
-  users.json           pm.fixtures.get("users")        parsed JSON
-  plans.csv            pm.fixtures.get("plans")        [{header: "value", ...}, ...] (strings)
-  billing/cards.json   pm.fixtures.get("billing/cards")
+  users.json           rigel.fixtures.get("users")        parsed JSON
+  plans.csv            rigel.fixtures.get("plans")        [{header: "value", ...}, ...] (strings)
+  billing/cards.json   rigel.fixtures.get("billing/cards")
 ```
 
-`pm.fixtures.list()` returns the names. Names may contain letters, digits, `-_./` and no
+`rigel.fixtures.list()` returns the names. Names may contain letters, digits, `-_./` and no
 `..`; files over 16 MB are refused. Per-run data supplied by the embedder
 (`RunOptions::fixture_data`, a name -> JSON map) takes precedence over files of the same name.
 To pass data from a setup hook to requests, store JSON in a variable:
-`pm.collectionVariables.set("created", JSON.stringify(ids))`.
+`rigel.collectionVariables.set("created", JSON.stringify(ids))`.
 
 ## Seeded data
 
@@ -87,14 +91,14 @@ To pass data from a setup hook to requests, store JSON in a variable:
 rigel run . --seed 42
 ```
 
-The seed drives `pm.faker`, the template helpers (`{{ random.int(1,9) }}`,
+The seed drives `rigel.faker`, the template helpers (`{{ random.int(1,9) }}`,
 `{{ faker.email() }}`) and `{{$guid}}` / `{{$randomInt}}`. Without `--seed` a random one is
 chosen. **Every report prints the seed** (`seed: N` in the CLI summary, `seed` in the JSON
 report); rerun with it to reproduce the data of a failing run. Seeds are `0..=2^53-1`.
 Within a seeded run each script draws from its own stream, so two scripts do not generate
 the same values, and the same run order gives the same values.
 
-`pm.faker`: `int(min,max)`, `float`, `bool`, `choice(list)`, `digits(n)`, `string(n)`,
+`rigel.faker`: `int(min,max)`, `float`, `bool`, `choice(list)`, `digits(n)`, `string(n)`,
 `uuid`, `firstName`, `lastName`, `name`, `username`, `email([domain])`, `phone`, `company`,
 `city`, `address`, `word`, `words(n)`, `sentence`, `ip`, `date` (2000-2030, from the seed).
 
@@ -102,15 +106,15 @@ Dates and timestamps (`{{$timestamp}}`, `now()`) come from the clock and are not
 
 ## Isolation
 
-Each run has a short unique id (8 hex chars): `pm.run.id`, `{{$runId}}`, and
-`run_id` in the JSON report. `pm.run.seed` is the run seed.
+Each run has a short unique id (8 hex chars): `rigel.run.id`, `{{$runId}}`, and
+`run_id` in the JSON report. `rigel.run.seed` is the run seed.
 
 Convention for test data so parallel CI runs never collide: put the run id in every
 identifier you create.
 
-- Emails: `run-<id>+alice@test.local`. `pm.run.email("alice")` builds it.
-- Names and slugs: `pm.run.name("tenant")` gives `tenant-<id>`; or write
-  `` `order-${pm.run.id}-1` ``.
+- Emails: `run-<id>+alice@test.local`. `rigel.run.email("alice")` builds it.
+- Names and slugs: `rigel.run.name("tenant")` gives `tenant-<id>`; or write
+  `` `order-${rigel.run.id}-1` ``.
 - Cleanup: delete by that prefix in teardown, so a crashed run's data is easy to find.
 
 ## Flaky tests
@@ -145,30 +149,30 @@ counts). Later runs print `slower than usual` (over 2x the median and 50 ms more
 samples) and `flaky: ... needed a retry in K of N runs`. `.rigel/` gets a `.gitignore`
 containing `*`.
 
-## `pm.otp`
+## `rigel.otp`
 
 ```js
-pm.otp.totp(secret, { digits: 6, period: 30, algorithm: "SHA1", encoding: "base32", timestamp: Date.now() })
-pm.otp.hotp(secret, counter, { digits: 6, algorithm: "SHA1", encoding: "base32" })
+rigel.otp.totp(secret, { digits: 6, period: 30, algorithm: "SHA1", encoding: "base32", timestamp: Date.now() })
+rigel.otp.hotp(secret, counter, { digits: 6, algorithm: "SHA1", encoding: "base32" })
 ```
 
 RFC 6238 / RFC 4226. `secret` is base32 by default (what authenticator apps use; spaces and
 padding are ignored); `encoding` can be `"ascii"` or `"hex"`. `algorithm`: `SHA1`, `SHA256`,
 `SHA512`. `digits` 1-10. Returns a zero-padded string. `timestamp` is in ms (default: now).
 
-## `pm.db`: assert on database state
+## `rigel.db`: assert on database state
 
 Connections live in the collection's `databases/<name>.toml` (see `rigel db`). One
 pooled connection per name is opened on first use and closed when the run ends.
 
 ```js
-const user = await pm.db.one("app", "SELECT id, verified FROM users WHERE email = $1", [email]);
-const rows = await pm.db.query("app", "SELECT * FROM orders WHERE user_id = $1", [id], { timeout: 2000 });
-const n = await pm.db.exec("app", "DELETE FROM users WHERE email = $1", [email]);
+const user = await rigel.db.one("app", "SELECT id, verified FROM users WHERE email = $1", [email]);
+const rows = await rigel.db.query("app", "SELECT * FROM orders WHERE user_id = $1", [id], { timeout: 2000 });
+const n = await rigel.db.exec("app", "DELETE FROM users WHERE email = $1", [email]);
 // NoSQL (mongodb, dynamodb, redis connections):
-await pm.db.find("mongo", "users", { email }, { limit: 1 });
-await pm.db.aggregate("mongo", "orders", [{ $match: { paid: true } }]);
-await pm.db.get("dynamo", "Users", { id: "u1" });
+await rigel.db.find("mongo", "users", { email }, { limit: 1 });
+await rigel.db.aggregate("mongo", "orders", [{ $match: { paid: true } }]);
+await rigel.db.get("dynamo", "Users", { id: "u1" });
 ```
 
 `query` returns an array of row objects; `one` returns the single row and fails on zero or
@@ -178,7 +182,7 @@ several; `exec` returns rows affected. Rules:
   `query` are refused the same way.
 - In a production run (environment name contains `prod`, or `--production`) writes are
   refused unless the run has `--allow-prod-writes`.
-- Untrusted (restricted) collections run no scripts, so `pm.db` is refused there.
+- Untrusted (restricted) collections run no scripts, so `rigel.db` is refused there.
 - Statement text is shown in reports (secret values masked); parameters and rows are not.
 - In a `kind = "db"` item, pass values through `params` with the driver's placeholder
   (`$1`, `?`, `@P1`), for example `params = ["{{order_id}}"]`. A `{{variable}}` inside an SQL
@@ -186,11 +190,11 @@ several; `exec` returns rows affected. Rules:
   statement (`SELECT {json}`), each `{{variable}}` is inserted as an escaped JSON string, so a
   value cannot add fields or operators.
 
-## `pm.messages`: assert on events
+## `rigel.messages`: assert on events
 
 ```js
-await pm.messages.listen("kafka:user-events");          // buffer from now on (pre-request)
-const m = await pm.messages.waitFor(
+await rigel.messages.listen("kafka:user-events");          // buffer from now on (pre-request)
+const m = await rigel.messages.waitFor(
   { source: "kafka:user-events",
     match: { json: { path: "$.type", value: "user.verified" }, key: "u1", bodyContains: "x", header: "trace" } },
   { timeout: 5000 });
@@ -198,7 +202,7 @@ m.json; m.body; m.key; m.headers;
 ```
 
 Sources: `kafka:<topic>`, `sqs:<queue url>`, `redis:<stream>` / `redis:stream:<name>` /
-`redis:channel:<name>`, `mqtt:<topic filter>`, `amqp:<queue>`, `nats:<subject>`. `pm.messages.publish` sends to these too (see the testing guide). Connection
+`redis:channel:<name>`, `mqtt:<topic filter>`, `amqp:<queue>`, `nats:<subject>`. `rigel.messages.publish` sends to these too (see the testing guide). Connection
 settings come from `messaging/<kind>.toml`, or from a named connection
 `messaging/<name>.toml` with `kind = "<kind>"` picked with `{ source, connection }` (items set
 `connection = "<name>"` in `[message]` / `[kafka]`; `profile` still works). Files hold no

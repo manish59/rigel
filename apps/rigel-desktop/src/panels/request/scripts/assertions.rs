@@ -1,8 +1,10 @@
 //! No-code assertion builder: pure model, code generation and parsing.
 //!
-//! Each assertion becomes one readable `pm.test` block in the post-response
+//! Each assertion becomes one readable `rigel.test` block in the post-response
 //! script. The generated text is canonical, so [`parse`] reads back exactly
-//! what [`render`] wrote; code the user wrote by hand is left untouched.
+//! what [`render`] wrote (and the same blocks spelled with the Postman alias
+//! `pm.`, as earlier versions wrote them); code the user wrote by hand is left
+//! untouched.
 
 use serde_json::Value;
 
@@ -141,7 +143,7 @@ fn check_tail(c: &Check) -> String {
 }
 
 fn accessor(path: &str) -> String {
-    let mut s = String::from("pm.response.json()");
+    let mut s = String::from("rigel.response.json()");
     for g in parse_path(path) {
         match g {
             Seg::Key(k) if is_ident(&k) => {
@@ -175,34 +177,37 @@ pub fn title(a: &Assertion) -> String {
 
 fn body_line(a: &Assertion) -> String {
     match a {
-        Assertion::Status(n) => format!("pm.response.to.have.status({n});"),
+        Assertion::Status(n) => format!("rigel.response.to.have.status({n});"),
         Assertion::TimeBelow(n) => {
-            format!("pm.expect(pm.response.responseTime).to.be.below({n});")
+            format!("rigel.expect(rigel.response.responseTime).to.be.below({n});")
         }
         Assertion::Json { path, check } => {
-            format!("pm.expect({}){};", accessor(path), check_tail(check))
+            format!("rigel.expect({}){};", accessor(path), check_tail(check))
         }
         Assertion::Header { name, check } => format!(
-            "pm.expect(pm.response.headers.get({})){};",
+            "rigel.expect(rigel.response.headers.get({})){};",
             json_str(name),
             check_tail(check)
         ),
         Assertion::BodyContains(t) => {
-            format!("pm.expect(pm.response.text()).to.include({});", json_str(t))
+            format!(
+                "rigel.expect(rigel.response.text()).to.include({});",
+                json_str(t)
+            )
         }
         Assertion::BodyRegex(r) => {
             format!(
-                "pm.expect(pm.response.text()).to.match(/{}/);",
+                "rigel.expect(rigel.response.text()).to.match(/{}/);",
                 r.replace('/', "\\/")
             )
         }
     }
 }
 
-/// The readable `pm.test` block for one assertion.
+/// The readable `rigel.test` block for one assertion.
 pub fn render(a: &Assertion) -> String {
     format!(
-        "pm.test({}, () => {{\n  {}\n}});",
+        "rigel.test({}, () => {{\n  {}\n}});",
         json_str(&title(a)),
         body_line(a)
     )
@@ -219,7 +224,7 @@ pub fn render_all(list: &[Assertion]) -> String {
 pub struct Found {
     /// The assertion the block expresses.
     pub assertion: Assertion,
-    /// Byte range of the whole `pm.test(...)` block.
+    /// Byte range of the whole `rigel.test(...)` block.
     pub range: std::ops::Range<usize>,
 }
 
@@ -244,6 +249,8 @@ fn parse_check(tail: &str) -> Option<Check> {
 }
 
 fn parse_line(line: &str) -> Option<Assertion> {
+    // `rigel.` reads as its alias `pm.` (the same object).
+    let line = rigel_script::api_name::to_pm(line, false);
     let line = line.trim().strip_suffix(';')?;
     if let Some(n) = line
         .strip_prefix("pm.response.to.have.status(")
@@ -308,10 +315,17 @@ fn json_string_end(s: &str) -> Option<usize> {
 pub fn parse(script: &str) -> Vec<Found> {
     let mut out = vec![];
     let mut at = 0;
-    while let Some(p) = script[at..].find("pm.test(\"") {
+    // Blocks start with `rigel.test("` (what `render` writes) or `pm.test("`.
+    let next = |from: &str| {
+        ["rigel.test(", "pm.test("]
+            .iter()
+            .filter_map(|h| from.find(&format!("{h}\"")).map(|p| (p, h.len())))
+            .min()
+    };
+    while let Some((p, head)) = next(&script[at..]) {
         let start = at + p;
-        at = start + 9;
-        let after = &script[start + 8..];
+        at = start + head + 1;
+        let after = &script[start + head..];
         let Some(end) = json_string_end(after) else {
             continue;
         };
@@ -328,7 +342,7 @@ pub fn parse(script: &str) -> Vec<Found> {
         if rest[..nl].contains('\n') {
             continue;
         }
-        let len = 8 + end + ", () => {\n  ".len() + nl + "\n});".len();
+        let len = head + end + ", () => {\n  ".len() + nl + "\n});".len();
         out.push(Found {
             assertion,
             range: start..start + len,
@@ -433,18 +447,45 @@ mod tests {
     }
 
     #[test]
-    fn output_is_readable_pm_test_code() {
+    fn output_is_readable_rigel_test_code() {
         let t = render(&Assertion::Json {
             path: "data.token".into(),
             check: Check::Equals(json!("abc")),
         });
         assert_eq!(
             t,
-            "pm.test(\"JSON data.token equals \\\"abc\\\"\", () => {\n  pm.expect(pm.response.json().data.token).to.eql(\"abc\");\n});"
+            "rigel.test(\"JSON data.token equals \\\"abc\\\"\", () => {\n  rigel.expect(rigel.response.json().data.token).to.eql(\"abc\");\n});"
         );
         assert_eq!(
             render(&Assertion::Status(200)),
-            "pm.test(\"Status is 200\", () => {\n  pm.response.to.have.status(200);\n});"
+            "rigel.test(\"Status is 200\", () => {\n  rigel.response.to.have.status(200);\n});"
+        );
+    }
+
+    #[test]
+    fn blocks_written_with_pm_still_parse() {
+        let list = all();
+        let rigel = render_all(&list);
+        let pm = rigel_script::api_name::to_pm(&rigel, false).into_owned();
+        assert!(!pm.contains("rigel."));
+        let found = parse(&pm);
+        assert_eq!(
+            found
+                .iter()
+                .map(|f| f.assertion.clone())
+                .collect::<Vec<_>>(),
+            list
+        );
+        // Ranges cover whole blocks in either spelling, mixed in one script.
+        let mixed = format!("{}\n\n{}", render(&Assertion::Status(200)), pm);
+        let found = parse(&mixed);
+        assert_eq!(found.len(), list.len() + 1);
+        let without = remove(&mixed, found[0].range.clone());
+        assert_eq!(without, pm);
+        let second = &mixed[found[1].range.clone()];
+        assert!(
+            second.starts_with("pm.test(") && second.ends_with("});"),
+            "{second}"
         );
     }
 

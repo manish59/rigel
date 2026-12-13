@@ -16,11 +16,11 @@ token = "{{session_token}}"
 
 [scripts.tests]
 code = '''
-pm.test("sent the token from the login", () => {
-  pm.expect(pm.request.headers.get("Authorization")).to.equal("Bearer " + pm.environment.get("session_token"));
+rigel.test("sent the token from the login", () => {
+  rigel.expect(rigel.request.headers.get("Authorization")).to.equal("Bearer " + rigel.environment.get("session_token"));
 });
-pm.test("status is 200", () => pm.response.to.have.status(200));
-pm.test("orders belong to the logged-in user", () => {
-  pm.expect(String(pm.response.json().owner)).to.equal(pm.environment.get("user_id"));
+rigel.test("status is 200", () => rigel.response.to.have.status(200));
+rigel.test("orders belong to the logged-in user", () => {
+  rigel.expect(String(rigel.response.json().owner)).to.equal(rigel.environment.get("user_id"));
 });
 '''

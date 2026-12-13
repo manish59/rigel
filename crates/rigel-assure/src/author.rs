@@ -244,7 +244,7 @@ pub struct Expect {
 }
 
 /// A value saved from a step's result for later steps (`{{var}}` in items,
-/// `pm.variables.get("var")` in scripts).
+/// `rigel.variables.get("var")` in scripts).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Save {
     /// Run value name.
@@ -378,13 +378,13 @@ fn checks_py(step: &Step, base: &str, whole: &str, message: bool, out: &mut Stri
                 .collect::<Vec<_>>()
                 .join(", ");
             out.push_str(&format!(
-                "\n\ndef _check_{i}():\n    names = {names}\n    vals = [pm.variables.get(n) for n in names]\n    \
+                "\n\ndef _check_{i}():\n    names = {names}\n    vals = [rigel.variables.get(n) for n in names]\n    \
                  missing = [n for n, v in zip(names, vals) if v is None or str(v) == \"\"]\n    \
                  assert not missing, \"not set: \" + \", \".join(missing)\n    \
                  texts = [str(v) for v in vals]\n    \
                  same = [names[k] for k in range(len(texts)) if texts.index(texts[k]) != k]\n    \
                  assert not same, \"same value as an earlier one: \" + \", \".join(same)\n\n\n\
-                 pm.test({}, _check_{i})\n",
+                 rigel.test({}, _check_{i})\n",
                 py_str(&format!("{}: {shown} are all different", step.name)),
             ));
             continue;
@@ -396,7 +396,7 @@ fn checks_py(step: &Step, base: &str, whole: &str, message: bool, out: &mut Stri
             (format!("got == {lit}"), format!("{label} equals {v}"))
         } else if let Some(var) = &e.equals_var {
             (
-                format!("str(got) == str(pm.variables.get({}))", py_str(var)),
+                format!("str(got) == str(rigel.variables.get({}))", py_str(var)),
                 format!("{label} equals {{{{{var}}}}}"),
             )
         } else if let Some(v) = &e.not_equals {
@@ -408,7 +408,7 @@ fn checks_py(step: &Step, base: &str, whole: &str, message: bool, out: &mut Stri
         } else if let Some(var) = &e.not_equals_var {
             (
                 format!(
-                    "got is not None and pm.variables.get({v}) is not None and str(got) != str(pm.variables.get({v}))",
+                    "got is not None and rigel.variables.get({v}) is not None and str(got) != str(rigel.variables.get({v}))",
                     v = py_str(var)
                 ),
                 format!("{label} differs from {{{{{var}}}}}"),
@@ -421,7 +421,7 @@ fn checks_py(step: &Step, base: &str, whole: &str, message: bool, out: &mut Stri
                 .join(", ");
             (
                 format!(
-                    "got is not None and str(got) != \"\" and all(pm.variables.get(v) not in (None, \"\") and str(got) != str(pm.variables.get(v)) for v in {})",
+                    "got is not None and str(got) != \"\" and all(rigel.variables.get(v) not in (None, \"\") and str(got) != str(rigel.variables.get(v)) for v in {})",
                     py_list(vars)
                 ),
                 format!("{label} differs from {shown}"),
@@ -440,7 +440,7 @@ fn checks_py(step: &Step, base: &str, whole: &str, message: bool, out: &mut Stri
             ("got is not None".to_owned(), format!("{label} exists"))
         };
         out.push_str(&format!(
-            "\n\ndef _check_{i}():\n    got = {got}\n    assert {cond}, {} + str(got)\n\n\npm.test({}, _check_{i})\n",
+            "\n\ndef _check_{i}():\n    got = {got}\n    assert {cond}, {} + str(got)\n\n\nrigel.test({}, _check_{i})\n",
             py_str(&format!("{desc}: got ")),
             py_str(&format!("{}: {desc}", step.name)),
         ));
@@ -448,7 +448,7 @@ fn checks_py(step: &Step, base: &str, whole: &str, message: bool, out: &mut Stri
     for (i, s) in step.save.iter().flatten().enumerate() {
         let got = lookup(base, Some(&s.path), message);
         out.push_str(&format!(
-            "\n\ndef _save_{i}():\n    pm.environment.set({}, {got})\n\n\npm.test({}, _save_{i})\n",
+            "\n\ndef _save_{i}():\n    rigel.environment.set({}, {got})\n\n\nrigel.test({}, _save_{i})\n",
             py_str(&s.var),
             py_str(&format!("{}: saves {} from {}", step.name, s.var, s.path)),
         ));
@@ -538,20 +538,23 @@ fn step_item(n: usize, step: &Step, listen: &[String]) -> Result<Request, String
                 (None, None) => Body::None,
             };
             tests.push_str(
-                "\n\ntry:\n    body = pm.response.json()\nexcept Exception:\n    body = None\n",
+                "\n\ntry:\n    body = rigel.response.json()\nexcept Exception:\n    body = None\n",
             );
             let (cond, desc) = match step.expect_status {
-                Some(s) => (format!("pm.response.code == {s}"), format!("status is {s}")),
+                Some(s) => (
+                    format!("rigel.response.code == {s}"),
+                    format!("status is {s}"),
+                ),
                 None => (
-                    "200 <= pm.response.code < 300".to_owned(),
+                    "200 <= rigel.response.code < 300".to_owned(),
                     "status is 2xx".to_owned(),
                 ),
             };
             tests.push_str(&format!(
-                "\n\ndef _status():\n    assert {cond}, \"status: got \" + str(pm.response.code)\n\n\npm.test({}, _status)\n",
+                "\n\ndef _status():\n    assert {cond}, \"status: got \" + str(rigel.response.code)\n\n\nrigel.test({}, _status)\n",
                 py_str(&format!("{}: {desc}", step.name))
             ));
-            checks_py(step, "body", "pm.response.text()", false, &mut tests);
+            checks_py(step, "body", "rigel.response.text()", false, &mut tests);
         }
         "db" | "redis" => {
             let connection = step
@@ -575,15 +578,15 @@ fn step_item(n: usize, step: &Step, listen: &[String]) -> Result<Request, String
                 sql,
                 params,
             });
-            tests.push_str("\n\nimport json\n\nrows = pm.response.json().get(\"rows\") or []\nrow = rows[0] if rows else {}\n");
+            tests.push_str("\n\nimport json\n\nrows = rigel.response.json().get(\"rows\") or []\nrow = rows[0] if rows else {}\n");
             if let Some(n_rows) = step.expect_rows {
                 tests.push_str(&format!(
-                    "\n\ndef _rows():\n    assert len(rows) == {n_rows}, \"rows: got \" + str(len(rows))\n\n\npm.test({}, _rows)\n",
+                    "\n\ndef _rows():\n    assert len(rows) == {n_rows}, \"rows: got \" + str(len(rows))\n\n\nrigel.test({}, _rows)\n",
                     py_str(&format!("{}: returns {n_rows} row(s)", step.name))
                 ));
             } else if step.kind == "redis" {
                 tests.push_str(&format!(
-                    "\n\ndef _found():\n    assert len(rows) > 0 and rows[0] is not None, \"the key was not found\"\n\n\npm.test({}, _found)\n",
+                    "\n\ndef _found():\n    assert len(rows) > 0 and rows[0] is not None, \"the key was not found\"\n\n\nrigel.test({}, _found)\n",
                     py_str(&format!("{}: key exists", step.name))
                 ));
             }
@@ -626,10 +629,10 @@ fn step_item(n: usize, step: &Step, listen: &[String]) -> Result<Request, String
                 ..Default::default()
             });
             tests.push_str(
-                "\n\nmsgs = pm.response.json().get(\"messages\") or []\nmsg = msgs[0] if msgs else {}\npayload = msg.get(\"json\")\n",
+                "\n\nmsgs = rigel.response.json().get(\"messages\") or []\nmsg = msgs[0] if msgs else {}\npayload = msg.get(\"json\")\n",
             );
             tests.push_str(&format!(
-                "\n\ndef _arrived():\n    assert len(msgs) > 0, \"no matching message arrived\"\n\n\npm.test({}, _arrived)\n",
+                "\n\ndef _arrived():\n    assert len(msgs) > 0, \"no matching message arrived\"\n\n\nrigel.test({}, _arrived)\n",
                 py_str(&format!("{}: the message arrived", step.name))
             ));
             checks_py(step, "payload", "str(msg.get(\"body\"))", true, &mut tests);
@@ -648,7 +651,7 @@ fn step_item(n: usize, step: &Step, listen: &[String]) -> Result<Request, String
         let mut pre = String::from(HEADER);
         pre.push_str("# Start buffering the events later steps wait for, before this step runs.\n");
         for s in listen {
-            pre.push_str(&format!("pm.messages.listen({})\n", py_str(s)));
+            pre.push_str(&format!("rigel.messages.listen({})\n", py_str(s)));
         }
         scripts.pre_request = python(pre);
     }
@@ -965,11 +968,11 @@ mod tests {
             ]),
             ..Default::default()
         };
-        checks_py(&step, "body", "pm.response.text()", false, &mut out);
+        checks_py(&step, "body", "rigel.response.text()", false, &mut out);
         // Names are escaped by py_str; an unset variable or missing field fails.
         assert!(out.contains(r#"["a", "b\"x"]"#), "{out}");
         assert!(
-            out.contains("pm.variables.get(v) not in (None, \"\")"),
+            out.contains("rigel.variables.get(v) not in (None, \"\")"),
             "{out}"
         );
         assert!(out.contains(r#"names = ["a", "b", "c"]"#), "{out}");

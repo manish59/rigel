@@ -10,9 +10,9 @@ params = []
 [scripts.tests]
 lang = "python"
 code = '''
-@pm.test("primary key on journal_id")
+@rigel.test("primary key on journal_id")
 def _():
-    rows = pm.response.json()["rows"]
+    rows = rigel.response.json()["rows"]
     assert int(rows[0]["pk_cols"]) == 1, rows
 '''
 

@@ -11,11 +11,11 @@ text = '''
 
 [scripts.tests]
 code = '''
-pm.test("the emailed code verifies the account", () => {
-  pm.response.to.have.status(200);
-  pm.expect(pm.response.json().verified).to.be.true;
+rigel.test("the emailed code verifies the account", () => {
+  rigel.response.to.have.status(200);
+  rigel.expect(rigel.response.json().verified).to.be.true;
 });
-pm.test("the SMS code is the same one-time code", () => {
-  pm.expect(pm.collectionVariables.get("sms_code")).to.not.equal(undefined);
+rigel.test("the SMS code is the same one-time code", () => {
+  rigel.expect(rigel.collectionVariables.get("sms_code")).to.not.equal(undefined);
 });
 '''

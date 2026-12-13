@@ -26,7 +26,7 @@ scripts, every auth scheme. No forced login, no telemetry, no Electron, no paid 
 |---|---|
 | **Fast** | Native GPU UI ([gpui](https://www.gpui.rs/)): ~160 ms cold start, 200 tabs in ~100 MB, a 50 MB response opens in ~150 ms. |
 | **Git-native** | A collection is a folder of readable TOML files, one per request. Review changes in pull requests, merge them like code. |
-| **Postman-compatible** | Imports Postman collections and environments; runs `pm.*` scripts (with `pm.sendRequest`, `require('lodash')`, chai, ajv…). |
+| **Postman-compatible** | Imports Postman collections and environments; runs `pm.*` scripts (`pm` is the same object as Rigel's own `rigel`; with `pm.sendRequest`, `require('lodash')`, chai, ajv…). |
 | **Secret-safe** | Secrets are marked `secret = true`, never written to disk, and masked in reports, the GUI and agent output. |
 | **AI-native** | `rigel mcp` lets agents call your APIs with policy guardrails and secret masking, using up to 99% fewer tokens than raw `curl` on large responses ([docs/ai.md](docs/ai.md)). |
 | **Self-hostable** | `rigel-server`: orgs, RBAC, OIDC SSO, API tokens and a tamper-evident audit log, on Postgres ([docs/server.md](docs/server.md)). |
@@ -35,12 +35,12 @@ scripts, every auth scheme. No forced login, no telemetry, no Electron, no paid 
 
 | Kind of test | How Rigel does it |
 |---|---|
-| **API** (REST, GraphQL, SOAP) | Requests with assertions in `pm.test` scripts; Preview shows the exact request before it is sent. |
+| **API** (REST, GraphQL, SOAP) | Requests with assertions in `rigel.test` scripts; Preview shows the exact request before it is sent. |
 | **End-to-end flows** | Chain requests, pass values between steps, check the database, the message that was published and the log line that was written, in one run. |
-| **Database checks** | Postgres, MySQL, SQL Server, SQLite, MongoDB, Redis, DynamoDB: read-only by default, bound parameters, results in tests (`pm.db`). |
-| **Messaging** | Kafka produce/consume, RabbitMQ, NATS, MQTT, Redis pub/sub, cloud queues: publish and wait for the message (`pm.messages`). |
+| **Database checks** | Postgres, MySQL, SQL Server, SQLite, MongoDB, Redis, DynamoDB: read-only by default, bound parameters, results in tests (`rigel.db`). |
+| **Messaging** | Kafka produce/consume, RabbitMQ, NATS, MQTT, Redis pub/sub, cloud queues: publish and wait for the message (`rigel.messages`). |
 | **Realtime and RPC** | WebSocket, Server-Sent Events, Socket.IO, GraphQL subscriptions, gRPC (all streaming modes). |
-| **Storage, logs, traces** | S3-compatible storage (`pm.storage`), Loki logs (`pm.logs`), Jaeger/OTLP traces (`pm.traces`). |
+| **Storage, logs, traces** | S3-compatible storage (`rigel.storage`), Loki logs (`rigel.logs`), Jaeger/OTLP traces (`rigel.traces`). |
 | **Contract** | Import OpenAPI and check responses against the spec. |
 | **Regression and CI** | `rigel run` with data files, JUnit/JSON reports, CI-friendly exit codes, flaky-test detection. |
 | **Load** | The same requests under concurrent workers, with latency percentiles. |
@@ -57,7 +57,7 @@ Start from a [template](docs/templates.md) for each kind: `rigel new my-tests --
   mTLS (PEM and PKCS#12), HTTP/2, and DNS/TCP/TLS/TTFB timing.
 - **Auth:** Basic, Bearer, API key, Digest, OAuth 1.0 (HMAC/RSA), OAuth 2.0 (all grants,
   PKCE, device code, refresh), JWT (HS/RS/PS/ES), AWS SigV4, NTLM, Hawk, Akamai EdgeGrid, ASAP.
-- **Scripting:** pre-request and test scripts in a sandboxed QuickJS runtime with Postman's `pm.*` API.
+- **Scripting:** pre-request and test scripts in a sandboxed QuickJS runtime with the `rigel.*` API (`pm.*`, the same object, for Postman scripts).
 - **Runner:** iterations, CSV/JSON data files, folders, bail, JUnit/JSON reports, CI-friendly exit codes.
 - **Import:** Postman v2.0/v2.1 and environments, OpenAPI 3.x / Swagger 2.0, HAR, Insomnia, Bruno, cURL.
 - **Export:** Postman v2.1 (lossless round trip), HAR.
@@ -206,11 +206,12 @@ my-api/                      # the project
 ## Scripts
 
 ```js
-pm.test("status is 200", () => pm.response.to.have.status(200));
-pm.environment.set("token", pm.response.json().token);
+rigel.test("status is 200", () => rigel.response.to.have.status(200));
+rigel.environment.set("token", rigel.response.json().token);
 ```
 
-Scripts run sandboxed: no file, process or raw network access (only `pm.sendRequest`),
+`rigel` and `pm` are the same object: `pm` is kept so Postman scripts run unchanged.
+Scripts run sandboxed: no file, process or raw network access (only `rigel.sendRequest`),
 a 64 MB memory cap and a 5 s timeout.
 
 ## Project layout
@@ -219,7 +220,7 @@ a 64 MB memory cap and a 5 s timeout.
 |---|---|
 | `crates/rigel-model` | Data model and the on-disk TOML format |
 | `crates/rigel-engine` | Variables, HTTP, auth schemes, networking, collection runner |
-| `crates/rigel-script` | Sandboxed JavaScript (`pm.*`) |
+| `crates/rigel-script` | Sandboxed JavaScript and Python (`rigel.*`, alias `pm.*`) |
 | `crates/rigel-import` | Importers and exporters |
 | `crates/rigel-codegen` | Code snippet generation |
 | `crates/rigel-grpc`, `rigel-realtime`, `rigel-stream` | gRPC; WebSocket/SSE/Socket.IO/GraphQL subscriptions; Kafka |

@@ -2,7 +2,7 @@
 
 Streams and long-lived connections, tested like any request: Rigel connects, sends the saved
 messages, collects what comes back for a few seconds, and the test script reads it from
-`pm.response.messages`.
+`rigel.response.messages`.
 
 | Request | Shows | Needs |
 |---|---|---|

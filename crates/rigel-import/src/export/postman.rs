@@ -132,6 +132,9 @@ fn events(s: &Scripts, label: &str, warnings: &mut Vec<String>, out: &mut Map<St
             ));
             continue;
         }
+        // Postman only knows `pm`: Rigel's own name `rigel` (the same object) is
+        // written as `pm` (see `rigel_script::api_name::to_pm` for the limits).
+        let code = rigel_script::api_name::to_pm(code, false);
         let exec: Vec<&str> = code.split('\n').collect();
         evs.push(json!({
             "listen": listen,

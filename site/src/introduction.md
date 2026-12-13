@@ -17,7 +17,7 @@ in **one flow**, from the same files, in the app or in CI.
 
 | You want to | Rigel gives you |
 |---|---|
-| Call an API and check the answer | HTTP, GraphQL, gRPC, WebSocket and more, with `pm.test` assertions |
+| Call an API and check the answer | HTTP, GraphQL, gRPC, WebSocket and more, with `rigel.test` assertions |
 | Check what the app stored | Read-only database queries: Postgres, MySQL, SQL Server, SQLite, MongoDB, Redis, DynamoDB |
 | Check what the app published | Wait for a Kafka, RabbitMQ, NATS, MQTT or Redis message |
 | See what the app **sends out** | A local **mailbox** (SMTP capture), **SMS** and push capture, and a webhook catcher |

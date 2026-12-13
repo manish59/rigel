@@ -3,7 +3,7 @@ seq = 3
 method = "GET"
 url = "{{base_url}}/orders/ord_1"
 docs = '''
-The same idea inside a test: `pm.response.to.matchSchema(schema)` checks one response
+The same idea inside a test: `rigel.response.to.matchSchema(schema)` checks one response
 against a JSON Schema, useful for a response the spec leaves loose.
 
 What to change: the id and the schema.
@@ -11,9 +11,9 @@ What to change: the id and the schema.
 
 [scripts.tests]
 code = '''
-pm.test("status is 200", () => pm.response.to.have.status(200));
-pm.test("the order has at least one line and a total", () => {
-  pm.response.to.matchSchema({
+rigel.test("status is 200", () => rigel.response.to.have.status(200));
+rigel.test("the order has at least one line and a total", () => {
+  rigel.response.to.matchSchema({
     type: "object",
     required: ["id", "items", "total"],
     properties: {

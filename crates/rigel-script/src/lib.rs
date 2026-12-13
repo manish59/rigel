@@ -2,9 +2,11 @@
 //!
 //! Every engine implements the same language-neutral contract: a
 //! [`ScriptInput`] goes in, a [`ScriptOutput`] comes out. The JavaScript
-//! engine ([`js::QuickJsEngine`]) layers a Postman-compatible `pm` API on
-//! top of that contract. A Python engine only needs to do the same.
+//! engine ([`js::QuickJsEngine`]) layers the scripting API on top of that
+//! contract, as the global `rigel` and its Postman-compatible alias `pm` (the
+//! same object, see [`api_name`]). A Python engine only needs to do the same.
 
+pub mod api_name;
 pub mod codefirst;
 pub mod js;
 pub mod otp;

@@ -9,8 +9,8 @@ token = "{{token}}"
 
 [scripts.tests]
 code = '''
-pm.test("deleted (204, no body)", () => {
-  pm.response.to.have.status(204);
-  pm.expect(pm.response.text()).to.equal("");
+rigel.test("deleted (204, no body)", () => {
+  rigel.response.to.have.status(204);
+  rigel.expect(rigel.response.text()).to.equal("");
 });
 '''

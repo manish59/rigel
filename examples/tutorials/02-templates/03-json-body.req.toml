@@ -30,17 +30,17 @@ text = '''
 
 [scripts.tests]
 code = '''
-const sent = JSON.parse(pm.request.body.raw);   // what Rigel actually sent
-console.log(pm.request.body.raw);               // shown with rigel run -v
-pm.test("created (201)", () => pm.response.to.have.status(201));
-pm.test("quotes are escaped by |tojson", () => pm.expect(sent.note).to.equal('She said "hi"'));
-pm.test("printf-style format", () => pm.expect(sent.reference).to.equal("ORD-00021"));
-pm.test("arithmetic on variables", () => pm.expect(sent.total_cents).to.equal(750));
-pm.test("inline if", () => pm.expect(sent.priority).to.equal(true));
-pm.test("one item per qty", () => {
-  pm.expect(sent.items).to.have.lengthOf(3);
-  pm.expect(sent.items[2]).to.eql({ line: 3, sku: "SKU-003" });
+const sent = JSON.parse(rigel.request.body.raw);   // what Rigel actually sent
+console.log(rigel.request.body.raw);               // shown with rigel run -v
+rigel.test("created (201)", () => rigel.response.to.have.status(201));
+rigel.test("quotes are escaped by |tojson", () => rigel.expect(sent.note).to.equal('She said "hi"'));
+rigel.test("printf-style format", () => rigel.expect(sent.reference).to.equal("ORD-00021"));
+rigel.test("arithmetic on variables", () => rigel.expect(sent.total_cents).to.equal(750));
+rigel.test("inline if", () => rigel.expect(sent.priority).to.equal(true));
+rigel.test("one item per qty", () => {
+  rigel.expect(sent.items).to.have.lengthOf(3);
+  rigel.expect(sent.items[2]).to.eql({ line: 3, sku: "SKU-003" });
 });
-pm.test("block if", () => pm.expect(sent.vat_included).to.equal(true));
-pm.test("today's date", () => pm.expect(sent.ordered_on).to.match(/^\d{4}-\d{2}-\d{2}$/));
+rigel.test("block if", () => rigel.expect(sent.vat_included).to.equal(true));
+rigel.test("today's date", () => rigel.expect(sent.ordered_on).to.match(/^\d{4}-\d{2}-\d{2}$/));
 '''

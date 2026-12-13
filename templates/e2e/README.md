@@ -5,11 +5,11 @@ One sign-up, checked from every side the user never sees:
 | Step | What it proves |
 |---|---|
 | `01` POST `/signup` | the API accepts it (202) |
-| `01` `pm.db.one("app", ...)` | the user row exists and is not verified |
-| `01` `pm.mail.waitFor(...)` | the welcome mail reached Rigel's capture server; `mail.code()` reads the code |
+| `01` `rigel.db.one("app", ...)` | the user row exists and is not verified |
+| `01` `rigel.mail.waitFor(...)` | the welcome mail reached Rigel's capture server; `mail.code()` reads the code |
 | `02` POST `/verify` | the code works |
-| `02` `pm.messages.waitFor(...)` | the app published `user.verified` for that user to Kafka |
-| teardown (`rigel.toml`) | `pm.db.exec` deletes the test user, even after a failure |
+| `02` `rigel.messages.waitFor(...)` | the app published `user.verified` for that user to Kafka |
+| teardown (`rigel.toml`) | `rigel.db.exec` deletes the test user, even after a failure |
 
 Each run signs up a new address (`run-<run id>+signup@test.local`), so runs never collide.
 

@@ -13,18 +13,18 @@ text = '''
 
 [scripts.pre_request]
 code = '''
-pm.variables.set("log_ts_ns", String(Date.now()) + "000000");
-pm.variables.set("log_marker", "log-" + pm.run.id + "-" + pm.faker.digits(6));
+rigel.variables.set("log_ts_ns", String(Date.now()) + "000000");
+rigel.variables.set("log_marker", "log-" + rigel.run.id + "-" + rigel.faker.digits(6));
 '''
 
 [scripts.tests]
 code = '''
-pm.test("Loki accepted the push", () => pm.response.to.have.status(204));
-pm.test("the line arrives", async () => {
-  const line = await pm.logs.expectLine("loki", { query: '{app="tutorial"}', contains: pm.variables.get("log_marker"), since: "5m" }, { timeout: 15000 });
-  pm.expect(line.fields.app).to.equal("tutorial");
+rigel.test("Loki accepted the push", () => rigel.response.to.have.status(204));
+rigel.test("the line arrives", async () => {
+  const line = await rigel.logs.expectLine("loki", { query: '{app="tutorial"}', contains: rigel.variables.get("log_marker"), since: "5m" }, { timeout: 15000 });
+  rigel.expect(line.fields.app).to.equal("tutorial");
 });
-pm.test("no error lines", async () => {
-  await pm.logs.expectNoErrors("loki", { query: '{app="tutorial"}', since: "5m" });
+rigel.test("no error lines", async () => {
+  await rigel.logs.expectNoErrors("loki", { query: '{app="tutorial"}', since: "5m" });
 });
 '''

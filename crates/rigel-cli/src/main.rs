@@ -295,14 +295,14 @@ struct RunArgs {
     #[arg(short, long)]
     verbose: bool,
     /// Start the capture servers (SMTP, webhooks, fake Twilio/SNS/FCM) for the duration
-    /// of the run and enable `pm.mail` / `pm.webhook` / `pm.sms`. Sets the run values
+    /// of the run and enable `rigel.mail` / `rigel.webhook` / `rigel.sms`. Sets the run values
     /// `rigel_run_id`, `rigel_smtp_host`, `rigel_smtp_port` and `rigel_http_base`.
     #[arg(long)]
     capture: bool,
     #[command(flatten)]
     capture_server: cmd_capture::ServerArgs,
     /// Serve the saved examples of the collection in DIR on loopback for the duration of
-    /// the run and enable `pm.mock.verify` / `pm.mock.calls` / `pm.mock.fault`. Sets the
+    /// the run and enable `rigel.mock.verify` / `rigel.mock.calls` / `rigel.mock.fault`. Sets the
     /// global `rigel_mock_base`.
     #[arg(long, value_name = "DIR")]
     mock: Option<PathBuf>,
@@ -314,7 +314,7 @@ struct RunArgs {
     mock_fault: Vec<String>,
     #[command(flatten)]
     e2e: e2e_db::E2eArgs,
-    /// Seed for `pm.faker`, `random.*`, `faker.*` and `{{$guid}}`; rerun with
+    /// Seed for `rigel.faker`, `random.*`, `faker.*` and `{{$guid}}`; rerun with
     /// the seed a report printed to reproduce its data (0..2^53).
     #[arg(long, value_name = "N")]
     seed: Option<u64>,

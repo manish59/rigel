@@ -1309,7 +1309,7 @@ impl DatabaseView {
         } else {
             cx.write_to_clipboard(ClipboardItem::new_string(model::test_snippet(&name, &sql)));
             self.set_status(
-                "Copied a pm.db.query snippet with an assertion; paste it into a test script",
+                "Copied a rigel.db.query snippet with an assertion; paste it into a test script",
                 Level::Ok,
             );
         }
@@ -2255,7 +2255,7 @@ impl DatabaseView {
                 Self::btn(
                     "db-use",
                     "Use in test",
-                    "Copy a pm.db.query snippet with an assertion",
+                    "Copy a rigel.db.query snippet with an assertion",
                     false,
                     p,
                 )

@@ -1,6 +1,6 @@
 # Match Kafka and Redis messages
 
-`pm.messages.waitFor`, `pm.messages.expectNone`, Kafka consume items and message `wait` items all
+`rigel.messages.waitFor`, `rigel.messages.expectNone`, Kafka consume items and message `wait` items all
 use the same matching rules.
 
 ## Match fields
@@ -49,9 +49,9 @@ The step passes when nothing matching arrives during the window, and fails (nami
 message's key) when one does. In a script:
 
 ```js
-pm.messages.listen("kafka:orders");                    // start buffering before the action
-await pm.sendRequest(/* the action */);
-await pm.messages.expectNone(
+rigel.messages.listen("kafka:orders");                    // start buffering before the action
+await rigel.sendRequest(/* the action */);
+await rigel.messages.expectNone(
   { source: "kafka:orders", match: { bodyRegex: /payment_failed/ } },
   { within: 3000 });
 ```
@@ -80,6 +80,6 @@ CLI: `rigel redis xreadgroup orders --group billing --consumer rigel [--start 0]
 
 ## The Redis helpers
 
-`pm.redis` checks keys with the same credentials as your Redis connection:
+`rigel.redis` checks keys with the same credentials as your Redis connection:
 `get`, `set`, `del`, `exists`, `ttl`, `hgetall`, `xrange` and `expectKey`. See
 [Add and test connections](connections.md#redis).

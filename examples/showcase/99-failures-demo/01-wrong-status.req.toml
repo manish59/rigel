@@ -5,6 +5,6 @@ url = "{{base}}/health"
 
 [scripts.tests]
 code = '''
-pm.test("expects 201 but the app answers 200", () => pm.response.to.have.status(201));
-pm.test("this one passes", () => pm.response.to.have.status(200));
+rigel.test("expects 201 but the app answers 200", () => rigel.response.to.have.status(201));
+rigel.test("this one passes", () => rigel.response.to.have.status(200));
 '''

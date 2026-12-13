@@ -13,9 +13,9 @@ The same request also passes against the real (fake) app.
 
 [scripts.tests]
 code = '''
-pm.test("widget 7", () => {
-  pm.response.to.have.status(200);
-  pm.expect(pm.response.json()).to.eql({ id: 7, name: "sprocket" });
+rigel.test("widget 7", () => {
+  rigel.response.to.have.status(200);
+  rigel.expect(rigel.response.json()).to.eql({ id: 7, name: "sprocket" });
 });
 '''
 

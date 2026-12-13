@@ -42,14 +42,14 @@ text = '''
 [scripts.tests]
 lang = "python"
 code = '''
-@pm.test("statement succeeded")
+@rigel.test("statement succeeded")
 def _():
-    assert pm.response.code == 200, pm.response.text()
-    assert pm.response.json()["status"]["state"] == "SUCCEEDED"
+    assert rigel.response.code == 200, rigel.response.text()
+    assert rigel.response.json()["status"]["state"] == "SUCCEEDED"
 
-@pm.test("no duplicate order ids")
+@rigel.test("no duplicate order ids")
 def _():
-    assert pm.response.json()["result"]["data_array"][0][0] == "0"
+    assert rigel.response.json()["result"]["data_array"][0][0] == "0"
 '''
 
 [validation]
@@ -100,10 +100,10 @@ path = "QueryExecutionId"
 [scripts.tests]
 lang = "python"
 code = '''
-@pm.test("query accepted")
+@rigel.test("query accepted")
 def _():
-    assert pm.response.code == 200, pm.response.text()
-    assert "QueryExecutionId" in pm.response.json()
+    assert rigel.response.code == 200, rigel.response.text()
+    assert "QueryExecutionId" in rigel.response.json()
 '''
 
 [validation]
@@ -144,10 +144,10 @@ lang = "python"
 code = '''
 # Row 0 is the header row; the first data row is row 1. If the query is still RUNNING the
 # call answers 400 InvalidRequestException: put a GetQueryExecution step with
-# pm.eventually(...) in front of this one for long queries.
-@pm.test("no duplicate order ids")
+# rigel.eventually(...) in front of this one for long queries.
+@rigel.test("no duplicate order ids")
 def _():
-    rows = pm.response.json()["ResultSet"]["Rows"]
+    rows = rigel.response.json()["ResultSet"]["Rows"]
     assert rows[1]["Data"][0]["VarCharValue"] == "0", rows[1]
 '''
 
@@ -201,9 +201,9 @@ lang = "python"
 code = '''
 # Then call RedshiftData.DescribeStatement ({"Id": "{{redshift_statement_id}}"}) until
 # Status is FINISHED, and RedshiftData.GetStatementResult for the rows.
-@pm.test("statement accepted")
+@rigel.test("statement accepted")
 def _():
-    assert pm.response.code == 200, pm.response.text()
+    assert rigel.response.code == 200, rigel.response.text()
 '''
 
 [validation]
@@ -243,10 +243,10 @@ text = '''
 [scripts.tests]
 lang = "python"
 code = '''
-@pm.test("no duplicate order ids")
+@rigel.test("no duplicate order ids")
 def _():
-    assert pm.response.code == 200, pm.response.text()
-    assert pm.response.json()["data"][0][0] == "0"
+    assert rigel.response.code == 200, rigel.response.text()
+    assert rigel.response.json()["data"][0][0] == "0"
 '''
 
 [validation]
@@ -282,9 +282,9 @@ params = ["{{window_start}}"]
 [scripts.tests]
 lang = "python"
 code = '''
-@pm.test("no duplicate order ids")
+@rigel.test("no duplicate order ids")
 def _():
-    rows = pm.response.json()["rows"]
+    rows = rigel.response.json()["rows"]
     assert int(rows[0]["dupes"]) == 0, rows
 '''
 
@@ -321,9 +321,9 @@ params = ["{{region}}"]
 [scripts.tests]
 lang = "python"
 code = '''
-@pm.test("no orphan orders")
+@rigel.test("no orphan orders")
 def _():
-    rows = pm.response.json()["rows"]
+    rows = rigel.response.json()["rows"]
     assert int(rows[0]["orphans"]) == 0, rows
 '''
 
@@ -384,7 +384,7 @@ fn notes(platform: &str) -> &'static str {
              credentials only through `user_var` / `password_var`) and a `kind = \"db\"` item. \
              Values go in `params` with the driver's placeholder ($1 for PostgreSQL, ? for MySQL), \
              never as `{{variables}}` inside `sql`. The result is \
-             `{\"rows\": [{...}], \"count\": N}` in `pm.response.json()`. Connections are \
+             `{\"rows\": [{...}], \"count\": N}` in `rigel.response.json()`. Connections are \
              read-only unless `allow_writes = true`: never set it for a protocol. For a \
              cross-service check (API then database) use create_cross_test."
         }

@@ -16,13 +16,13 @@ text = '''
 
 [scripts.tests]
 code = '''
-pm.test("created (201)", () => pm.response.to.have.status(201));
-pm.test("Location header points at the new user", () => {
-  pm.expect(pm.response.headers.get("Location")).to.match(/\/users\/\d+$/);
+rigel.test("created (201)", () => rigel.response.to.have.status(201));
+rigel.test("Location header points at the new user", () => {
+  rigel.expect(rigel.response.headers.get("Location")).to.match(/\/users\/\d+$/);
 });
-pm.test("response echoes the input and adds an id", () => {
-  const u = pm.response.json();
-  pm.expect(u).to.include({ name: "Margaret", role: "user" });
-  pm.expect(u.id).to.be.a("number").and.to.be.above(3);
+rigel.test("response echoes the input and adds an id", () => {
+  const u = rigel.response.json();
+  rigel.expect(u).to.include({ name: "Margaret", role: "user" });
+  rigel.expect(u.id).to.be.a("number").and.to.be.above(3);
 });
 '''

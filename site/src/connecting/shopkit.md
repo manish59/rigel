@@ -109,9 +109,9 @@ url = "{{base_url}}/orders"
 [scripts.pre_request]
 lang = "python"
 code = '''
-pm.environment.set("po_idem", "idem-" + pm.faker.uuid())
-pm.messages.listen("kafka:order-events", profile="events")
-pm.messages.listen("kafka:inventory-events", profile="events")
+rigel.environment.set("po_idem", "idem-" + rigel.faker.uuid())
+rigel.messages.listen("kafka:order-events", profile="events")
+rigel.messages.listen("kafka:inventory-events", profile="events")
 '''
 ```
 
@@ -154,7 +154,7 @@ delay_ms = 1000
 And the mail step reads what the notifications service sent:
 
 ```python
-m = pm.mail.wait_for({"to": pm.variables.get("po_email"),
+m = rigel.mail.wait_for({"to": rigel.variables.get("po_email"),
                       "subject": "^Your order has shipped: " + oid}, timeout=20000)
 assert "UPS" in m["text"]
 ```
@@ -164,7 +164,7 @@ database, Kafka and mail steps. See [Variables and secrets](../concepts/variable
 
 ## Unique data and clean-up
 
-Every folder uses run-unique data (`pm.run.email`, a SKU that contains the run id), cleans up
+Every folder uses run-unique data (`rigel.run.email`, a SKU that contains the run id), cleans up
 through the API in its **teardown** (which always runs), and a final database sweep removes the
 run's own rows. So runs can repeat and run in parallel.
 

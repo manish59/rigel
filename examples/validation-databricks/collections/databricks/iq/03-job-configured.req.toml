@@ -10,10 +10,10 @@ token = "{{databricks_token}}"
 [scripts.tests]
 lang = "python"
 code = '''
-@pm.test("job has a schedule that is not paused")
+@rigel.test("job has a schedule that is not paused")
 def _():
-    assert pm.response.code == 200, pm.response.text()
-    sched = pm.response.json()["settings"]["schedule"]
+    assert rigel.response.code == 200, rigel.response.text()
+    sched = rigel.response.json()["settings"]["schedule"]
     assert sched["quartz_cron_expression"], sched
     assert sched["pause_status"] != "PAUSED", sched
 '''

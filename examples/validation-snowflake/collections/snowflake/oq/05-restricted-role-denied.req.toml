@@ -25,10 +25,10 @@ text = '''
 [scripts.tests]
 lang = "python"
 code = '''
-@pm.test("access is denied")
+@rigel.test("access is denied")
 def _():
-    text = pm.response.text().lower()
-    assert pm.response.code in [403, 422], text
+    text = rigel.response.text().lower()
+    assert rigel.response.code in [403, 422], text
     assert "access control" in text or "insufficient privileges" in text or "not authorized" in text, text
 '''
 

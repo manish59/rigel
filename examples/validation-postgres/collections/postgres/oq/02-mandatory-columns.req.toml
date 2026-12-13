@@ -10,9 +10,9 @@ params = ["{{window_start}}"]
 [scripts.tests]
 lang = "python"
 code = '''
-@pm.test("no null mandatory values")
+@rigel.test("no null mandatory values")
 def _():
-    rows = pm.response.json()["rows"]
+    rows = rigel.response.json()["rows"]
     assert int(rows[0]["null_rows"]) == 0, rows
 '''
 

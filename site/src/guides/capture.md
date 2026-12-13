@@ -33,7 +33,7 @@ rigel capture serve            # add --json for JSON lines
 rigel run . --capture
 ```
 
-This starts the servers, turns on `pm.mail`, `pm.webhook` and `pm.sms`, and stops them when the
+This starts the servers, turns on `rigel.mail`, `rigel.webhook` and `rigel.sms`, and stops them when the
 run ends. These values are set for the run: `{{rigel_run_id}}`, `{{rigel_smtp_host}}`,
 `{{rigel_smtp_port}}` and `{{rigel_http_base}}`.
 
@@ -68,19 +68,19 @@ Every mail your app sends lands in the **Capture inbox** (rail, **More**, **Capt
 ### Read mail from a test
 
 ```js
-pm.test("welcome mail", async () => {
-  const mail = await pm.mail.waitFor(
+rigel.test("welcome mail", async () => {
+  const mail = await rigel.mail.waitFor(
     { to: "alice@example.test", subject: "^Welcome", runOnly: true },
     { timeout: 10000 });                       // ms; default 10000
-  pm.expect(mail.subject).to.include("Welcome");
+  rigel.expect(mail.subject).to.include("Welcome");
   const code = mail.code("code is (\\d{6})");   // first capture group, or the whole match
-  pm.expect(mail.otp()).to.eql(code);           // a 4-8 digit code; otp(6) for exactly 6
-  pm.expect(mail.links[0]).to.match(/\/verify\?token=/);
+  rigel.expect(mail.otp()).to.eql(code);           // a 4-8 digit code; otp(6) for exactly 6
+  rigel.expect(mail.links[0]).to.match(/\/verify\?token=/);
   const verify = mail.link("/verify");           // first matching link, or null
 });
 
-const all = await pm.mail.list({ runOnly: true });   // oldest first
-await pm.mail.clear({ runOnly: true });
+const all = await rigel.mail.list({ runOnly: true });   // oldest first
+await rigel.mail.clear({ runOnly: true });
 ```
 
 `waitFor` returns the oldest matching item that exists or arrives within the timeout. It wakes
@@ -102,7 +102,7 @@ Override the provider's base URL so the SDK talks to `http://127.0.0.1:8025`:
 
 
 ```js
-const sms = await pm.sms.waitFor({ to: "+15550001111" });
+const sms = await rigel.sms.waitFor({ to: "+15550001111" });
 const otp = sms.code();          // default: the first 4-8 digit number
 ```
 
@@ -114,8 +114,8 @@ Set your app's webhook URL to `http://127.0.0.1:8025/hooks/run-<id>/<name>`. Any
 under `/hooks/` is recorded and answered `200 {"ok":true}`.
 
 ```js
-const hook = await pm.webhook.waitFor({ path: "/hooks/run-abc/*", method: "POST" });
-pm.expect(hook.json.status).to.eql("paid");
+const hook = await rigel.webhook.waitFor({ path: "/hooks/run-abc/*", method: "POST" });
+rigel.expect(hook.json.status).to.eql("paid");
 ```
 
 To test the **sender's retry behaviour**, make the catcher fail on purpose:
@@ -139,7 +139,7 @@ taken from:
 - for SMS and push, an account SID or project name like `run-<id>`.
 
 Use `runOnly: true` in a filter to see only the current run's items. A good habit is to sign up
-as `run-{{rigel_run_id}}+alice@example.test`, or use `pm.run.email("alice")`.
+as `run-{{rigel_run_id}}+alice@example.test`, or use `rigel.run.email("alice")`.
 
 ## Make the mail server misbehave
 

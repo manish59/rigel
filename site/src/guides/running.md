@@ -65,7 +65,7 @@ grace@example.test,pro
 ```
 
 Each row runs the requests once; the columns are `{{email}}` and `{{plan}}` (also
-`pm.iterationData.get("plan")`). `-d data.json` takes an array of objects.
+`rigel.iterationData.get("plan")`). `-d data.json` takes an array of objects.
 
 ### Reports
 

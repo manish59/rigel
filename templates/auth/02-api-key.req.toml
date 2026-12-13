@@ -18,7 +18,7 @@ location = "header"
 
 [scripts.tests]
 code = '''
-pm.test("the key was sent", () => pm.expect(pm.request.headers.get("X-API-Key")).to.not.be.empty);
-pm.test("status is 200", () => pm.response.to.have.status(200));
-pm.test("reports come back", () => pm.expect(pm.response.json().reports).to.be.an("array"));
+rigel.test("the key was sent", () => rigel.expect(rigel.request.headers.get("X-API-Key")).to.not.be.empty);
+rigel.test("status is 200", () => rigel.response.to.have.status(200));
+rigel.test("reports come back", () => rigel.expect(rigel.response.json().reports).to.be.an("array"));
 '''

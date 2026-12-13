@@ -47,14 +47,14 @@ app offers "Create project here".
 
 Three layers, the first that has the name wins:
 
-1. **Run values**: what scripts set during a run (`pm.environment.set`, `pm.variables.set`,
-   extract rules, and the `pm.collectionVariables` / `pm.globals` aliases). They last for the
+1. **Run values**: what scripts set during a run (`rigel.environment.set`, `rigel.variables.set`,
+   extract rules, and the `rigel.collectionVariables` / `rigel.globals` aliases). They last for the
    run and are never written to disk.
 2. **Data**: the current row of `-d data.csv` / `data.json`.
 3. **Environment**: the selected environment (or `-e name`), with its `.local/` overlay, and
    `--env-var name=value` on top.
 
-There are no collection variables and no globals. `pm.environment.get`,
+There are no collection variables and no globals. `rigel.environment.get`,
 `pm.collectionVariables.get` and `pm.globals.get` all use this lookup; their `set`, `unset` and
 `clear` change run values only. The last two exist so Postman scripts run unchanged.
 

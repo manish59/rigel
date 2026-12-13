@@ -12,10 +12,10 @@ text = '''
 
 [scripts.tests]
 code = '''
-pm.test("login succeeds", () => pm.response.to.have.status(200));
-const body = pm.response.json();
-pm.test("response has a token", () => pm.expect(body.token).to.be.a("string").and.not.empty);
+rigel.test("login succeeds", () => rigel.response.to.have.status(200));
+const body = rigel.response.json();
+rigel.test("response has a token", () => rigel.expect(body.token).to.be.a("string").and.not.empty);
 // Save it for later requests. {{token}} is now usable in every following request.
-pm.environment.set("token", body.token);
-pm.environment.set("user_id", String(body.user.id));
+rigel.environment.set("token", body.token);
+rigel.environment.set("user_id", String(body.user.id));
 '''

@@ -10,6 +10,6 @@ password = "s3cret"
 
 [scripts.tests]
 code = '''
-pm.test("basic credentials accepted", () => pm.response.to.have.status(200));
-pm.test("server saw the right user", () => pm.expect(pm.response.json().user).to.equal("admin"));
+rigel.test("basic credentials accepted", () => rigel.response.to.have.status(200));
+rigel.test("server saw the right user", () => rigel.expect(rigel.response.json().user).to.equal("admin"));
 '''

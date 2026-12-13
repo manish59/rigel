@@ -47,7 +47,7 @@ request name to scope one request: `'[Login] p99<800ms'`. `--abort-on-fail` stop
 soon as a latency or error threshold fails (`rps` and totals are only judged at the end).
 
 Errors are counted by kind: HTTP status 400 and above, timeout, connect (DNS, refused, reset),
-assertion (a failed `pm.test`) and other.
+assertion (a failed `rigel.test`) and other.
 
 ## Safety
 

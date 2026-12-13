@@ -5,8 +5,8 @@ url = "{{base}}/users"
 
 [scripts.tests]
 code = '''
-pm.test("list matches schema", () => {
-  pm.response.to.have.jsonSchema({
+rigel.test("list matches schema", () => {
+  rigel.response.to.have.jsonSchema({
     type: "object",
     required: ["users", "total"],
     properties: {

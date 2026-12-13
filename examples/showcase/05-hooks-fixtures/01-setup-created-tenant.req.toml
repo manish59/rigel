@@ -5,12 +5,12 @@ url = "{{base}}/tenants/{{tenant_id}}"
 
 [scripts.tests]
 code = '''
-pm.test("the folder setup created a tenant", () => {
-  pm.response.to.have.status(200);
-  pm.expect(pm.response.json().name).to.equal(pm.collectionVariables.get("tenant"));
+rigel.test("the folder setup created a tenant", () => {
+  rigel.response.to.have.status(200);
+  rigel.expect(rigel.response.json().name).to.equal(rigel.collectionVariables.get("tenant"));
 });
-pm.test("tenant name carries the run id (parallel runs never collide)", () => {
-  pm.expect(pm.response.json().name).to.equal("tenant-" + pm.run.id);
-  pm.expect(pm.run.id).to.match(/^[0-9a-f]{8}$/);
+rigel.test("tenant name carries the run id (parallel runs never collide)", () => {
+  rigel.expect(rigel.response.json().name).to.equal("tenant-" + rigel.run.id);
+  rigel.expect(rigel.run.id).to.match(/^[0-9a-f]{8}$/);
 });
 '''

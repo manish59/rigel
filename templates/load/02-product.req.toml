@@ -12,11 +12,11 @@ What to change: the path, and the steps of your own busiest journey.
 [scripts.pre_request]
 code = '''
 // Run on its own (no "01" before it): open product 1.
-if (!pm.variables.get("product_id")) pm.variables.set("product_id", "1");
+if (!rigel.variables.get("product_id")) rigel.variables.set("product_id", "1");
 '''
 
 [scripts.tests]
 code = '''
-pm.test("status is 200", () => pm.response.to.have.status(200));
-pm.test("has a price", () => pm.expect(pm.response.json().price).to.be.a("number"));
+rigel.test("status is 200", () => rigel.response.to.have.status(200));
+rigel.test("has a price", () => rigel.expect(rigel.response.json().price).to.be.a("number"));
 '''

@@ -16,15 +16,15 @@ text = '''
 
 [scripts.tests]
 code = '''
-pm.test("created (201)", () => pm.response.to.have.status(201));
-const item = pm.response.json();
-pm.test("has an id", () => pm.expect(item.id).to.be.a("string").and.not.empty);
-pm.test("echoes what we sent", () => {
-  pm.expect(item.name).to.equal("Blue widget");
-  pm.expect(item.price).to.equal(9.5);
+rigel.test("created (201)", () => rigel.response.to.have.status(201));
+const item = rigel.response.json();
+rigel.test("has an id", () => rigel.expect(item.id).to.be.a("string").and.not.empty);
+rigel.test("echoes what we sent", () => {
+  rigel.expect(item.name).to.equal("Blue widget");
+  rigel.expect(item.price).to.equal(9.5);
 });
 
 // Pass the id to the next requests.
-pm.environment.set("item_id", item.id);
-pm.environment.set("item_deleted", "no");
+rigel.environment.set("item_id", item.id);
+rigel.environment.set("item_deleted", "no");
 '''

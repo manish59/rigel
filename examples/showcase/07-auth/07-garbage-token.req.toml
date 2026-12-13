@@ -9,5 +9,5 @@ token = "not-a-real-token"
 
 [scripts.tests]
 code = '''
-pm.test("401 for a malformed token", () => pm.response.to.have.status(401));
+rigel.test("401 for a malformed token", () => rigel.response.to.have.status(401));
 '''

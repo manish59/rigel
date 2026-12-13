@@ -115,9 +115,9 @@ randomLoremLines={{$randomLoremLines}}
 
 [scripts.tests]
 code = '''
-const body = pm.request.body.raw;
+const body = rigel.request.body.raw;
 console.log(body);
-pm.test("every dynamic variable resolved", () => pm.expect(body).to.not.include("{{$"));
-pm.test("104 variables sent", () =>
-  pm.expect(body.split("\n").filter((l) => /^[A-Za-z0-9]+=/.test(l))).to.have.lengthOf(104));
+rigel.test("every dynamic variable resolved", () => rigel.expect(body).to.not.include("{{$"));
+rigel.test("104 variables sent", () =>
+  rigel.expect(body.split("\n").filter((l) => /^[A-Za-z0-9]+=/.test(l))).to.have.lengthOf(104));
 '''

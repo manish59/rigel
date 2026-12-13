@@ -7,7 +7,7 @@ app publishes back.
 |---|---|
 | `01 Kafka: publish an event` | a Kafka item that produces one record with a per-run key |
 | `02 Kafka: wait for that record` | a Kafka item that consumes until the key matches |
-| `03 The API call publishes an event` | `pm.messages.listen`, call the API, `pm.messages.waitFor` |
+| `03 The API call publishes an event` | `rigel.messages.listen`, call the API, `rigel.messages.waitFor` |
 | `04 SQS: send a job` | a message item that sends to an SQS queue |
 | `05 SQS: wait for that job` | wait with Receive semantics (see below) |
 

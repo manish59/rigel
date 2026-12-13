@@ -6,6 +6,25 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Scripts: a global `rigel`, Rigel's own name for the scripting API. It is the same object as
+  `pm` (`rigel === pm` in JavaScript, `rigel is pm` in Python), so `rigel.test`,
+  `rigel.expect`, `rigel.response`, `rigel.db`, ... work everywhere `pm.*` does, and one script
+  can use both. `pm` stays, unchanged, so imported Postman collections run as they are.
+  `rigel.send`, `rigel.setVar` and `rigel.getVar` reach the code-first client (still also at
+  `pm.rigel` / `rigel.rigel`); in `rigel test` files `rigel.request(...)` stays callable.
+
+### Changed
+- Rigel now writes `rigel.` in what it generates (MCP `create_cross_test`, `rigel spec
+  gen-tests`, `rigel new` examples and templates, desktop snippets, completions and the no-code
+  assertion builder) and in its docs and examples. Scripts that use `pm.` keep working, and the
+  assertion builder still reads blocks it wrote with `pm.`.
+- Export to Postman writes `rigel.` as `pm.` (outside strings and comments), so exported
+  scripts run in Postman. Import keeps `pm.` as written.
+- MCP: the approval check before a run also recognises `rigel.db`, `rigel.redis`,
+  `rigel.messages`, `rigel.sendRequest` and the code-first `rigel.send` / `rigel.request`;
+  summaries, coverage and `prove` read `rigel.test` / `rigel.expect` like the `pm.` forms.
+
 ## [0.9.0-beta.3] - 2026-12-11
 
 ### Changed (breaking)

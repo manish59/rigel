@@ -15,5 +15,5 @@ value = "code=404"
 
 [scripts.tests]
 code = '''
-pm.test("status is 404", () => pm.response.to.have.status(404));
+rigel.test("status is 404", () => rigel.response.to.have.status(404));
 '''

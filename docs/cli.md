@@ -284,6 +284,10 @@ test("get user", async () => {
 `rigel.send(path, {vars, headers, query, json, body, bearer})` and
 `rigel.request({method, url, ...})` go through `send_one`; variables that
 request scripts set persist for the rest of the file (`rigel.getVar/setVar`).
+`rigel` is the same object as `pm` (the whole script API: `rigel.test`,
+`rigel.environment`, ...); in a test file `rigel.request` is callable, and its
+properties still read the (empty) current request. `pm.rigel.send` /
+`rigel.rigel.send` keep working.
 The collection is the nearest `rigel.toml` above the path (`--collection`).
 Options: `--env`, `--grep REGEX`, `-r junit|json|markdown|html`, `--parallel N`
 (files), `--shard I/N` (files), `--timeout-script MS` (per file, default 60000).
@@ -323,8 +327,8 @@ Create order (3 steps)
    ⚠ no check: this step asserts nothing
 ```
 
-Recognised: Python `assert` and JS `pm.expect` / `pm.response.to.have.status` comparisons
-(`==`, `!=`, `in`, ranges, `is None`), `pm.test` names, database steps (connection, table,
+Recognised: Python `assert` and JS `rigel.expect` / `rigel.response.to.have.status` comparisons
+(`==`, `!=`, `in`, ranges, `is None`), `rigel.test` names, database steps (connection, table,
 filter, expected rows and columns), message waits (source, match, timeout) and Redis keys.
 A step without any check is flagged `⚠ no check`. Code that is not recognised shows its
 test name and `custom logic, review the code` instead of a guess.
@@ -431,7 +435,7 @@ missing required response header, wrong content type, or a body that does not ma
 schema (with its JSON path, e.g. `response body $.tags[1]`). The request side is checked
 too: missing required query/header parameters, parameter values that break their schema, a
 missing or invalid body. Routes the spec does not describe are skipped.
-`pm.response.to.matchSchema(schema)` is an alias of `to.have.jsonSchema`.
+`rigel.response.to.matchSchema(schema)` is an alias of `to.have.jsonSchema`.
 
 ## Test generation: `rigel spec gen-tests <spec>`
 

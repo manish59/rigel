@@ -5,7 +5,7 @@ the API says.
 
 | File | What it is |
 |---|---|
-| `01-api-matches-row.req.toml` | call the API, read the row with `pm.db.one`, compare |
+| `01-api-matches-row.req.toml` | call the API, read the row with `rigel.db.one`, compare |
 | `02-query-rows.req.toml` | a database item: SQL on the connection, rows as the response |
 | `connections/databases/app.toml` | the Postgres connection: no credentials, tagged `local` and `staging` |
 | `environments/local.toml`, `staging.toml` | host, port, database name per environment |

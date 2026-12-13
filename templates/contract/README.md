@@ -18,7 +18,7 @@ that fails with one line per violation:
 |---|---|
 | `01 List paid orders` | contract check plus a business rule the spec cannot express |
 | `02 Create an order` | the request body is checked too |
-| `03 Get one order` | `pm.response.to.matchSchema(...)` inside a test |
+| `03 Get one order` | `rigel.response.to.matchSchema(...)` inside a test |
 | `04 Unknown order` | errors are part of the contract |
 
 ## Run it offline

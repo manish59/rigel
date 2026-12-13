@@ -10,9 +10,9 @@ params = ["{{window_start}}"]
 [scripts.tests]
 lang = "python"
 code = '''
-@pm.test("sub-ledger reconciles to the general ledger")
+@rigel.test("sub-ledger reconciles to the general ledger")
 def _():
-    rows = pm.response.json()["rows"]
+    rows = rigel.response.json()["rows"]
     assert int(rows[0]["diff"]) == 0, rows
 '''
 

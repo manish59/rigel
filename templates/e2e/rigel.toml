@@ -9,9 +9,9 @@ mail and the event the app publishes. Needs your app, Postgres and Kafka; see RE
 # run starts clean. Needs `allow_writes = true` in connections/databases/app.toml.
 [scripts.teardown]
 code = '''
-pm.test("test user removed", async () => {
+rigel.test("test user removed", async () => {
   try {
-    await pm.db.exec("app", "DELETE FROM users WHERE email = $1", [pm.run.email("signup")]);
+    await rigel.db.exec("app", "DELETE FROM users WHERE email = $1", [rigel.run.email("signup")]);
   } catch (e) {
     throw new Error(`connect your Postgres to clean up (connections/databases/app.toml): ${e.message || e}`);
   }

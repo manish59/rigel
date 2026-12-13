@@ -22,6 +22,6 @@ rigel run .                                            # terminal 2
   directory (its saved examples).
 - `rigel mock record` saves real responses as examples while you use the real API.
 - `rigel run . --mock <collection>` starts a mock for the length of a run and enables
-  `pm.mock.verify` / `pm.mock.calls` to assert what your app called.
+  `rigel.mock.verify` / `rigel.mock.calls` to assert what your app called.
 - Point the same tests at the real API once it exists: set `base_url` with
   `--env-var base_url=https://...` (tests 02, 04 and 05 are about the mock itself).

@@ -9,8 +9,8 @@ id from one request to the next. Runs offline against Rigel's mock of api.yaml; 
 # stopped before "04 Delete", so no test data is left behind.
 [scripts.teardown]
 code = '''
-const id = pm.environment.get("item_id");
-if (id && pm.environment.get("item_deleted") !== "yes") {
-  pm.sendRequest({ method: "DELETE", url: pm.variables.get("base_url") + "/items/" + id });
+const id = rigel.environment.get("item_id");
+if (id && rigel.environment.get("item_deleted") !== "yes") {
+  rigel.sendRequest({ method: "DELETE", url: rigel.variables.get("base_url") + "/items/" + id });
 }
 '''

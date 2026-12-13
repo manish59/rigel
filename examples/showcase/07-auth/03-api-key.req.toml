@@ -11,5 +11,5 @@ location = "header"
 
 [scripts.tests]
 code = '''
-pm.test("API key accepted", () => pm.response.to.have.status(200));
+rigel.test("API key accepted", () => rigel.response.to.have.status(200));
 '''

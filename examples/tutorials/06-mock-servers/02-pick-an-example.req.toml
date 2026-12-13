@@ -9,5 +9,5 @@ value = "example=200 empty"
 
 [scripts.tests]
 code = '''
-pm.test("the 'empty' example", () => pm.expect(pm.response.json()).to.eql([]));
+rigel.test("the 'empty' example", () => rigel.expect(rigel.response.json()).to.eql([]));
 '''

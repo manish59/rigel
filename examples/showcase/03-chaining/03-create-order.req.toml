@@ -15,9 +15,9 @@ text = '''
 
 [scripts.tests]
 code = '''
-pm.test("order created", () => pm.response.to.have.status(201));
-const order = pm.response.json();
-pm.test("order starts PENDING", () => pm.expect(order.status).to.equal("PENDING"));
-pm.test("order belongs to the logged-in user", () => pm.expect(String(order.owner)).to.equal(pm.environment.get("user_id")));
-pm.collectionVariables.set("order_id", order.id);   // for the next request
+rigel.test("order created", () => rigel.response.to.have.status(201));
+const order = rigel.response.json();
+rigel.test("order starts PENDING", () => rigel.expect(order.status).to.equal("PENDING"));
+rigel.test("order belongs to the logged-in user", () => rigel.expect(String(order.owner)).to.equal(rigel.environment.get("user_id")));
+rigel.collectionVariables.set("order_id", order.id);   // for the next request
 '''

@@ -28,10 +28,10 @@ text = '''
 lang = "python"
 code = '''
 # Row 0 is the header row; row 1 holds the values, in the column order of the controls query.
-@pm.test("no duplicate journal ids")
+@rigel.test("no duplicate journal ids")
 def _():
-    assert pm.response.code == 200, pm.response.text()
-    rows = pm.response.json()["ResultSet"]["Rows"]
+    assert rigel.response.code == 200, rigel.response.text()
+    rows = rigel.response.json()["ResultSet"]["Rows"]
     assert rows[1]["Data"][1]["VarCharValue"] == "0", rows[1]
 '''
 

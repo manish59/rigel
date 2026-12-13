@@ -1,7 +1,7 @@
 # Logs and traces
 
 An API that returns `201` can still log an error, drop a span or lose the trace id.
-`pm.logs` and `pm.traces` ask the systems your app writes to what it really emitted for your
+`rigel.logs` and `rigel.traces` ask the systems your app writes to what it really emitted for your
 request.
 
 | Need | Backends |
@@ -30,7 +30,7 @@ url = "http://localhost:16686"
 
 Run with `--correlate`. Rigel adds a `traceparent` header (W3C Trace Context, a fresh trace id per
 request) and `x-rigel-run-id` to every request. An app instrumented with OpenTelemetry continues
-that trace, so the trace id appears in its spans and logs. In a test, `pm.traces.currentId()`
+that trace, so the trace id appears in its spans and logs. In a test, `rigel.traces.currentId()`
 returns the request's trace id.
 
 ```sh
@@ -40,12 +40,12 @@ rigel run . --correlate
 ## Check logs
 
 ```js
-pm.test("the order was logged, without errors", async () => {
-  const id = pm.traces.currentId();
-  await pm.logs.expectLine("loki",
+rigel.test("the order was logged, without errors", async () => {
+  const id = rigel.traces.currentId();
+  await rigel.logs.expectLine("loki",
     { query: `{app="api"} |= "${id}"`, contains: "order created" },
     { timeout: 10000 });
-  await pm.logs.expectNoErrors("loki", { query: `{app="api"}`, since: "1m" });
+  await rigel.logs.expectNoErrors("loki", { query: `{app="api"}`, since: "1m" });
 });
 ```
 
@@ -55,13 +55,13 @@ error-level lines and quotes the first one.
 ## Check traces
 
 ```js
-pm.test("the API span carries the status", async () => {
-  const span = await pm.traces.expectSpan("jaeger", {
+rigel.test("the API span carries the status", async () => {
+  const span = await rigel.traces.expectSpan("jaeger", {
     traceId: "current",
     service: "api",
     attributes: { "http.status_code": 201 },
   }, { timeout: 10000 });
-  pm.expect(span.durationMs).to.be.below(500);
+  rigel.expect(span.durationMs).to.be.below(500);
 });
 ```
 

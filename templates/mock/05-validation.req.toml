@@ -18,9 +18,9 @@ text = '''
 
 [scripts.tests]
 code = '''
-pm.test("status is 400", () => pm.response.to.have.status(400));
-pm.test("problem+json says why", () => {
-  pm.expect(pm.response.headers.get("Content-Type")).to.include("application/problem+json");
-  pm.expect(pm.response.text()).to.include("kind");
+rigel.test("status is 400", () => rigel.response.to.have.status(400));
+rigel.test("problem+json says why", () => {
+  rigel.expect(rigel.response.headers.get("Content-Type")).to.include("application/problem+json");
+  rigel.expect(rigel.response.text()).to.include("kind");
 });
 '''

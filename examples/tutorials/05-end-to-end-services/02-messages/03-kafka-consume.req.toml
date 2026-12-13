@@ -16,9 +16,9 @@ key = "{{event_key}}"
 
 [scripts.tests]
 code = '''
-pm.test("the event arrived", () => {
-  const m = pm.response.json().messages[0];
-  pm.expect(m.key).to.equal(pm.collectionVariables.get("event_key"));
-  pm.expect(m.json.type).to.equal("order.created");
+rigel.test("the event arrived", () => {
+  const m = rigel.response.json().messages[0];
+  rigel.expect(m.key).to.equal(rigel.collectionVariables.get("event_key"));
+  rigel.expect(m.json.type).to.equal("order.created");
 });
 '''

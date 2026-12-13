@@ -147,7 +147,7 @@ message and Kafka publishes, e-mail, gRPC calls and WebSocket sends. This covers
   parameter counts as the method; a GraphQL request is a write only when its document has a
   `mutation`.
 - The prompt also names items whose **scripts** can send requests, publish or write to databases
-  or Redis (`pm.sendRequest`, `pm.db`, `pm.redis`, `pm.messages`). Approving such an item lets
+  or Redis (`rigel.sendRequest`, `rigel.db`, `rigel.redis`, `rigel.messages`). Approving such an item lets
   its scripts do that: script requests may then go to any host the agent policy allows. A
   `prove` baseline says it may send the approved writes once per fault run, and approves them
   for those runs.
@@ -313,7 +313,7 @@ hosts = ["*.example.com"]
   scheme-less URLs and templated methods included), then runs it **with its
   scripts**. The engine calls a policy hook before every network send: the
   request itself (after any script edits to host, method or variables), each
-  redirect hop and every `pm.sendRequest`. A refused send fails with a clear
+  redirect hop and every `rigel.sendRequest`. A refused send fails with a clear
   message, nothing reaches the network, and the denial is listed in
   `policy_denials` and the audit log. Credential headers are dropped when a
   redirect changes origin. A script's send that needs a `confirm` the human

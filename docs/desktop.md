@@ -228,7 +228,7 @@ banners. New error sites: `errors::record` + `copy_btn` + `details_link`.
 
 Scripts run on Send: the app calls `rigel_engine::send_one` (the same per-request pipeline
 as `Runner::run`), so inherited auth, collection/folder/request pre-request and test
-scripts, the 401 challenge retry and `pm.visualizer` all work. `exec::Resp` carries `tests`,
+scripts, the 401 challenge retry and `rigel.visualizer` all work. `exec::Resp` carries `tests`,
 `console` and `visualizer`. After each send `ResponseView::set_state` feeds `Resp.tests`
 into the Tests view, and `AppView::after_send` logs the request, the script `console.*`
 lines and the response (or error) to the Console and appends a history entry.
@@ -265,7 +265,7 @@ ancestors (`exec::skeleton` + `chain_for`) so Inherit shows where the auth comes
 
 Placeholder / not yet wired: Body is real (CodeEditor); the Scripts panel still uses
 gpui-component's `Input` (the swap to `widgets::editor::CodeEditor` needs a caret API on
-`CodeEditor`); `pm.visualizer` output is carried on `Resp` but has no view; history is
+`CodeEditor`); `rigel.visualizer` output is carried on `Resp` but has no view; history is
 in memory (not persisted across launches).
 
 ## Benchmark

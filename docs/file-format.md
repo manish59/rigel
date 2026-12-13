@@ -21,7 +21,7 @@ an error.
    SQLite, `@P1` SQL Server) and list values in `params = ["{{order_id}}"]`. A `{{variable}}`
    inside `sql` is SQL injection; the run refuses it.
 3. **Variables come from one place.** A `{{name}}` is looked up in: run values (what earlier
-   steps set with `pm.environment.set` or `[[extract]]`), then the CSV/JSON data row, then the
+   steps set with `rigel.environment.set` or `[[extract]]`), then the CSV/JSON data row, then the
    selected environment. There are no collection variables or globals. A variable you use must
    be in **every** environment file (values may differ) unless an earlier step sets it.
 4. **Connections are referenced by file name.** `connection = "orders-db"` means
@@ -159,7 +159,7 @@ seq = 1                   # order among siblings: folders and items in one folde
 [scripts.setup]           # once before the folder's items; teardown runs even after failures
 lang = "python"
 code = '''
-pm.environment.set("order_ref", "it-" + pm.faker.uuid())
+rigel.environment.set("order_ref", "it-" + rigel.faker.uuid())
 '''
 ```
 
@@ -268,7 +268,7 @@ key = "{{order_id}}"
 
 The response is `{"kind": "message", "messages": [{"key", "body", "json", "headers"}], "count": N}`.
 Pub/sub sources (Redis channels, NATS, MQTT) drop messages nobody listens to: call
-`pm.messages.listen("<source>")` in the pre-request script of the step that triggers the event.
+`rigel.messages.listen("<source>")` in the pre-request script of the step that triggers the event.
 
 ### Kafka produce or consume: `kind = "kafka"`
 
@@ -349,18 +349,18 @@ duplicate id) is an error (`requirements`) with its line.
 [scripts.pre_request]      # before the item runs
 lang = "python"
 code = '''
-pm.environment.set("order_ref", "it-" + pm.faker.uuid())
+rigel.environment.set("order_ref", "it-" + rigel.faker.uuid())
 '''
 
 [scripts.tests]            # after it ran: assertions and values for later steps
 lang = "python"
 code = '''
-@pm.test("returns 201 Created")
+@rigel.test("returns 201 Created")
 def _():
-    assert pm.response.code == 201, pm.response.text()
+    assert rigel.response.code == 201, rigel.response.text()
 
-body = pm.response.json()
-pm.environment.set("order_id", body["id"])   # run value: {{order_id}} in later steps
+body = rigel.response.json()
+rigel.environment.set("order_id", body["id"])   # run value: {{order_id}} in later steps
 '''
 ```
 
@@ -368,22 +368,31 @@ Hooks: `pre_request` and `tests` on items; `setup` and `teardown` on folders and
 collection. `lang` is `"python"` or `"js"`. Use `'''...'''` (literal multi-line strings) for
 code so backslashes and quotes stay as written.
 
-Python API (JavaScript has the same in camelCase, with `await` for `pm.db` and `pm.messages`):
+**`rigel` and `pm` are the same object.** Scripts reach the API as `rigel` (Rigel's own name,
+used in everything Rigel writes and documents) or as `pm`, its Postman name, kept so imported
+Postman collections run unchanged: `rigel === pm` in JavaScript, `rigel is pm` in Python, and
+one script may use both. Write `rigel.` in new tests. Exporting to Postman rewrites `rigel.` to
+`pm.` (outside strings and comments). `rigel.rigel` (= `pm.rigel`) is the code-first client of
+`rigel test` files, whose `send`, `setVar`/`set_var` and `getVar`/`get_var` are also on `rigel`
+itself (`rigel.send("users/get")`); in a `rigel test` file `rigel.request(...)` also sends an
+ad-hoc request.
+
+Python API (JavaScript has the same in camelCase, with `await` for `rigel.db` and `rigel.messages`):
 
 | Call | What it does |
 |---|---|
-| `@pm.test("name")` / `pm.test("name", fn)` | Record a passing or failing check; use plain `assert` inside. |
-| `pm.expect(x).to.equal(y)` | Chai-style assertions (`.to.include`, `.to.be.above`, ...). |
-| `pm.response.code`, `.json()`, `.text()`, `.headers.get("x")`, `.response_time` | The item's result (HTTP response, or the db/message JSON above). |
-| `pm.environment.set("k", v)` | Set a run value for later steps (never written to a file). |
-| `pm.variables.get("k")` | Read a value through the normal lookup. |
-| `pm.db.query(conn, sql, params)` / `.one(...)` / `.exec(...)` | Rows as dicts; `one` fails unless exactly one row. |
-| `pm.db.get(conn, key)` / `pm.db.find(conn, collection, filter)` | Redis GET / MongoDB find. |
-| `pm.messages.listen(source)` | Start buffering a source now (call before the trigger). |
-| `pm.messages.wait_for(source=..., match={...}, timeout=10000, profile="events")` | Wait for a matching message; `match` keys: `key`, `body_contains`, `json: {"path": "$.x", "value": ...}`, `header`. Returns `{key, body, json, headers}`. |
-| `pm.eventually(fn, timeout=5000, interval=250)` | Retry `fn` until it stops raising. |
-| `pm.faker.email()`, `.uuid()`, `.name()`, `.int(lo, hi)`, `.word()` | Seeded fake data. |
-| `pm.run.email("buyer")` | An address unique to this run. |
+| `@rigel.test("name")` / `rigel.test("name", fn)` | Record a passing or failing check; use plain `assert` inside. |
+| `rigel.expect(x).to.equal(y)` | Chai-style assertions (`.to.include`, `.to.be.above`, ...). |
+| `rigel.response.code`, `.json()`, `.text()`, `.headers.get("x")`, `.response_time` | The item's result (HTTP response, or the db/message JSON above). |
+| `rigel.environment.set("k", v)` | Set a run value for later steps (never written to a file). |
+| `rigel.variables.get("k")` | Read a value through the normal lookup. |
+| `rigel.db.query(conn, sql, params)` / `.one(...)` / `.exec(...)` | Rows as dicts; `one` fails unless exactly one row. |
+| `rigel.db.get(conn, key)` / `rigel.db.find(conn, collection, filter)` | Redis GET / MongoDB find. |
+| `rigel.messages.listen(source)` | Start buffering a source now (call before the trigger). |
+| `rigel.messages.wait_for(source=..., match={...}, timeout=10000, profile="events")` | Wait for a matching message; `match` keys: `key`, `body_contains`, `json: {"path": "$.x", "value": ...}`, `header`. Returns `{key, body, json, headers}`. |
+| `rigel.eventually(fn, timeout=5000, interval=250)` | Retry `fn` until it stops raising. |
+| `rigel.faker.email()`, `.uuid()`, `.name()`, `.int(lo, hi)`, `.word()` | Seeded fake data. |
+| `rigel.run.email("buyer")` | An address unique to this run. |
 | `print(...)` | Script output (shown in the app and in `run` results). |
 
 ## A complete cross-service test (Python)
@@ -416,17 +425,17 @@ text = '{"email": "{{user_email}}", "password": "{{user_password}}"}'
 lang = "python"
 code = '''
 # Buffer order events from now on, so the wait in step 4 cannot miss them.
-pm.messages.listen("kafka:order-events")
+rigel.messages.listen("kafka:order-events")
 '''
 
 [scripts.tests]
 lang = "python"
 code = '''
-@pm.test("login succeeds")
+@rigel.test("login succeeds")
 def _():
-    assert pm.response.code == 200, "status " + str(pm.response.code)
+    assert rigel.response.code == 200, "status " + str(rigel.response.code)
 
-pm.environment.set("token", pm.response.json()["access_token"])
+rigel.environment.set("token", rigel.response.json()["access_token"])
 '''
 ```
 
@@ -449,20 +458,20 @@ text = '{"sku": "B-2", "quantity": 2, "ref": "{{order_ref}}"}'
 [scripts.pre_request]
 lang = "python"
 code = '''
-pm.environment.set("order_ref", "it-" + pm.faker.uuid())
+rigel.environment.set("order_ref", "it-" + rigel.faker.uuid())
 '''
 
 [scripts.tests]
 lang = "python"
 code = '''
-body = pm.response.json()
+body = rigel.response.json()
 
-@pm.test("order is created")
+@rigel.test("order is created")
 def _():
-    assert pm.response.code == 201, pm.response.text()
+    assert rigel.response.code == 201, rigel.response.text()
     assert body["status"] == "NEW"
 
-pm.environment.set("order_id", body["id"])
+rigel.environment.set("order_id", body["id"])
 '''
 ```
 
@@ -481,14 +490,14 @@ params = ["{{order_id}}"]
 [scripts.tests]
 lang = "python"
 code = '''
-rows = pm.response.json()["rows"]
+rows = rigel.response.json()["rows"]
 
-@pm.test("exactly one row, as created")
+@rigel.test("exactly one row, as created")
 def _():
     assert len(rows) == 1, "rows: " + str(len(rows))
     assert rows[0]["status"] == "NEW"
     assert rows[0]["quantity"] == 2
-    assert rows[0]["ref"] == pm.variables.get("order_ref")
+    assert rows[0]["ref"] == rigel.variables.get("order_ref")
 '''
 ```
 
@@ -514,9 +523,9 @@ json_value = '"{{order_id}}"'
 [scripts.tests]
 lang = "python"
 code = '''
-msgs = pm.response.json()["messages"]
+msgs = rigel.response.json()["messages"]
 
-@pm.test("the event carries the order")
+@rigel.test("the event carries the order")
 def _():
     assert len(msgs) == 1, "no OrderCreated event"
     event = msgs[0]["json"]
@@ -541,11 +550,11 @@ lang = "python"
 code = '''
 import json
 
-rows = pm.response.json()["rows"]
+rows = rigel.response.json()["rows"]
 
-@pm.test("the cache holds the new order")
+@rigel.test("the cache holds the new order")
 def _():
-    assert len(rows) == 1 and rows[0] is not None, "key order:" + pm.variables.get("order_id") + " not found"
+    assert len(rows) == 1 and rows[0] is not None, "key order:" + rigel.variables.get("order_id") + " not found"
     assert "NEW" in json.dumps(rows[0])
 '''
 ```
@@ -557,13 +566,13 @@ end-to-end timeline (database queries and message waits).
 The same checks fit in one HTTP item's tests when you prefer fewer files:
 
 ```python
-order_id = pm.response.json()["id"]
-row = pm.db.one("orders-db", "SELECT status FROM orders WHERE id = $1", [order_id])
+order_id = rigel.response.json()["id"]
+row = rigel.db.one("orders-db", "SELECT status FROM orders WHERE id = $1", [order_id])
 assert row["status"] == "NEW"
-event = pm.messages.wait_for(source="kafka:order-events", profile="events",
+event = rigel.messages.wait_for(source="kafka:order-events", profile="events",
                              match={"json": {"path": "$.order_id", "value": order_id}}, timeout=10000)
 assert event["json"]["type"] == "order.created"
-cached = pm.db.get("cache", "order:" + str(order_id))
+cached = rigel.db.get("cache", "order:" + str(order_id))
 assert cached is not None
 ```
 

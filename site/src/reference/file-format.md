@@ -124,9 +124,9 @@ path = "$.id"
 [scripts.tests]
 lang = "python"                # or "js"
 code = '''
-@pm.test("created")
+@rigel.test("created")
 def _():
-    assert pm.response.code == 201
+    assert rigel.response.code == 201
 '''
 ```
 

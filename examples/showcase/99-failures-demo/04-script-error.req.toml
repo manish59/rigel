@@ -5,5 +5,5 @@ url = "{{base}}/health"
 
 [scripts.tests]
 code = '''
-pm.test("throws inside the test", () => { undefinedFunction(); });
+rigel.test("throws inside the test", () => { undefinedFunction(); });
 '''

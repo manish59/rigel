@@ -61,12 +61,12 @@ params = ["{{order_id}}"]
 Or from a script:
 
 ```js
-const row = await pm.db.one("orders-db", "SELECT status FROM orders WHERE id = $1", [orderId]);
-pm.expect(row.status).to.equal("NEW");
+const row = await rigel.db.one("orders-db", "SELECT status FROM orders WHERE id = $1", [orderId]);
+rigel.expect(row.status).to.equal("NEW");
 ```
 
-`pm.db.query` returns rows, `pm.db.one` fails unless exactly one row comes back, and
-`pm.db.exec` runs a write (refused on a read-only connection).
+`rigel.db.query` returns rows, `rigel.db.one` fails unless exactly one row comes back, and
+`rigel.db.exec` runs a write (refused on a read-only connection).
 
 ## Kafka and other brokers
 
@@ -94,12 +94,12 @@ Other kinds are `redis`, `mqtt`, `nats`, `sqs` and `sns`. A message source is wr
 Listen first, do the action, then wait for the message:
 
 ```js
-pm.messages.listen("kafka:orders");                      // start buffering before the action
+rigel.messages.listen("kafka:orders");                      // start buffering before the action
 // ... the request that makes the app publish ...
-const m = await pm.messages.waitFor(
+const m = await rigel.messages.waitFor(
   { source: "kafka:orders", match: { bodyContains: orderId } },
   { timeout: 10000 });
-pm.expect(m.json.type).to.equal("order.placed");
+rigel.expect(m.json.type).to.equal("order.placed");
 ```
 
 Match on headers and regular expressions, or check that **nothing** arrives: see
@@ -107,12 +107,12 @@ Match on headers and regular expressions, or check that **nothing** arrives: see
 
 ## Redis
 
-A Redis connection is a database connection, so `pm.redis` uses the same credentials and safety
+A Redis connection is a database connection, so `rigel.redis` uses the same credentials and safety
 rules:
 
 ```js
-await pm.redis.expectKey("cache", "session:42", { field: "user", fieldEquals: "42", ttlBetween: [1, 3600] });
-await pm.redis.expectKey("cache", "lock:order-7", { exists: false });
+await rigel.redis.expectKey("cache", "session:42", { field: "user", fieldEquals: "42", ttlBetween: [1, 3600] });
+await rigel.redis.expectKey("cache", "lock:order-7", { exists: false });
 ```
 
 Reads always work. `set` and `del` need the connection to allow writes.
@@ -130,10 +130,10 @@ secret_key_var = "MINIO_SECRET"
 ```
 
 ```js
-pm.test("the export landed in the bucket", async () => {
-  const f = await pm.storage.waitFor("minio", "reports", "daily/2026-12-10.json", { timeout: 15000 });
-  pm.expect(f.contentType).to.equal("application/json");
-  pm.expect(f.json().rows).to.be.above(0);
+rigel.test("the export landed in the bucket", async () => {
+  const f = await rigel.storage.waitFor("minio", "reports", "daily/2026-12-10.json", { timeout: 15000 });
+  rigel.expect(f.contentType).to.equal("application/json");
+  rigel.expect(f.json().rows).to.be.above(0);
 });
 ```
 
@@ -156,10 +156,10 @@ Testing an SMTP connection checks the greeting, EHLO, TLS and login, and sends n
 from a script:
 
 ```js
-const r = await pm.mail.send({
+const r = await rigel.mail.send({
   to: "support@app.test", subject: "Re: ticket 42", text: "Thanks!",
 });
-pm.expect(r.accepted).to.include("support@app.test");
+rigel.expect(r.accepted).to.include("support@app.test");
 ```
 
 In a production environment, sending asks first.

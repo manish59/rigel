@@ -51,7 +51,7 @@ cargo test --workspace
 | Crate | Purpose |
 |---|---|
 | `rigel-model` | Data model + on-disk TOML format. No I/O deps beyond `fs.rs`. |
-| `rigel-script` | Sandboxed scripting. JSON contract in/out; JS (`pm.*`) via QuickJS. |
+| `rigel-script` | Sandboxed scripting. JSON contract in/out; JS (`rigel.*`, alias `pm.*`) via QuickJS. |
 | `rigel-engine` | Variables, HTTP, auth schemes, collection runner. |
 | `rigel-import` | Importers (Postman, cURL, …) → `Collection`. |
 | `rigel-cli` | `rigel` binary: `run`, `import`, `new`. |

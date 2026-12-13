@@ -34,7 +34,7 @@ through a runner agent.
 | Crate | Status | Responsibility |
 |---|---|---|
 | `rigel-model` | ✅ | Collection / folder / request / environment types; TOML on-disk format |
-| `rigel-script` | ✅ | `ScriptEngine` trait, JSON contract, QuickJS engine with `pm.*` API |
+| `rigel-script` | ✅ | `ScriptEngine` trait, JSON contract, QuickJS engine with the `rigel.*` API (alias `pm.*`) |
 | `rigel-engine` | ✅ | Interpolation, HTTP (reqwest/rustls), auth schemes, runner |
 | `rigel-import` | ✅ | Importers behind `trait Importer` |
 | `rigel-cli` | ✅ | `rigel run / import / new`; CLI, JSON, JUnit reporters |

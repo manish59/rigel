@@ -9,6 +9,6 @@ value = "application/json"
 
 [scripts.tests]
 code = '''
-pm.test("status is 200", () => pm.response.to.have.status(200));
-pm.test("has a lead", () => pm.expect(pm.response.json().some((m) => m.role === "lead")).to.equal(true));
+rigel.test("status is 200", () => rigel.response.to.have.status(200));
+rigel.test("has a lead", () => rigel.expect(rigel.response.json().some((m) => m.role === "lead")).to.equal(true));
 '''

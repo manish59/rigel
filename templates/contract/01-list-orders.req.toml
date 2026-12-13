@@ -15,8 +15,8 @@ api.yaml.
 
 [scripts.tests]
 code = '''
-pm.test("status is 200", () => pm.response.to.have.status(200));
-pm.test("only paid orders", () => {
-  pm.response.json().forEach((o) => pm.expect(o.status).to.equal("paid"));
+rigel.test("status is 200", () => rigel.response.to.have.status(200));
+rigel.test("only paid orders", () => {
+  rigel.response.json().forEach((o) => rigel.expect(o.status).to.equal("paid"));
 });
 '''

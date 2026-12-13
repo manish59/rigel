@@ -15,9 +15,9 @@ token = "{{api_token}}"
 
 [scripts.tests]
 code = '''
-pm.test("the token was sent", () => {
-  pm.expect(pm.request.headers.get("Authorization")).to.match(/^Bearer \S+/);
+rigel.test("the token was sent", () => {
+  rigel.expect(rigel.request.headers.get("Authorization")).to.match(/^Bearer \S+/);
 });
-pm.test("status is 200", () => pm.response.to.have.status(200));
-pm.test("we are signed in", () => pm.expect(pm.response.json().id).to.be.a("number"));
+rigel.test("status is 200", () => rigel.response.to.have.status(200));
+rigel.test("we are signed in", () => rigel.expect(rigel.response.json().id).to.be.a("number"));
 '''

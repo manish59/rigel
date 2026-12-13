@@ -10,9 +10,9 @@ params = ["{{window_start}}"]
 [scripts.tests]
 lang = "python"
 code = '''
-@pm.test("no duplicate journal ids")
+@rigel.test("no duplicate journal ids")
 def _():
-    rows = pm.response.json()["rows"]
+    rows = rigel.response.json()["rows"]
     assert int(rows[0]["dupes"]) == 0, rows
 '''
 

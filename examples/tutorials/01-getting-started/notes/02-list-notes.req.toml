@@ -5,6 +5,6 @@ url = "{{base}}/notes"
 
 [scripts.tests]
 code = '''
-pm.test("status is 200", () => pm.response.to.have.status(200));
-pm.test("two notes", () => pm.expect(pm.response.json()).to.have.lengthOf(2));
+rigel.test("status is 200", () => rigel.response.to.have.status(200));
+rigel.test("two notes", () => rigel.expect(rigel.response.json()).to.have.lengthOf(2));
 '''
