@@ -39,6 +39,13 @@ fn diff(orig: &toml::Table, back: &toml::Table, path: &mut Vec<Seg>, out: &mut V
     for (k, v) in orig {
         path.push(Seg::Key(k.clone()));
         match (v, back.get(k)) {
+            // A table the typed value dropped entirely: the table itself is a candidate, and
+            // so is each key inside it. A known table whose keys are all unknown (`[scripts]
+            // test = "..."`) serializes back as nothing, and only its keys are unknown.
+            (toml::Value::Table(a), None) => {
+                out.push(path.clone());
+                diff(a, &toml::Table::new(), path, out);
+            }
             (_, None) => out.push(path.clone()),
             (toml::Value::Table(a), Some(toml::Value::Table(b))) => diff(a, b, path, out),
             (toml::Value::Array(a), Some(toml::Value::Array(b))) => {
@@ -78,7 +85,7 @@ where
     };
     let mut candidates = Vec::new();
     diff(orig, &back, &mut Vec::new(), &mut candidates);
-    candidates
+    let mut unknown: Vec<Vec<Seg>> = candidates
         .into_iter()
         .filter(|path| {
             let mut probe = toml::Value::Table(orig.clone());
@@ -91,7 +98,11 @@ where
             };
             matches!(probe.try_into::<T>(), Ok(t) if t == *typed)
         })
-        .collect()
+        .collect();
+    // An unknown table is reported once, not once more for every key inside it.
+    let tables = unknown.clone();
+    unknown.retain(|p| !tables.iter().any(|t| t.len() < p.len() && p.starts_with(t)));
+    unknown
 }
 
 /// A short hint for an unknown key (common mistakes first).
