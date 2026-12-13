@@ -160,6 +160,14 @@ message and Kafka publishes, e-mail, gRPC calls and WebSocket sends. This covers
   at send time (HTTP writes, publishes and database writes all pass the guard), and a database
   connection still needs `allow_writes`.
 
+### Settings > AI assistants (desktop)
+
+The desktop app does the same from **Settings > AI assistants**: one row per assistant
+(Found / Not found; Connected / Not connected / another `rigel` entry / config unreadable),
+Connect, Disconnect, Connect all found and Refresh, user level only, with the `rigel` program
+found next to the app, in `~/.local/bin`, or on `PATH`. File work runs in the background; agent
+writes and project trust are never enabled from the page.
+
 ### `rigel mcp install`
 
 ```sh

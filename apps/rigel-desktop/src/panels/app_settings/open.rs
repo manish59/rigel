@@ -2,7 +2,7 @@
 
 use gpui::{AppContext as _, Context, Window};
 
-use super::{AppSettingsEvent, AppSettingsInit, AppSettingsView, prefs};
+use super::{AppSettingsEvent, AppSettingsInit, AppSettingsView, assistants, prefs};
 use crate::app::AppView;
 use crate::panels::host::Tool;
 
@@ -31,6 +31,7 @@ impl AppView {
             open_updates: updates,
             script_lang: self.settings.default_script_lang,
             autosave: self.settings.autosave,
+            assistants_env: assistants::Env::system(),
         };
         let view = cx.new(|cx| AppSettingsView::new(init, window, cx));
         self.tools.sub = Some(cx.subscribe_in(

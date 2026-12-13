@@ -20,6 +20,7 @@ use crate::ui::{
 };
 use crate::widgets::file_pick;
 
+pub mod assistants;
 pub mod open;
 pub mod prefs;
 #[cfg(test)]
@@ -69,6 +70,8 @@ pub struct AppSettingsInit {
     pub script_lang: ScriptLang,
     /// When edited requests are saved to their files.
     pub autosave: AutosaveMode,
+    /// Where Settings > AI assistants looks (the real home, or a fake one in tests).
+    pub assistants_env: assistants::Env,
 }
 
 /// Which text input a field is.
@@ -96,6 +99,7 @@ pub struct AppSettingsView {
     outside_files: OutsideFiles,
     script_lang: ScriptLang,
     autosave: AutosaveMode,
+    assist: assistants::Assistants,
     inputs: Vec<(Field, Entity<InputState>, Subscription)>,
     proxy_err: Option<String>,
     timeout_err: Option<String>,
@@ -122,6 +126,7 @@ impl AppSettingsView {
             outside_files: init.outside_files,
             script_lang: init.script_lang,
             autosave: init.autosave,
+            assist: assistants::Assistants::new(init.assistants_env),
             inputs: Vec::new(),
             proxy_err: None,
             timeout_err: None,
@@ -287,16 +292,18 @@ enum Section {
     Security,
     Requests,
     Scripting,
+    Assistants,
     Updates,
 }
 
 impl Section {
-    const ALL: [Section; 6] = [
+    const ALL: [Section; 7] = [
         Section::Appearance,
         Section::Network,
         Section::Security,
         Section::Requests,
         Section::Scripting,
+        Section::Assistants,
         Section::Updates,
     ];
 
@@ -307,6 +314,7 @@ impl Section {
             Section::Security => "TLS and certificates",
             Section::Requests => "Requests",
             Section::Scripting => "Scripting",
+            Section::Assistants => "AI assistants",
             Section::Updates => "Updates",
         }
     }
@@ -318,6 +326,7 @@ impl Section {
             Section::Security => "shield-check",
             Section::Requests => "sliders-horizontal",
             Section::Scripting => "terminal",
+            Section::Assistants => "plug",
             Section::Updates => "download",
         }
     }
@@ -1009,6 +1018,9 @@ impl Render for AppSettingsView {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.section = sec;
                         this.menu = None;
+                        if sec == Section::Assistants {
+                            this.ensure_assistants(cx);
+                        }
                         cx.notify();
                     }))
                     .child(icon(
@@ -1048,6 +1060,7 @@ impl Render for AppSettingsView {
                 Section::Security => self.tls_group(p, cx).into_any_element(),
                 Section::Requests => self.requests_group(p, cx).into_any_element(),
                 Section::Updates => self.updates_section(p, cx).into_any_element(),
+                Section::Assistants => self.assistants_section(p, cx),
                 Section::Scripting => {
                     let lang_ix = usize::from(self.script_lang == ScriptLang::Js);
                     settings_group("Scripting", "Script languages available in this build.", p)

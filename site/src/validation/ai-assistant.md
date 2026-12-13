@@ -19,6 +19,15 @@ answer yes (or pass `--with-mcp`; `--no-mcp` skips the question). It never turns
 `--trust` or `--allow-agent-writes`. Uninstalling Rigel with the script removes the entries
 again; with an MSI, run the `uninstall` line first. Only the `rigel` entry is touched.
 
+## From the app
+
+Open **Settings > AI assistants**. Each assistant shows Found or Not found and whether Rigel is
+connected. **Connect** adds Rigel to that assistant's own config file (only the `rigel` entry),
+**Connect all found** does every one found, and **Disconnect** removes the entry again. The page
+says which file changed; restart the assistant to pick it up. An existing `rigel` entry that
+runs something else is shown but never overwritten. The page also lists the terminal command for
+each assistant. It never turns on `--trust` or `--allow-agent-writes`.
+
 ## Install one assistant
 
 Run one line for your assistant. Without `--write` it only prints the snippet, so you can read
