@@ -30,6 +30,16 @@ class Rigel < Formula
     bin.install "rigel"
   end
 
+  def caveats
+    <<~EOS
+      To connect Rigel to your AI assistants (Claude Code, Codex, Cursor, ...), run:
+        rigel mcp status
+        rigel mcp install --client all --scope user --write
+      Homebrew never edits those configs. Remove the entries before uninstalling with:
+        rigel mcp uninstall --client all --scope user --write
+    EOS
+  end
+
   test do
     assert_match version.to_s, shell_output("#{bin}/rigel --version")
   end

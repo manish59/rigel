@@ -77,6 +77,19 @@ rigel --version
 
 Open the app from your applications menu or Start menu.
 
+## Connect your AI assistants
+
+If the script finds Claude Code, Codex, Cursor, Gemini CLI or another supported assistant, it
+asks once whether to add Rigel's MCP server to it. Say yes, or run it later:
+
+```sh
+rigel mcp status
+rigel mcp install --client all --scope user --write
+```
+
+`--with-mcp` answers yes up front and `--no-mcp` skips the question. See
+[Set up your AI assistant](../validation/ai-assistant.md).
+
 ## Updates
 
 The app checks for updates and the CLI has `rigel update check` and `rigel update apply`.

@@ -8927,6 +8927,7 @@ dependencies = [
  "rigel-hubs",
  "rigel-import",
  "rigel-integrations",
+ "rigel-mcp",
  "rigel-messaging",
  "rigel-mock",
  "rigel-model",

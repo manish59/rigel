@@ -12,6 +12,15 @@
 #   -NoPython       with -FromSource: build without the Python script engine
 #   -Check          check prerequisites only
 #   -Uninstall      remove what this script installed (prebuilt or from source)
+#   -WithMcp        also connect Rigel's MCP server to the AI assistants found (Claude Code,
+#                   Codex, Cursor, ...) without asking (env RIGEL_WITH_MCP=1)
+#   -NoMcp          never offer to connect AI assistants (env RIGEL_NO_MCP=1)
+#
+# AI assistants: after installing, the script looks for installed assistants. If it finds any
+# and the console is interactive, it asks once whether to add Rigel's MCP server to their
+# user-level config (`rigel mcp install --client all --scope user --write`); otherwise it only
+# prints that command. It never trusts a project and never lets the agent write without asking.
+# -Uninstall removes the entries again.
 #
 # Environment: RIGEL_VERSION, RIGEL_CHANNEL, RIGEL_REPO, RIGEL_RELEASE_BASE_URL (download
 # from here instead of GitHub; needs RIGEL_VERSION), RIGEL_INSTALL_DIR, RIGEL_RUST_DIR.
@@ -31,7 +40,9 @@ param(
     [switch]$FromSource,
     [switch]$NoPython,
     [switch]$Check,
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [switch]$WithMcp = ($env:RIGEL_WITH_MCP -eq "1"),
+    [switch]$NoMcp = ($env:RIGEL_NO_MCP -eq "1")
 )
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue" # Invoke-WebRequest is far slower with the progress bar
@@ -45,6 +56,14 @@ function Install-Rigel {
     function Say($m) { Write-Host "==> $m" }
 
     if ($Uninstall) {
+        # Disconnect the AI assistants first (best effort): the command needs the binary.
+        $exe = Join-Path $dest "rigel.exe"
+        if (Test-Path $exe) {
+            try {
+                & $exe mcp uninstall --client all --scope user --write
+                if ($LASTEXITCODE -ne 0) { Say "Could not remove Rigel from every AI assistant config; check them by hand." }
+            } catch { Say "Could not remove Rigel from the AI assistant configs; check them by hand." }
+        }
         Remove-Item -Recurse -Force $dest -ErrorAction SilentlyContinue
         Remove-Item -Force $shortcut -ErrorAction SilentlyContinue
         Remove-Item -Recurse -Force $rustDir -ErrorAction SilentlyContinue
@@ -134,6 +153,7 @@ function Install-Rigel {
             Add-Shortcut -Dest $dest -Shortcut $shortcut
         }
         Add-ToUserPath $dest
+        Connect-Mcp $dest
         Say "Done. Open Rigel from the Start menu, or run 'rigel --help' in a new terminal."
     } finally {
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
@@ -159,6 +179,39 @@ function Add-ToUserPath([string]$Dir) {
         Write-Host "==> Added $Dir to your PATH (open a new terminal to use 'rigel')."
     }
     if (($env:Path -split ";") -notcontains $Dir) { $env:Path = "$env:Path;$Dir" }
+}
+
+# Offers to add Rigel's MCP server to the AI assistants found on this machine.
+function Connect-Mcp([string]$Dir) {
+    if ($NoMcp) { return }
+    $exe = Join-Path $Dir "rigel.exe"
+    if (-not (Test-Path $exe)) { return }
+    $cmd = "rigel mcp install --client all --scope user --write"
+    try { $found = @(& $exe mcp status --porcelain 2>$null) } catch { return }
+    if ($LASTEXITCODE -ne 0) { return }
+    $names = @($found | ForEach-Object { $p = $_ -split "`t"; if ($p.Count -ge 3 -and $p[2] -eq "not-connected") { $p[1] } })
+    if ($names.Count -eq 0) { return }
+    $list = $names -join ", "
+    if (-not $WithMcp) {
+        # Nobody to ask in CI, a non-interactive host or redirected input: print the command.
+        if ($env:CI -or -not [Environment]::UserInteractive -or [Console]::IsInputRedirected) {
+            Write-Host "==> Found AI assistants ($list). To connect Rigel's MCP server to them, run: $cmd"
+            return
+        }
+        try { $answer = Read-Host "Connect Rigel to $list? [Y/n]" }
+        catch {
+            Write-Host "==> Found AI assistants ($list). To connect Rigel's MCP server to them, run: $cmd"
+            return
+        }
+        if ($answer -and $answer -notmatch '^(y|yes)$') {
+            Write-Host "==> Skipped. To connect later, run: $cmd"
+            return
+        }
+    }
+    try {
+        & $exe mcp install --client all --scope user --write
+        if ($LASTEXITCODE -ne 0) { Write-Host "==> Could not connect every assistant. Run `"$cmd`" to see why." }
+    } catch { Write-Host "==> Could not connect the AI assistants ($($_.Exception.Message)). Run `"$cmd`" to see why." }
 }
 
 # `rustc --version` of $Rustc is at least $Need ("1.97")?
@@ -228,6 +281,7 @@ function Install-FromSource([string]$Dest, [string]$RustDir, [string]$Shortcut) 
     Copy-Item -Force (Join-Path $root "packaging\icons\rigel.ico") $Dest
     Add-Shortcut -Dest $Dest -Shortcut $Shortcut
     Add-ToUserPath $Dest
+    Connect-Mcp $Dest
     Write-Host "==> Installed Rigel to $Dest (Start menu: Rigel). Update later with: git pull; .\scripts\install.ps1 -FromSource"
 }
 

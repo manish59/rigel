@@ -22,6 +22,12 @@ fn init(cx: &mut gpui::App) -> AppSettingsInit {
         open_updates: false,
         script_lang: rigel_model::ScriptLang::Python,
         autosave: crate::model::AutosaveMode::Pause,
+        assistants_env: super::assistants::Env {
+            lib: rigel_mcp::install::Env::default(),
+            path_var: None,
+            exe_dir: None,
+            cli: None,
+        },
     }
 }
 
