@@ -338,7 +338,12 @@ async fn signup_example_runs_end_to_end() {
     let td = td.expect("teardown hook ran");
     assert!(td.ok, "{td:?}");
     assert_eq!(td.steps[0].name, "exec");
-    assert_eq!(td.steps[0].outcome, "1 row(s) affected");
+    // The outcome carries the connect/run timing note after the row count.
+    assert!(
+        td.steps[0].outcome.starts_with("1 row(s) affected ("),
+        "{}",
+        td.steps[0].outcome
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
