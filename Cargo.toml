@@ -102,6 +102,8 @@ codegen-units = 16
 xattr = { path = "third_party/xattr" }
 # Cursor blink kept repainting unfocused inputs (third_party/gpui-component/RIGEL-PATCHES.md).
 gpui-component = { path = "third_party/gpui-component" }
+# Windows on ARM: programs linking xz aborted before main (third_party/xz-core/RIGEL-PATCHES.md).
+xz-core = { path = "third_party/xz-core" }
 
 # Debug builds: line tables for our crates (backtraces keep file:line), no debug info for
 # dependencies. Full debug info made target/debug grow past 200 GB with parallel worktrees.
