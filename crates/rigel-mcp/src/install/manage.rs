@@ -497,13 +497,13 @@ fn check_same_owner(tmp_uid: u32, target_uid: u32, target: &Path) -> Result<(), 
 
 /// The user id this process runs as, learned from the owner of a file it just created.
 #[cfg(unix)]
-fn effective_uid() -> Option<u32> {
+fn effective_uid(dir: &Path) -> Option<u32> {
     use std::os::unix::fs::MetadataExt;
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let p = std::env::temp_dir().join(format!(".rigel-uid-{}-{nanos}", std::process::id()));
+    let p = dir.join(format!(".rigel-uid-{}-{nanos}", std::process::id()));
     let f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -522,19 +522,39 @@ pub fn check_owner(target: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let Some(me) = effective_uid() else {
+        // The nearest existing folder: the probe file goes there (the filesystem the write
+        // lands on), and its owner, or the target's, is compared with ours.
+        let Some(dir) = target.ancestors().skip(1).find(|p| p.is_dir()) else {
             return Ok(());
         };
-        let owner = target
-            .ancestors()
-            .find_map(|p| std::fs::metadata(p).ok())
+        let owner = std::fs::metadata(target)
+            .or_else(|_| std::fs::metadata(dir))
             .map(|m| m.uid());
-        if let Some(owner) = owner {
-            return check_same_owner(me, owner, target);
-        }
+        let Ok(owner) = owner else {
+            return Ok(());
+        };
+        let me = match effective_uid(dir) {
+            Some(me) => me,
+            // Can't create a file there: the write fails anyway unless we are another user.
+            None => std::env::temp_dir()
+                .is_dir()
+                .then(|| effective_uid(&std::env::temp_dir()))
+                .flatten()
+                .ok_or_else(|| {
+                    format!(
+                        "Could not check who owns {}; nothing was changed. Check the folder's \
+                         permissions.",
+                        target.display()
+                    )
+                })?,
+        };
+        check_same_owner(me, owner, target)
     }
-    let _ = target;
-    Ok(())
+    #[cfg(not(unix))]
+    {
+        let _ = target;
+        Ok(())
+    }
 }
 
 /// Write `bytes` to `target` through a temp file in the same folder (atomic rename). An
@@ -828,7 +848,11 @@ pub fn connect_env(
         via: Via::File,
         path,
         changed: true,
-        note: Some("Quit Claude Code first; it may overwrite this file while running.".into()),
+        note: Some(
+            "Claude Code's `claude` command was not found, so the file was edited directly. \
+             If Claude Code is running, quit it and run this again: it may overwrite the file."
+                .into(),
+        ),
     })
 }
 
@@ -1485,7 +1509,11 @@ esac"#;
         )
         .unwrap();
         assert_eq!(out.via, Via::File);
-        assert!(out.note.unwrap().contains("Quit Claude Code first"));
+        assert!(
+            out.note
+                .unwrap()
+                .contains("was not found, so the file was edited directly")
+        );
         assert!(matches!(
             status(Client::Claude, Scope::User, d.path()),
             Status::Configured { .. }
@@ -1579,9 +1607,11 @@ esac"#;
             ..env.clone()
         });
         assert!(dirs.contains(&home.join(".claude").join("local")));
+        assert!(dirs.contains(&home.join(".local").join("bin")));
+        #[cfg(not(windows))]
         assert!(
             dirs.iter()
-                .any(|p| p.ends_with("homebrew/bin") || p.ends_with("local/bin"))
+                .any(|p| p.ends_with("opt/homebrew/bin") || p.ends_with("usr/local/bin"))
         );
         assert!(!extra_bin_dirs(&env).iter().any(|p| p.starts_with("/opt")));
     }
@@ -1590,7 +1620,7 @@ esac"#;
     #[test]
     fn a_path_owned_by_another_user_is_refused_before_any_write() {
         // `/etc/hosts` belongs to root; skip as root (then it is our own file).
-        if effective_uid() == Some(0) {
+        if effective_uid(&std::env::temp_dir()) == Some(0) {
             return;
         }
         let e = check_owner(Path::new("/etc/hosts")).unwrap_err();
@@ -1617,7 +1647,7 @@ esac"#;
             &slow,
             &["mcp"],
             &Env::bare(&home),
-            Duration::from_millis(300),
+            Duration::from_millis(1500),
         )
         .unwrap_err();
         assert!(e.contains("did not finish"), "{e}");

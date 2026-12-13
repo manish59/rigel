@@ -250,7 +250,7 @@ fn command_for(exe: Option<PathBuf>, path_var: Option<&std::ffi::OsStr>) -> Stri
         .and_then(|e| rigel_model::portable::canonicalize(e).ok());
     if let (Some(want), Some(pv)) = (want, path_var) {
         let names = rigel_mcp::install::candidate_names("rigel", cfg!(windows));
-        for dir in std::env::split_paths(pv) {
+        for dir in std::env::split_paths(pv).filter(|d| d.is_absolute()) {
             for n in &names {
                 let c = dir.join(n);
                 if c.is_file()
