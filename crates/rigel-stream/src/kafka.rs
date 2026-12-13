@@ -238,6 +238,8 @@ pub struct GroupLag {
 pub struct KafkaClient {
     cfg: ClientConfig,
     ctx: KafkaCtx,
+    /// The producer later produces reuse (see [`KafkaClient::produce_specs`]).
+    producer: std::sync::Mutex<Option<Arc<SharedProducer>>>,
     /// Schema Registry configured on the profile, if any.
     pub registry: Option<Arc<SchemaRegistry>>,
 }
@@ -258,8 +260,48 @@ impl KafkaClient {
         Ok(Self {
             cfg,
             ctx: KafkaCtx::new(tokens),
+            producer: std::sync::Mutex::default(),
             registry,
         })
+    }
+
+    /// A hash of every librdkafka setting the client was built with (credentials included),
+    /// so a caller can tell whether two clients would behave alike. Only the hash leaves.
+    pub fn fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut all: Vec<(&String, &String)> = self.cfg.config_map().iter().collect();
+        all.sort();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        all.hash(&mut h);
+        self.registry.is_some().hash(&mut h);
+        h.finish()
+    }
+
+    /// Reach `localhost` brokers by an address that answers: every address the name
+    /// resolves to is tried, and when only one IP family answers librdkafka is told to use
+    /// just that one (`broker.address.family`), so a Docker port bound on IPv4 is not lost to
+    /// a refused `::1`. When no address answers the error names each address and why it
+    /// failed. Hosts not written as `localhost`, and a family the profile already set, are
+    /// left alone.
+    pub async fn settle_localhost(mut self) -> Result<Self> {
+        let Some(list) = self.cfg.get("bootstrap.servers").map(str::to_owned) else {
+            return Ok(self);
+        };
+        let decided = tokio::task::spawn_blocking(move || {
+            crate::localhost::settle(&list, crate::localhost::PER_ADDRESS)
+        })
+        .await
+        .context("probing localhost panicked")?;
+        match decided {
+            crate::localhost::Settled::Keep => {}
+            crate::localhost::Settled::Family(f) => {
+                if self.cfg.get("broker.address.family").is_none() {
+                    self.cfg.set("broker.address.family", f);
+                }
+            }
+            crate::localhost::Settled::Unreachable(why) => bail!("{why}"),
+        }
+        Ok(self)
     }
 
     /// Reach the brokers named in `bootstrap.servers` through this environment's host aliases
@@ -609,19 +651,67 @@ impl KafkaClient {
     }
 
     /// Produces several specs through one producer connection; one summary per spec.
+    ///
+    /// The producer (and with it the broker connections and metadata) is kept for the next
+    /// call on this client and dropped when this client is, or when a call fails. A client
+    /// with an OAUTHBEARER token provider makes a new producer per call: its tokens are
+    /// served from the producer's own poll loop and are short lived.
     pub async fn produce_specs(&self, specs: Vec<ProduceSpec>) -> Result<Vec<ProduceSummary>> {
+        let shared = self.producer()?;
+        let out = match shared.producer.as_ref() {
+            Some(p) => produce_on(p, specs)
+                .await
+                .map_err(|e| shared.ctx.explain(e)),
+            None => Err(anyhow!("the Kafka producer was closed")),
+        };
+        if out.is_err() || self.ctx.tokens.is_some() {
+            self.producer
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take();
+        }
+        out
+    }
+
+    /// The kept producer, created on first use.
+    fn producer(&self) -> Result<Arc<SharedProducer>> {
+        let mut slot = self.producer.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(p) = slot.as_ref() {
+            return Ok(p.clone());
+        }
         let mut cfg = self.cfg.clone();
         cfg.set("message.timeout.ms", "30000");
         let ctx = self.fresh_ctx();
         let producer: FutureProducer<KafkaCtx> = cfg
             .create_with_context(ctx.clone())
             .context("creating Kafka producer")?;
-        let out = produce_on(&producer, specs)
-            .await
-            .map_err(|e| ctx.explain(e));
-        // Dropping a producer flushes and joins librdkafka threads: keep that off async threads.
-        drop_blocking(producer).await;
-        out
+        let shared = Arc::new(SharedProducer {
+            producer: Some(producer),
+            ctx,
+        });
+        *slot = Some(shared.clone());
+        Ok(shared)
+    }
+}
+
+/// A producer shared by the calls of one client. Dropping a producer flushes and joins
+/// librdkafka threads, so the last owner hands it to the blocking pool.
+struct SharedProducer {
+    producer: Option<FutureProducer<KafkaCtx>>,
+    ctx: KafkaCtx,
+}
+
+impl Drop for SharedProducer {
+    fn drop(&mut self) {
+        let Some(p) = self.producer.take() else {
+            return;
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(h) => {
+                h.spawn_blocking(move || drop(p));
+            }
+            Err(_) => drop(p),
+        }
     }
 }
 
@@ -977,6 +1067,7 @@ mod tests {
         KafkaClient {
             cfg,
             ctx: KafkaCtx::new(Some(Arc::new(Counting(calls.clone())))),
+            producer: std::sync::Mutex::default(),
             registry: None,
         }
     }

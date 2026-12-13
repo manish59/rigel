@@ -18,6 +18,7 @@ use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -113,6 +114,10 @@ pub struct MessageHub {
     guard: std::sync::OnceLock<Arc<dyn SendGuard>>,
     ctx: std::sync::OnceLock<HubContext>,
     warned: std::sync::Mutex<HashSet<String>>,
+    /// Where publish clients wait between publishes.
+    pool: std::sync::OnceLock<Arc<crate::clients::MessagePool>>,
+    /// The pool belongs to the session, not to this hub: `close_all` leaves it open.
+    pool_shared: AtomicBool,
 }
 
 impl std::fmt::Debug for MessageHub {
@@ -136,7 +141,26 @@ impl MessageHub {
             guard: std::sync::OnceLock::new(),
             ctx: std::sync::OnceLock::new(),
             warned: std::sync::Mutex::default(),
+            pool: std::sync::OnceLock::new(),
+            pool_shared: AtomicBool::new(false),
         })
+    }
+
+    /// Keep publish clients in `pool`, shared with the other runs of the session, instead of
+    /// in a pool of this hub's own that closes with it. Set once, before the hub is used.
+    pub fn use_pool(&self, pool: Arc<crate::clients::MessagePool>) {
+        if self.pool.set(pool).is_ok() {
+            self.pool_shared.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn pool(&self) -> &Arc<crate::clients::MessagePool> {
+        self.pool.get_or_init(crate::clients::MessagePool::new)
+    }
+
+    /// What names the project and environment this hub's clients belong to.
+    fn pool_scope(&self) -> String {
+        crate::pool_scope(&self.root, self.context().env_name.as_deref())
     }
 
     /// Set the run's environment, variables and secret store (once).
@@ -232,6 +256,7 @@ impl MessageHub {
         self.check_production(&conn)?;
         let ctx = self.context();
         let interp = |s: &str| rigel_engine::vars::interpolate(s, &ctx.vars);
+        let scope = self.pool_scope();
         crate::publish::publish(
             kind,
             target,
@@ -241,6 +266,10 @@ impl MessageHub {
             self.guard.get().map(|g| g.as_ref()),
             &interp,
             ctx.env_name.as_deref(),
+            &crate::publish::Lease {
+                pool: self.pool(),
+                scope: &scope,
+            },
         )
         .await
         .map_err(|e| anyhow!("{source}: {e:#}"))
@@ -257,6 +286,12 @@ impl MessageHub {
     /// Drop every open source (closes connections).
     pub async fn close_all(&self) {
         self.open.lock().await.clear();
+        // A pool of the hub's own ends with it; a session's pool keeps its clients.
+        if !self.pool_shared.load(Ordering::SeqCst)
+            && let Some(p) = self.pool.get()
+        {
+            p.close_idle().await;
+        }
     }
 
     async fn take(
@@ -379,9 +414,11 @@ impl MessageHub {
 
 impl MessageService for MessageHub {
     fn call(&self, arg: Value, timeout: Duration) -> Result<Value, String> {
-        self.handle
-            .block_on(self.run(arg, timeout))
-            .map_err(|e| format!("{e:#}"))
+        let (out, note) = self
+            .handle
+            .block_on(crate::timing::scoped(self.run(arg, timeout)));
+        rigel_script::call_info::set(note);
+        out.map_err(|e| format!("{e:#}"))
     }
 }
 
@@ -823,7 +860,7 @@ async fn open_source(
     env: Option<&str>,
 ) -> Result<Box<dyn MessageSource>> {
     match kind {
-        "kafka" => kafka(target, t, root, from, interp, env),
+        "kafka" => kafka(target, t, root, from, interp, env).await,
         "sqs" => sqs(target, t),
         "redis" => redis(target, t).await,
         "mqtt" => mqtt(target, t).await,
@@ -1160,7 +1197,7 @@ fn warn_once(w: Option<String>) {
     }
 }
 
-fn kafka(
+async fn kafka(
     topic: &str,
     t: &toml::Table,
     root: &Path,
@@ -1179,7 +1216,10 @@ fn kafka(
             allow_token_command: false,
             allow_insecure_properties: true,
         },
-    )?;
+    )?
+    // `localhost` is tried on every address it resolves to, and a failure names them.
+    .settle_localhost()
+    .await?;
     let start = match from {
         "earliest" | "beginning" => StartPosition::Earliest,
         _ => StartPosition::Latest,
