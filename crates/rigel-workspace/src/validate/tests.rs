@@ -355,3 +355,51 @@ fn check_item_text_before_writing() {
     assert_eq!(p[0].file, "collections/orders/checkout/09-new.req.toml");
     assert_eq!(p[0].code, code::MISSING_CONNECTION);
 }
+
+#[test]
+fn a_known_table_holding_only_unknown_keys_is_reported() {
+    // `[scripts] test = "..."` used to pass: the scripts table had no known key, serialized
+    // back as nothing, and the whole table was taken for a known key. The tests never ran.
+    let d = tempfile::tempdir().unwrap();
+    good(d.path());
+    write(
+        d.path(),
+        "collections/orders/checkout/09-wrong-scripts.req.toml",
+        "name = \"Wrong\"\nmethod = \"GET\"\nurl = \"{{base_url}}/x\"\n\n[scripts]\ntest = '''\nrigel.test(\"x\", () => {});\n'''\n",
+    );
+    // A table that is wholly unknown is still reported once, as the table.
+    write(
+        d.path(),
+        "collections/orders/checkout/10-unknown-table.req.toml",
+        "name = \"Odd\"\nmethod = \"GET\"\nurl = \"{{base_url}}/x\"\n\n[extra]\na = 1\nb = 2\n",
+    );
+    let r = validate(d.path());
+    let unknown: Vec<_> = r
+        .problems
+        .iter()
+        .filter(|p| p.code == code::UNKNOWN_KEY)
+        .map(|p| {
+            (
+                p.file.rsplit('/').next().unwrap().to_owned(),
+                p.message.clone(),
+                p.line,
+                p.hint.clone(),
+            )
+        })
+        .collect();
+    assert!(
+        unknown
+            .iter()
+            .any(|(f, m, l, h)| f == "09-wrong-scripts.req.toml"
+                && m.contains("`scripts.test`")
+                && *l == Some(6)
+                && h.contains("[scripts.tests]")),
+        "{unknown:#?}"
+    );
+    let odd: Vec<_> = unknown
+        .iter()
+        .filter(|u| u.0 == "10-unknown-table.req.toml")
+        .collect();
+    assert_eq!(odd.len(), 1, "{unknown:#?}");
+    assert!(odd[0].1.contains("`extra`"), "{unknown:#?}");
+}

@@ -2402,8 +2402,13 @@ def _codefirst(ns, opts):
     grep = opts.get("grep")
     file = opts.get("file") or "file"
     items = []
+    # Rigel's own helpers are in scope as globals and through `from rigel import test`:
+    # `test` itself is not a test.
+    helpers = (_test, _expect, _fixture, _parametrize, _skip_deco, _only)
     for name in list(ns.keys()):
         obj = ns[name]
+        if any(obj is h for h in helpers):
+            continue
         if name.startswith("test") and callable(obj) and hasattr(obj, "__code__"):
             items.append((name, obj, None))
         elif name.startswith("Test") and isinstance(obj, type):
