@@ -98,3 +98,49 @@ def test_fails_on_purpose():
     assert!(xml.contains("(line "), "{xml}");
     assert!(!xml.contains("helper.py"));
 }
+
+/// `test` is a global helper (and `from rigel import test` binds it again): it is not a
+/// test. It used to show up as a failing one ("fixture 'name' not found"), so a file whose
+/// tests all passed made `rigel test` exit 1.
+#[tokio::test]
+async fn the_test_helper_is_not_collected_as_a_test() {
+    let dir = tempfile::tempdir().unwrap();
+    let tests = dir.path().join("tests");
+    std::fs::create_dir_all(&tests).unwrap();
+    std::fs::write(
+        tests.join("test_helpers.py"),
+        r#"
+from rigel import test, expect, fixture, parametrize
+
+@test("adds")
+def _():
+    assert 1 + 1 == 2
+
+def test_plain():
+    expect(2).to.equal(2)
+"#,
+    )
+    .unwrap();
+    let xml = dir.path().join("out.xml");
+    let o = rigel(v(&[
+        "test",
+        tests.to_str().unwrap(),
+        "--trust",
+        "-r",
+        "junit",
+        "--report-junit",
+        xml.to_str().unwrap(),
+    ]))
+    .await;
+    let xml = std::fs::read_to_string(xml).unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}{}\n{xml}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(xml.contains("test_plain") && xml.contains("adds"), "{xml}");
+    assert!(!xml.contains("fixture 'name'"), "{xml}");
+    assert!(xml.contains("tests=\"2\""), "{xml}");
+}
