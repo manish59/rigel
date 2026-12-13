@@ -157,9 +157,20 @@ pub(crate) struct Lease<'a> {
     pub pool: &'a MessagePool,
     /// Project and environment the clients belong to.
     pub scope: &'a str,
+    /// This publish took a kept client instead of connecting.
+    reused: std::sync::atomic::AtomicBool,
 }
 
-impl Lease<'_> {
+impl<'a> Lease<'a> {
+    /// A lease over `pool` for clients of `scope`, for one publish.
+    pub fn new(pool: &'a MessagePool, scope: &'a str) -> Self {
+        Self {
+            pool,
+            scope,
+            reused: Default::default(),
+        }
+    }
+
     /// A kept client for `key` (`pick` says whether it is the right type), else a new one
     /// from `connect`. The time spent is noted for the run result either way.
     async fn get<T>(
@@ -173,6 +184,8 @@ impl Lease<'_> {
         {
             // The key holds the kind, so the type always matches.
             if let Some(t) = pick(c) {
+                self.reused
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
                 crate::timing::note(Duration::ZERO, true);
                 return Ok(t);
             }
@@ -196,12 +209,65 @@ impl Lease<'_> {
     }
 }
 
+/// Whether `e` looks like a dropped connection (as opposed to a refusal by the broker).
+fn is_transport_error(e: &anyhow::Error) -> bool {
+    let t = format!("{e:#}").to_ascii_lowercase();
+    [
+        "broken pipe",
+        "connection reset",
+        "connection closed",
+        "closed",
+        "transport",
+        "eof",
+        "timed out",
+        "timeout",
+        "not connected",
+        "refused",
+    ]
+    .iter()
+    .any(|w| t.contains(w))
+}
+
 /// Send one message; the result is the broker's receipt as JSON.
+///
+/// A publish that fails on a kept (reused) client is not retried: the failure may have
+/// come after the broker accepted the message, and a second send would duplicate it. The
+/// kept client is dropped, the next publish connects afresh, and the error says so.
 #[allow(
     clippy::too_many_arguments,
     reason = "the interpolator and environment travel with the call"
 )]
 pub(crate) async fn publish(
+    kind: &str,
+    target: &str,
+    t: &toml::Table,
+    root: &Path,
+    p: &Publish,
+    guard: Option<&dyn SendGuard>,
+    interp: &dyn Fn(&str) -> String,
+    env: Option<&str>,
+    lease: &Lease<'_>,
+) -> Result<Value> {
+    let out = publish_kind(kind, target, t, root, p, guard, interp, env, lease).await;
+    match out {
+        Err(e)
+            if lease.reused.load(std::sync::atomic::Ordering::Relaxed)
+                && is_transport_error(&e) =>
+        {
+            Err(e.context(
+                "the connection was reused and had dropped; it was closed and the message was \
+                 not sent again (it may or may not have been accepted): run it again",
+            ))
+        }
+        other => other,
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the interpolator and environment travel with the call"
+)]
+async fn publish_kind(
     kind: &str,
     target: &str,
     t: &toml::Table,
@@ -557,10 +623,7 @@ mod lease_tests {
     #[tokio::test]
     async fn a_kept_client_is_taken_instead_of_connecting() {
         let pool = MessagePool::new();
-        let lease = Lease {
-            pool: &pool,
-            scope: "p|dev",
-        };
+        let lease = Lease::new(&pool, "p|dev");
         let key = ClientKey::with_fingerprint("p|dev", "kafka", 7);
         let pick: fn(Client) -> Option<rigel_stream::kafka::KafkaClient> = |c| match c {
             Client::Kafka(k) => Some(k),
@@ -584,12 +647,30 @@ mod lease_tests {
     }
 
     #[tokio::test]
+    async fn a_failed_publish_on_a_reused_client_is_not_retried_and_says_so() {
+        let pool = MessagePool::new();
+        let key = ClientKey::with_fingerprint("s", "kafka", 1);
+        pool.put(key.clone(), Client::Kafka(kafka_client())).await;
+        let lease = Lease::new(&pool, "s");
+        let pick: fn(Client) -> Option<rigel_stream::kafka::KafkaClient> = |c| match c {
+            Client::Kafka(k) => Some(k),
+            _ => None,
+        };
+        let _ = lease
+            .get(Some(&key), pick, async { Err(anyhow!("unused")) })
+            .await
+            .unwrap();
+        assert!(lease.reused.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(is_transport_error(&anyhow!("Broken pipe (os error 32)")));
+        assert!(!is_transport_error(&anyhow!(
+            "WRONGTYPE Operation against a key"
+        )));
+    }
+
+    #[tokio::test]
     async fn a_publish_without_a_key_never_keeps_its_client() {
         let pool = MessagePool::new();
-        let lease = Lease {
-            pool: &pool,
-            scope: "s",
-        };
+        let lease = Lease::new(&pool, "s");
         lease.keep(None, Client::Kafka(kafka_client())).await;
         assert_eq!(pool.idle_count(), 0);
     }

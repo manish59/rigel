@@ -88,7 +88,7 @@ pub enum Settled {
     /// Set `broker.address.family` to this.
     Family(&'static str),
     /// Every entry is `localhost` and none could be reached; the text says which addresses
-    /// failed.
+    /// failed. A diagnostic only: the caller carries on and adds it to a later failure.
     Unreachable(String),
 }
 
@@ -111,9 +111,13 @@ pub fn settle(bootstrap: &str, per: Duration) -> Settled {
         }
         families.push(family_for(&r));
     }
-    // Other brokers may still answer: only an all-localhost list that is all dead fails.
+    // Other brokers may still answer: only an all-localhost list that is all dead is
+    // reported, and the family is only forced when every entry is `localhost`.
     if failures.len() == entries.len() {
         return Settled::Unreachable(failures.join("; "));
+    }
+    if locals.len() != entries.len() {
+        return Settled::Keep;
     }
     match families.first().copied().flatten() {
         Some(f) if families.iter().all(|x| *x == Some(f)) => Settled::Family(f),
@@ -195,18 +199,24 @@ mod tests {
     }
 
     #[test]
-    fn a_dead_localhost_port_reports_each_address() {
-        let port = {
-            let l = TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap().port()
-        };
-        match settle(&format!("localhost:{port}"), Duration::from_secs(2)) {
-            Settled::Unreachable(t) => {
-                assert!(t.contains("127.0.0.1"), "{t}");
-                assert!(t.contains(&port.to_string()), "{t}");
-            }
-            other => panic!("expected unreachable, got {other:?}"),
-        }
+    fn a_mixed_list_never_forces_a_family() {
+        // Only `localhost` entries are probed; a family is set only when all entries are.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let list = format!("localhost:{port},kafka.invalid:9092");
+        assert_eq!(settle(&list, Duration::from_secs(2)), Settled::Keep);
+    }
+
+    #[test]
+    fn a_dead_list_reports_each_address_it_tried() {
+        // Pure: the text names every address and why it failed.
+        let t = failure_text("localhost", 1, &[bad("[::1]:1"), bad("127.0.0.1:1")]);
+        assert!(t.contains("[::1]:1 (Connection refused)"), "{t}");
+        assert!(t.contains("127.0.0.1:1 (Connection refused)"), "{t}");
+        assert_eq!(
+            failure_text("localhost", 1, &[]),
+            "could not resolve localhost:1 to any address"
+        );
     }
 
     #[test]

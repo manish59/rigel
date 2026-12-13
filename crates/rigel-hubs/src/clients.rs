@@ -109,6 +109,20 @@ struct Entry {
     at: Instant,
 }
 
+/// Remove and return the clients of `v` that have been idle past their limit.
+fn drain_expired(v: &mut Vec<Entry>) -> Vec<Client> {
+    let mut stale = Vec::new();
+    let mut i = 0;
+    while i < v.len() {
+        if v[i].at.elapsed() >= v[i].client.idle_limit() {
+            stale.push(v.remove(i).client);
+        } else {
+            i += 1;
+        }
+    }
+    stale
+}
+
 /// Idle publish clients shared by the runs of one process.
 #[derive(Default)]
 pub struct MessagePool {
@@ -173,15 +187,7 @@ impl MessagePool {
         let Ok(mut v) = self.idle.lock() else {
             return (None, Vec::new());
         };
-        let mut stale = Vec::new();
-        let mut i = 0;
-        while i < v.len() {
-            if v[i].at.elapsed() >= v[i].client.idle_limit() {
-                stale.push(v.remove(i).client);
-            } else {
-                i += 1;
-            }
-        }
+        let stale = drain_expired(&mut v);
         let found = v
             .iter()
             .rposition(|e| &e.key == key)
@@ -207,6 +213,7 @@ impl MessagePool {
         let mut out = Vec::new();
         match self.idle.lock() {
             Ok(mut v) => {
+                out.extend(drain_expired(&mut v));
                 if v.iter().filter(|e| e.key == key).count() >= POOL_PER_KEY {
                     out.push(client);
                 } else {
@@ -232,13 +239,28 @@ impl MessagePool {
     pub async fn evict_other_than(&self, scope: &str) {
         let gone: Vec<Client> = match self.idle.lock() {
             Ok(mut v) => {
-                let (keep, gone): (Vec<_>, Vec<_>) =
+                let mut gone = drain_expired(&mut v);
+                let (keep, other): (Vec<_>, Vec<_>) =
                     v.drain(..).partition(|e| e.key.scope == scope);
                 *v = keep;
-                gone.into_iter().map(|e| e.client).collect()
+                gone.extend(other.into_iter().map(|e| e.client));
+                gone
             }
             Err(_) => Vec::new(),
         };
+        for c in gone {
+            c.close().await;
+        }
+    }
+
+    /// Close the clients past their idle limit (the desktop calls this on a timer, so
+    /// nothing stays open long after the last run).
+    pub async fn sweep(&self) {
+        let gone = self
+            .idle
+            .lock()
+            .map(|mut v| drain_expired(&mut v))
+            .unwrap_or_default();
         for c in gone {
             c.close().await;
         }
@@ -348,6 +370,25 @@ mod tests {
         pool.age_all(IDLE_LONG + Duration::from_secs(1));
         assert!(pool.take(&key).await.is_none());
         assert_eq!(pool.idle_count(), 0, "the expired client was closed");
+    }
+
+    #[tokio::test]
+    async fn a_sweep_closes_expired_clients_only() {
+        let pool = MessagePool::new();
+        pool.put(ClientKey::new("s", "kafka", &table("a = 1")), kept())
+            .await;
+        pool.sweep().await;
+        assert_eq!(pool.idle_count(), 1, "fresh ones stay");
+        pool.age_all(IDLE_LONG + Duration::from_secs(1));
+        pool.sweep().await;
+        assert_eq!(pool.idle_count(), 0);
+        // put sweeps too: an expired entry does not take a slot.
+        pool.put(ClientKey::new("s", "kafka", &table("a = 2")), kept())
+            .await;
+        pool.age_all(IDLE_LONG + Duration::from_secs(1));
+        pool.put(ClientKey::new("s", "kafka", &table("a = 3")), kept())
+            .await;
+        assert_eq!(pool.idle_count(), 1);
     }
 
     #[tokio::test]

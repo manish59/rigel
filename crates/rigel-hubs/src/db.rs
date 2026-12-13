@@ -43,7 +43,8 @@ const RECHECK_AFTER: Duration = Duration::from_secs(5);
 const PING_TIMEOUT: Duration = Duration::from_secs(5);
 /// Idle pooled connections older than this are closed.
 const POOL_IDLE: Duration = Duration::from_secs(600);
-/// Most idle connections kept per connection, and in the whole pool.
+/// Most idle connections kept per key (one connection name under one set of resolved
+/// settings): 4; and in the whole pool: 16.
 const POOL_PER_KEY: usize = 4;
 const POOL_TOTAL: usize = 16;
 /// Longest a close may take before the connection is abandoned.
@@ -168,56 +169,140 @@ fn has_word(text: &str, word: &str) -> bool {
         .any(|w| w == word)
 }
 
-/// `sql` with the text inside `'…'`, `"…"` and `` `…` `` quotes blanked out (the quotes stay).
-fn without_literals(sql: &str) -> String {
-    let mut out = String::with_capacity(sql.len());
-    let mut quote: Option<char> = None;
-    let mut it = sql.chars().peekable();
-    while let Some(c) = it.next() {
-        match quote {
-            Some(q) if c == '\\' && q != '`' => {
-                it.next();
-            }
-            Some(q) if c == q => {
-                // A doubled quote is one quote inside the literal.
-                if it.peek() == Some(&q) {
-                    it.next();
-                } else {
-                    quote = None;
-                    out.push(c);
+/// Whether a MySQL/MariaDB connection that ran `sql` is still safe to hand to another run.
+/// An allow-list, so anything not understood closes the connection:
+///
+/// - every statement starts with a plain read or write keyword (`select`, `insert`,
+///   `update`, `delete`, `replace`, `with`, `show`, `describe`/`desc`, `explain`, `values`,
+///   `table`);
+/// - no user variable (`@x`, outside quotes; `@@system` reads are fine) and no named-lock
+///   function;
+/// - no executable comment (`/*! ... */`, `/*M! ... */`: the server runs their content),
+///   checked on the raw text before comments are removed;
+/// - comments (`/* */`, `#`, `-- `) are skipped, quotes are honoured (backslash escapes and
+///   doubled quotes), and an unterminated quote or comment is refused.
+///
+/// What cannot be seen from the text stays undetected: a stored function or trigger that
+/// sets session state or takes a lock.
+fn mysql_reusable(sql: &str) -> bool {
+    if sql.contains("/*!") || sql.contains("/*M!") {
+        return false;
+    }
+    let cs: Vec<char> = sql.chars().collect();
+    let mut i = 0;
+    // The statement being read, with literals blanked.
+    let mut st = String::new();
+    let mut ok = true;
+    let finish = |st: &mut String| {
+        let t = st
+            .trim()
+            .trim_start_matches('(')
+            .trim_start()
+            .to_ascii_lowercase();
+        let first: String = t
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        let allowed = first.is_empty()
+            || matches!(
+                first.as_str(),
+                "select"
+                    | "insert"
+                    | "update"
+                    | "delete"
+                    | "replace"
+                    | "with"
+                    | "show"
+                    | "describe"
+                    | "desc"
+                    | "explain"
+                    | "values"
+                    | "table"
+            );
+        let locks = has_word(&t, "get_lock")
+            || has_word(&t, "release_lock")
+            || has_word(&t, "release_all_locks");
+        let b = t.as_bytes();
+        let user_var = b.iter().enumerate().any(|(k, c)| {
+            *c == b'@' && b.get(k + 1) != Some(&b'@') && (k == 0 || b[k - 1] != b'@')
+        });
+        st.clear();
+        allowed && !locks && !user_var
+    };
+    while i < cs.len() {
+        let c = cs[i];
+        let next = cs.get(i + 1).copied();
+        match (c, next) {
+            ('#', _) => {
+                while i < cs.len() && cs[i] != '\n' {
+                    i += 1;
                 }
             }
-            Some(_) => {}
-            None => {
-                if matches!(c, '\'' | '"' | '`') {
-                    quote = Some(c);
+            ('-', Some('-'))
+                if cs
+                    .get(i + 2)
+                    .is_none_or(|x| x.is_whitespace() || x.is_control()) =>
+            {
+                while i < cs.len() && cs[i] != '\n' {
+                    i += 1;
                 }
-                out.push(c);
+            }
+            ('/', Some('*')) => {
+                i += 2;
+                while i < cs.len() && !(cs[i] == '*' && cs.get(i + 1) == Some(&'/')) {
+                    i += 1;
+                }
+                if i >= cs.len() {
+                    return false;
+                }
+                i += 2;
+                st.push(' ');
+            }
+            ('\'' | '"' | '`', _) => {
+                st.push(c);
+                i += 1;
+                let mut closed = false;
+                while i < cs.len() {
+                    let ch = cs[i];
+                    i += 1;
+                    if ch == '\\' && c != '`' {
+                        i += 1;
+                    } else if ch == c {
+                        if cs.get(i) == Some(&c) {
+                            i += 1;
+                        } else {
+                            closed = true;
+                            break;
+                        }
+                    }
+                }
+                if !closed {
+                    return false;
+                }
+                st.push(c);
+            }
+            (';', _) => {
+                ok &= finish(&mut st);
+                i += 1;
+            }
+            _ => {
+                st.push(c);
+                i += 1;
             }
         }
     }
-    out
+    ok &= finish(&mut st);
+    ok
 }
 
 /// Whether `sql` may change the session (transactions, SET, temp objects, ...): a
-/// connection that ran one is dropped, not reused.
+/// connection that ran one is dropped, not reused. MySQL is judged by an allow-list
+/// ([`mysql_reusable`]); the other kinds by the statements they must not run.
 fn changes_session(sql: &str, kind: &str) -> bool {
-    let sql = strip_comments(sql);
-    // MySQL: user variables (`@x`, `INTO @x`) and named locks outlive the statement.
     if is_mysql(kind) {
-        let bare = without_literals(&sql).to_ascii_lowercase();
-        let cs: Vec<char> = bare.chars().collect();
-        let user_var = cs.iter().enumerate().any(|(i, c)| {
-            *c == '@' && cs.get(i + 1) != Some(&'@') && (i == 0 || cs.get(i - 1) != Some(&'@'))
-        });
-        if user_var
-            || has_word(&bare, "get_lock")
-            || has_word(&bare, "release_lock")
-            || has_word(&bare, "release_all_locks")
-        {
-            return true;
-        }
+        return !mysql_reusable(sql);
     }
+    let sql = strip_comments(sql);
     sql.split(';').any(|st| {
         let st = st.trim_start().to_ascii_lowercase();
         let first = st.split_whitespace().next().unwrap_or("");
@@ -353,7 +438,20 @@ impl DbPool {
 
     /// Close every idle connection whose project or environment is not `scope` (a project or
     /// environment switch). Leased connections are not touched.
+    /// Idle connections past their limit are closed too.
     pub async fn evict_other_than(&self, scope: &str) {
+        self.evict_where(|o, at| o.scope == scope && at.elapsed() < POOL_IDLE)
+            .await;
+    }
+
+    /// Close the idle connections past their idle limit (the desktop calls this on a timer,
+    /// so nothing stays open long after the last run).
+    pub async fn sweep(&self) {
+        self.evict_where(|_, at| at.elapsed() < POOL_IDLE).await;
+    }
+
+    /// Close every idle connection `keep` refuses.
+    async fn evict_where(&self, keep: impl Fn(&Open, Instant) -> bool) {
         let gone: Vec<Arc<Open>> = self
             .idle
             .lock()
@@ -362,7 +460,7 @@ impl DbPool {
                 m.retain(|_, v| {
                     let (keep, out): (Vec<_>, Vec<_>) = std::mem::take(v)
                         .into_iter()
-                        .partition(|(o, _)| o.scope == scope);
+                        .partition(|(o, at)| keep(o, *at));
                     gone.extend(out.into_iter().map(|(o, _)| o));
                     *v = keep;
                     !v.is_empty()
@@ -1499,6 +1597,19 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_sweep_closes_expired_connections_only() {
+        let rig = Rig::new(FILE);
+        let h = rig.hub(None, Default::default());
+        h.open("d").await.unwrap();
+        h.close_all().await;
+        rig.pool.sweep().await;
+        assert_eq!(rig.pool.idle_count(), 1);
+        rig.pool.age_all(POOL_IDLE + Duration::from_secs(1));
+        rig.pool.sweep().await;
+        assert_eq!(rig.pool.idle_count(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn production_rules_and_credentials_are_part_of_the_key() {
         let rig = Rig::new("kind = \"postgres\"\nhost = \"h\"\npassword_var = \"pw\"\n");
         let hub_with = |pw: &str, prod: bool| {
@@ -1562,6 +1673,35 @@ mod tests {
         assert!(changes_session("select @n := 1", "mariadb"));
         assert!(changes_session("select 1 into @n", "mysql"));
         assert!(!changes_session("select 'it''s @x'", "mysql"));
+        for ok in [
+            "select 1",
+            "insert into t values (1, 'x') on duplicate key update a = 2",
+            "  /* hi */ select 1 -- tail",
+            "select 1 # note\n; select 2",
+            "(select 1) union (select 2)",
+            "with c as (select 1) select * from c",
+            "update t set a = 1 where b = 'x;y'",
+        ] {
+            assert!(!changes_session(ok, "mysql"), "{ok}");
+        }
+        for bad in [
+            "/*!40014 SET FOREIGN_KEY_CHECKS=0 */;",
+            "/*!40000 SET autocommit=0 */",
+            "/*M!100000 set @a=1 */ select 1",
+            "select /*! @x:=1 */ 1",
+            "FLUSH TABLES WITH READ LOCK",
+            "HANDLER t OPEN",
+            "select 1 # don't\n; select @x:=1",
+            "select 1 -- a\n; handler t open",
+            "select 'unterminated",
+            "select 1 /* open",
+            "select get_lock('a', 1)",
+            "kill 4",
+            "create temporary table t (a int)",
+            "select 1; set sql_mode = ''",
+        ] {
+            assert!(changes_session(bad, "mysql"), "{bad}");
+        }
         // Postgres operators that contain an `@` are not session changes.
         assert!(!changes_session("select a @> b from t", "postgres"));
     }

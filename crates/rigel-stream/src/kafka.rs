@@ -240,6 +240,10 @@ pub struct KafkaClient {
     ctx: KafkaCtx,
     /// The producer later produces reuse (see [`KafkaClient::produce_specs`]).
     producer: std::sync::Mutex<Option<Arc<SharedProducer>>>,
+    /// Hash of the Schema Registry settings (credentials included).
+    registry_fp: u64,
+    /// What probing `localhost` found when no address answered; added to a failure.
+    diagnostic: Option<String>,
     /// Schema Registry configured on the profile, if any.
     pub registry: Option<Arc<SchemaRegistry>>,
 }
@@ -253,6 +257,13 @@ impl KafkaClient {
     /// Like [`Self::new`], granting the profile the permissions in `trust`.
     pub fn with_trust(profile: &KafkaProfile, trust: ProfileTrust) -> Result<Self> {
         let (cfg, tokens) = profile.to_client_config_with(trust)?;
+        let registry_fp =
+            match &profile.registry {
+                Some(r) => crate::config::hash_of(&[
+                    &serde_json::to_string(r).context("hashing the registry")?
+                ]),
+                None => 0,
+            };
         let registry = match &profile.registry {
             Some(r) if !r.url.is_empty() => Some(Arc::new(SchemaRegistry::new(r.clone())?)),
             _ => None,
@@ -261,6 +272,8 @@ impl KafkaClient {
             cfg,
             ctx: KafkaCtx::new(tokens),
             producer: std::sync::Mutex::default(),
+            registry_fp,
+            diagnostic: None,
             registry,
         })
     }
@@ -273,15 +286,21 @@ impl KafkaClient {
         all.sort();
         let mut h = std::collections::hash_map::DefaultHasher::new();
         all.hash(&mut h);
-        self.registry.is_some().hash(&mut h);
+        self.registry_fp.hash(&mut h);
+        self.ctx
+            .tokens
+            .as_ref()
+            .map(|t| t.fingerprint())
+            .hash(&mut h);
         h.finish()
     }
 
     /// Reach `localhost` brokers by an address that answers: every address the name
     /// resolves to is tried, and when only one IP family answers librdkafka is told to use
     /// just that one (`broker.address.family`), so a Docker port bound on IPv4 is not lost to
-    /// a refused `::1`. When no address answers the error names each address and why it
-    /// failed. Hosts not written as `localhost`, and a family the profile already set, are
+    /// a refused `::1` (only when every bootstrap entry is `localhost`). When no address
+    /// answers, nothing fails here: the diagnostic naming each address and why it failed is
+    /// added to the error if the call fails later. Hosts not written as `localhost`, and a family the profile already set, are
     /// left alone.
     pub async fn settle_localhost(mut self) -> Result<Self> {
         let Some(list) = self.cfg.get("bootstrap.servers").map(str::to_owned) else {
@@ -299,7 +318,9 @@ impl KafkaClient {
                     self.cfg.set("broker.address.family", f);
                 }
             }
-            crate::localhost::Settled::Unreachable(why) => bail!("{why}"),
+            // Not fatal: the broker may come up, or answer on an address the probe missed.
+            // librdkafka retries as before, and a failure gets this text added.
+            crate::localhost::Settled::Unreachable(why) => self.diagnostic = Some(why),
         }
         Ok(self)
     }
@@ -658,19 +679,29 @@ impl KafkaClient {
     /// served from the producer's own poll loop and are short lived.
     pub async fn produce_specs(&self, specs: Vec<ProduceSpec>) -> Result<Vec<ProduceSummary>> {
         let shared = self.producer()?;
+        // A produce that is cancelled (its future dropped) leaves messages queued in the
+        // kept producer: drop the producer, as a per-call producer was dropped before.
+        let mut guard = DropKept {
+            slot: &self.producer,
+            armed: true,
+        };
         let out = match shared.producer.as_ref() {
             Some(p) => produce_on(p, specs)
                 .await
-                .map_err(|e| shared.ctx.explain(e)),
+                .map_err(|e| shared.ctx.explain(e))
+                .map_err(|e| self.with_diagnostic(e)),
             None => Err(anyhow!("the Kafka producer was closed")),
         };
-        if out.is_err() || self.ctx.tokens.is_some() {
-            self.producer
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .take();
-        }
+        guard.armed = out.is_err() || self.ctx.tokens.is_some();
         out
+    }
+
+    /// `e` with the localhost diagnostic added, when probing found one.
+    fn with_diagnostic(&self, e: anyhow::Error) -> anyhow::Error {
+        match &self.diagnostic {
+            Some(d) => e.context(d.clone()),
+            None => e,
+        }
     }
 
     /// The kept producer, created on first use.
@@ -691,6 +722,20 @@ impl KafkaClient {
         });
         *slot = Some(shared.clone());
         Ok(shared)
+    }
+}
+
+/// Drops the client's kept producer when dropped while armed (a failed or cancelled call).
+struct DropKept<'a> {
+    slot: &'a std::sync::Mutex<Option<Arc<SharedProducer>>>,
+    armed: bool,
+}
+
+impl Drop for DropKept<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.slot.lock().unwrap_or_else(|p| p.into_inner()).take();
+        }
     }
 }
 
@@ -1068,6 +1113,8 @@ mod tests {
             cfg,
             ctx: KafkaCtx::new(Some(Arc::new(Counting(calls.clone())))),
             producer: std::sync::Mutex::default(),
+            registry_fp: 0,
+            diagnostic: None,
             registry: None,
         }
     }
@@ -1167,5 +1214,91 @@ mod tests {
         assert_eq!(s.sample.len(), ProduceSummary::SAMPLE);
         assert_eq!(s.first.unwrap().offset, 0);
         assert_eq!(s.last.unwrap().offset, 999);
+    }
+
+    fn oauth_profile(token: Option<&str>, command: Option<&str>) -> KafkaProfile {
+        KafkaProfile {
+            brokers: "x:1".into(),
+            sasl: Some(crate::config::SaslConfig {
+                mechanism: Some(crate::config::SaslMechanism::OAuthBearer),
+                oauth_token: token.map(str::to_owned),
+                oauth_token_command: command.map(str::to_owned),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn print_of(p: &KafkaProfile) -> u64 {
+        let trust = ProfileTrust {
+            allow_token_command: true,
+            allow_insecure_properties: false,
+        };
+        KafkaClient::with_trust(p, trust).unwrap().fingerprint()
+    }
+
+    #[test]
+    fn the_key_covers_the_token_source_and_the_registry() {
+        let a = print_of(&oauth_profile(Some("tok-a"), None));
+        assert_eq!(a, print_of(&oauth_profile(Some("tok-a"), None)));
+        assert_ne!(a, print_of(&oauth_profile(Some("tok-b"), None)));
+        let c1 = print_of(&oauth_profile(None, Some("echo one")));
+        assert_ne!(c1, print_of(&oauth_profile(None, Some("echo two"))));
+        assert_ne!(c1, a);
+        // Same librdkafka settings, another registry (or its credentials).
+        let mut r1 = oauth_profile(Some("t"), None);
+        r1.registry = Some(crate::registry::RegistryConfig {
+            url: "http://r:8081".into(),
+            password: Some("one".into()),
+            ..Default::default()
+        });
+        let mut r2 = r1.clone();
+        r2.registry.as_mut().unwrap().password = Some("two".into());
+        assert_ne!(print_of(&r1), print_of(&r2));
+    }
+
+    #[test]
+    fn msk_iam_regions_and_credentials_are_told_apart() {
+        use crate::config::TokenProvider;
+        let make =
+            |region: &str, secret: &str| crate::msk_iam::MskIamProvider::for_test(region, secret);
+        let a = make("eu-west-1", "s").fingerprint();
+        assert_eq!(a, make("eu-west-1", "s").fingerprint());
+        assert_ne!(a, make("us-east-1", "s").fingerprint());
+        assert_ne!(a, make("eu-west-1", "other").fingerprint());
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_produce_drops_the_kept_producer() {
+        let c = KafkaClient::new(&KafkaProfile {
+            brokers: "127.0.0.1:1".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let spec = ProduceSpec {
+            destination: "t".into(),
+            value: Some(b"x".to_vec()),
+            count: 1,
+            ..Default::default()
+        };
+        // Nothing listens: the delivery never completes, so the timeout cancels it.
+        let r = tokio::time::timeout(Duration::from_millis(300), c.produce_specs(vec![spec])).await;
+        assert!(r.is_err(), "the produce was cancelled");
+        assert!(c.producer.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_dead_localhost_is_a_note_not_a_failure() {
+        let mut c = KafkaClient::new(&KafkaProfile {
+            brokers: "x:1".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        c.diagnostic = Some("could not reach localhost:1: [::1]:1 (refused)".into());
+        let e = c.with_diagnostic(anyhow!("timed out"));
+        assert!(
+            format!("{e:#}").contains("could not reach localhost:1"),
+            "{e:#}"
+        );
     }
 }

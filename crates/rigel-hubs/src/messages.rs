@@ -266,10 +266,7 @@ impl MessageHub {
             self.guard.get().map(|g| g.as_ref()),
             &interp,
             ctx.env_name.as_deref(),
-            &crate::publish::Lease {
-                pool: self.pool(),
-                scope: &scope,
-            },
+            &crate::publish::Lease::new(self.pool(), &scope),
         )
         .await
         .map_err(|e| anyhow!("{source}: {e:#}"))
