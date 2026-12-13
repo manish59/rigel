@@ -133,3 +133,23 @@ Every step clicks, right-clicks, drags or types at the element drawn in the wind
 | H1.3 | Iterations: 2 runs every request twice | `--qa=H1.3` | pass | [screens/H1.3](screens/H1.3/) |  |
 | H1.4 | Stop on first failure (bail) | `--qa=H1.4` | pass | [screens/H1.4](screens/H1.4/) |  |
 | H2.1 | Failures: drill into a failed request, Failed only | `--qa=H2.1` | pass | [screens/H2.1](screens/H2.1/) |  |
+
+## Fixed bugs
+
+Moved from `bugs-open.md` with the test that keeps each fixed.
+
+| Bug | Title | Fix commit | Regression test | Notes |
+|---|---|---|---|---|
+| BUG-004 | Reordering requests does not stick | 6eabd339 | `ops::tests::reorder_sticks_on_disk_in_the_index_and_in_the_runner` |  |
+| BUG-006 | Load test fails when a request needs a token set by another request | 07439df8 | `panels::load::tests::prepare_fills_secrets_and_stops_on_unset_variables`; engine `tests/load.rs` `setup_step_runs_once_per_virtual_user_and_keeps_its_values` | A load run fills secrets and personal values like Send; a setup step provides the token once per virtual user. |
+| BUG-007 | Rigel settings cannot be found | fb2095b5 | `e2e_tests::open_folder::the_title_bar_gear_and_the_menu_open_rigel_settings` | Title-bar gear "Rigel settings (⌘,)" and Rigel > Settings…. The tooltip text itself is not readable from a test; the gear's id and the click are. |
+| BUG-008 | The menu bar sometimes greys out | fb2095b5 | `e2e_tests::open_folder::focus_returns_to_the_app_when_the_focused_element_is_dropped` | The next render gives focus back to the app view (in the active window). |
+| BUG-009 | Crash "cannot call defer_draw during deferred drawing" (GitHub #13) | fb2095b5 | `layer_tests` (nesting-safe `deferred`) | Moved here although not on the brief's list: it was already marked fixed. |
+| BUG-010 | Renaming a request or folder does not rename its file | 72aaaac0 | `ops::tests::rename_keeps_load_profiles_and_run_targets_resolving` |  |
+| BUG-011 | A file outside the collection cannot be sent | fd2ca994 | `crates/rigel-engine/tests/outside_files.rs` | The allow-list lives in the per-user config dir, not in project local state: deliberate, safer. |
+| BUG-012 | ~300 MB memory with a few large responses | 70106824, a52d2417 | `panels::response::large_tests::five_30mb_responses_sent_three_times_stay_under_the_memory_budget` |  |
+| BUG-013 | Opening a project (or its parent) shows a chooser | fa3a80e1 | `e2e_tests::open_folder::a_project_root_opens_directly_with_all_collections`, `the_parent_of_a_project_opens_the_project`, `a_folder_with_two_projects_shows_the_chooser`; `find::tests::a_project_is_reported_once_not_its_inner_collections` | `find_collections` reports a project once and does not look inside it; when everything found belongs to one project, that project opens. |
+| BUG-014 | A db item passes with Run but fails from right-click > Run | 94f44b51 | `exec::tests::a_db_item_passes_through_send_and_the_runner_alike` (also `run_options_get_hubs_for_a_project_with_connections`) | One `Hubs::attach_run` for the editor, Runner panel and Runs window. |
+| BUG-018 | Publish on a Kafka message item says the connection is not Redis | 94f44b51 | `panels::protocols::tests::message_item_source_follows_its_scheme` |  |
+| BUG-019 | `runOnly` mail filters never match under `rigel run --capture` | bc63f6ad | `crates/rigel-capture/tests/script.rs` `run_only_matches_mail_sent_to_pm_run_email` |  |
+| BUG-020 | `allow_hosts` in a load profile is ignored | bc63f6ad | `rigel-engine` `load::safety::allow_hosts_forms` |  |
