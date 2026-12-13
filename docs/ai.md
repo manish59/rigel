@@ -189,9 +189,9 @@ Locations, from each client's docs (checked 2026-12-11):
 
 | Client | File | Format | Docs |
 |---|---|---|---|
-| claude | `.mcp.json` | JSON `mcpServers` | Claude Code docs |
-| vscode | `.vscode/mcp.json` | JSON `servers`, `"type": "stdio"` | VS Code docs |
-| gemini | `.gemini/settings.json` | JSON `mcpServers` | Gemini CLI docs |
+| claude | `.mcp.json`, `~/.claude.json` | JSON `mcpServers` | Claude Code docs |
+| vscode | `.vscode/mcp.json`, the user `mcp.json` in VS Code's config folder (`~/Library/Application Support/Code/User`, `~/.config/Code/User`, `%APPDATA%\Code\User`) | JSON `servers`, `"type": "stdio"` | VS Code docs |
+| gemini | `.gemini/settings.json`, `~/.gemini/settings.json` | JSON `mcpServers` | Gemini CLI docs |
 | cursor | `.cursor/mcp.json`, `~/.cursor/mcp.json` | JSON `mcpServers` | <https://cursor.com/docs/mcp> |
 | codex | `~/.codex/config.toml`, `.codex/config.toml` (trusted projects) | TOML `[mcp_servers.<name>]`, `command`, `args` | <https://developers.openai.com/codex/mcp> |
 | copilot | `~/.copilot/mcp-config.json` | JSON `mcpServers`, `"type": "local"`, `"tools": ["*"]` | <https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers> |
@@ -201,6 +201,38 @@ JSON files: other servers and keys are kept, an existing `rigel` entry is replac
 that is not valid JSON is refused and left alone. Codex TOML: a new `[mcp_servers.rigel]` table
 is appended as text (comments survive); an existing one, or a file that is not valid TOML, is
 refused and the file is not touched. `generic` prints the plain command.
+
+### Connect assistants: `rigel mcp status`, `install --client all`, `uninstall`
+
+```sh
+rigel mcp status [--client X] [--project <dir>] [--porcelain]
+rigel mcp install --client all --scope user --write
+rigel mcp uninstall --client X|all [--scope user|project] [--project <dir>] [--write]
+```
+
+- `status` prints a table: each assistant, whether it was found (its program is on `PATH` or
+  its config folder exists in your home folder; nothing is started), and whether Rigel is
+  `connected`, `not connected`, `other (<command>)` (an entry named `rigel` that runs something
+  else) or `unreadable`, for the user-level file and for the project in `--project`.
+  `--porcelain` prints one tab-separated line per found assistant (`name`, label, state) for
+  scripts; the installers use it.
+- `install --client all` connects every assistant that was found (default scope `user`, no
+  `--trust`, no `--allow-agent-writes` unless you pass the latter). Without `--write` it only
+  lists what it would do. An assistant that is already connected is skipped; one with a
+  different `rigel` entry or an unreadable file is left alone and reported.
+- `uninstall` removes only the `rigel` entry and keeps every other server and key (file modes
+  and symlinks are respected). Without `--write` it only shows what it would remove. An entry
+  that does not run `rigel mcp` is left alone. For Codex only the `[mcp_servers.rigel]` table
+  Rigel writes is cut out; a table that was edited by hand (comments, extra keys, inline form)
+  is refused with the file untouched, so you delete it yourself.
+- Install scripts: `scripts/install.sh` and `scripts/install.ps1` run this after installing and
+  ask once whether to connect the assistants they find (`--with-mcp` / `RIGEL_WITH_MCP=1`
+  says yes without asking, `--no-mcp` / `RIGEL_NO_MCP=1` skips; without a terminal they only
+  print the command). Their uninstall runs `rigel mcp uninstall --client all --scope user
+  --write` first. Homebrew, winget and the MSI never edit these files: run `rigel mcp
+  uninstall --client all --scope user --write` before removing the MSI.
+- The same functions are public in `rigel_mcp::install` (`detect`, `status`, `install_write`,
+  `remove`) and take the home or project folder as an argument.
 
 ## Writing tests (the authoring loop)
 

@@ -5,16 +5,30 @@ every project. The entry is just `rigel mcp` (no absolute paths): the server fin
 by walking up from the folder the assistant starts it in, like git. In a folder with no
 project it starts anyway and the assistant creates one.
 
-## Install
+## Connect everything at once
+
+```sh
+rigel mcp status                                   # which assistants were found, which are connected
+rigel mcp install --client all --scope user --write   # connect every one found
+rigel mcp uninstall --client all --scope user --write # disconnect again
+```
+
+The install script (`install.sh`, `install.ps1`) offers this at the end of the installation
+when it finds an assistant: it asks once, and only edits the other tool's config if you
+answer yes (or pass `--with-mcp`; `--no-mcp` skips the question). It never turns on
+`--trust` or `--allow-agent-writes`. Uninstalling Rigel with the script removes the entries
+again; with an MSI, run the `uninstall` line first. Only the `rigel` entry is touched.
+
+## Install one assistant
 
 Run one line for your assistant. Without `--write` it only prints the snippet, so you can read
 it first; with `--write` it merges the entry into the file and prints the full path it wrote.
 
 | Client | Command | File written (`--write`) | Applies to |
 |---|---|---|---|
-| Claude Code | `rigel mcp install --client claude` | `.mcp.json` in the project | this project |
+| Claude Code | `rigel mcp install --client claude` | `.mcp.json` in the project (`--scope user`: `~/.claude.json`) | this project |
 | GitHub Copilot in VS Code | `rigel mcp install --client vscode` | `.vscode/mcp.json` | this project |
-| Gemini CLI | `rigel mcp install --client gemini` | `.gemini/settings.json` | this project |
+| Gemini CLI | `rigel mcp install --client gemini` | `.gemini/settings.json` (`--scope user`: `~/.gemini/settings.json`) | this project |
 | Cursor | `rigel mcp install --client cursor` | `.cursor/mcp.json` (`--scope user`: `~/.cursor/mcp.json`) | this project |
 | Codex CLI | `rigel mcp install --client codex` | `~/.codex/config.toml` (`--scope project`: `.codex/config.toml`) | every project |
 | GitHub Copilot CLI | `rigel mcp install --client copilot` | `~/.copilot/mcp-config.json` | every project |
