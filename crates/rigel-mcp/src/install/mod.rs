@@ -8,13 +8,20 @@
 //!
 //! | client | file | format |
 //! |---|---|---|
-//! | claude | `.mcp.json` (project) | JSON `mcpServers` |
-//! | vscode | `.vscode/mcp.json` (project) | JSON `servers`, `"type": "stdio"` |
-//! | gemini | `.gemini/settings.json` (project) | JSON `mcpServers` |
+//! | claude | `.mcp.json` (project) or `~/.claude.json` | JSON `mcpServers` |
+//! | vscode | `.vscode/mcp.json` (project) or the user `mcp.json` in VS Code's config folder | JSON `servers`, `"type": "stdio"` |
+//! | gemini | `.gemini/settings.json` (project) or `~/.gemini/settings.json` | JSON `mcpServers` |
 //! | cursor | `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` | JSON `mcpServers` |
 //! | codex | `~/.codex/config.toml` or `.codex/config.toml` (project) | TOML `[mcp_servers.rigel]` |
 //! | copilot | `~/.copilot/mcp-config.json` | JSON `mcpServers`, `"type": "local"`, `tools` |
 //! | antigravity | `~/.gemini/config/mcp_config.json` or `.agents/mcp_config.json` | JSON `mcpServers` |
+
+mod manage;
+
+pub use manage::{
+    Detected, RemoveOutcome, Status, config_file, detect, detect_system, home_dir, install_write,
+    remove, remove_text, status, write_keeping_mode,
+};
 
 use serde_json::{Map, Value, json};
 
@@ -77,6 +84,45 @@ impl Client {
         }
     }
 
+    /// Every client that has a config file Rigel can write (all but `Generic`).
+    pub const ALL: [Client; 7] = [
+        Self::Claude,
+        Self::Vscode,
+        Self::Gemini,
+        Self::Cursor,
+        Self::Codex,
+        Self::Copilot,
+        Self::Antigravity,
+    ];
+
+    /// The lowercase name accepted by [`Client::parse`] (`--client` value).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Vscode => "vscode",
+            Self::Gemini => "gemini",
+            Self::Cursor => "cursor",
+            Self::Codex => "codex",
+            Self::Copilot => "copilot",
+            Self::Antigravity => "antigravity",
+            Self::Generic => "generic",
+        }
+    }
+
+    /// The product name shown to people.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Vscode => "VS Code",
+            Self::Gemini => "Gemini CLI",
+            Self::Cursor => "Cursor",
+            Self::Codex => "Codex",
+            Self::Copilot => "GitHub Copilot CLI",
+            Self::Antigravity => "Antigravity",
+            Self::Generic => "another client",
+        }
+    }
+
     /// The scope used when none is asked for: the client's user-level file when that is its
     /// documented place for a server (codex, copilot, antigravity), else the project's.
     pub fn default_scope(self) -> Scope {
@@ -91,14 +137,23 @@ impl Client {
     pub fn config_path(self, scope: Scope) -> Option<&'static str> {
         match (self, scope) {
             (Self::Claude, Scope::Project) => Some(".mcp.json"),
+            // Claude Code keeps user-scope servers under `mcpServers` in `~/.claude.json`.
+            (Self::Claude, Scope::User) => Some(".claude.json"),
             (Self::Vscode, Scope::Project) => Some(".vscode/mcp.json"),
-            (Self::Gemini, Scope::Project) => Some(".gemini/settings.json"),
+            (Self::Vscode, Scope::User) => Some(if cfg!(target_os = "macos") {
+                "Library/Application Support/Code/User/mcp.json"
+            } else if cfg!(windows) {
+                "AppData/Roaming/Code/User/mcp.json"
+            } else {
+                ".config/Code/User/mcp.json"
+            }),
+            (Self::Gemini, Scope::Project | Scope::User) => Some(".gemini/settings.json"),
             (Self::Cursor, _) => Some(".cursor/mcp.json"),
             (Self::Codex, _) => Some(".codex/config.toml"),
             (Self::Copilot, Scope::User) => Some(".copilot/mcp-config.json"),
             (Self::Antigravity, Scope::Project) => Some(".agents/mcp_config.json"),
             (Self::Antigravity, Scope::User) => Some(".gemini/config/mcp_config.json"),
-            _ => None,
+            (Self::Copilot, Scope::Project) | (Self::Generic, _) => None,
         }
     }
 
@@ -313,7 +368,12 @@ mod tests {
             Client::Antigravity.config_path(Scope::User),
             Some(".gemini/config/mcp_config.json")
         );
-        assert_eq!(Client::Claude.config_path(Scope::User), None);
+        assert_eq!(
+            Client::Claude.config_path(Scope::User),
+            Some(".claude.json")
+        );
+        assert_eq!(Client::Copilot.config_path(Scope::Project), None);
+        assert_eq!(Client::Generic.config_path(Scope::User), None);
         assert!(snippet_text(Client::Generic, "rigel", &args()).contains("rigel mcp"));
         assert!(snippet_text(Client::Codex, "rigel", &args()).contains("[mcp_servers.rigel]"));
     }
