@@ -984,6 +984,10 @@ impl AppView {
         self.project_opened(&project.project_root);
         self.save_settings();
         window.set_window_title(&format!("{} — Rigel", project.name()));
+        cx.set_global(crate::panels::request::body::graphql::ActiveWorkspace {
+            root: Some(root.clone()),
+            project_root: Some(project.project_root.clone()),
+        });
         self.ws = Some(Workspace {
             root: root.clone(),
             index,

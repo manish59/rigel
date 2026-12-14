@@ -69,7 +69,8 @@ that is set matches; empty scope fields match everything.
 OAuth 2.0 token requests (token, refresh and device endpoints) are checked too, before the
 client secret is sent: host, address and TLS rules apply to them; method rules such as
 `read_only` do not, because a token request is not a write to the API. The audit log shows
-them as `POST (OAUTH TOKEN)`.
+them as `POST (OAUTH TOKEN)`. A GraphQL schema fetch (introspection) is checked the same way
+and shows as `POST (GRAPHQL INTROSPECTION)`.
 
 Opening a database or message-broker connection is checked the same way, before the stored
 password is used: each host the connection reaches (`host`/`port`, `url`, `brokers`, an `[ssh]`

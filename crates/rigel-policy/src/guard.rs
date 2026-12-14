@@ -153,6 +153,10 @@ impl SendGuard for PolicyGuard {
             // (`read_only`) do not; writes are governed by the connection's own settings.
             return self.decide("GET", "CONNECT", target);
         }
+        if op == "introspect" {
+            // A GraphQL schema fetch reads; it is a POST on the wire only by protocol.
+            return self.decide("GET", "POST (GRAPHQL INTROSPECTION)", target);
+        }
         let legacy = rigel_engine::single::legacy_op_name(op);
         self.decide(&legacy, &legacy, target)
     }
@@ -237,6 +241,24 @@ mod tests {
         assert_eq!(g.audit()[0].method, "CONNECT");
         // Other operations keep their legacy names and method rules.
         assert!(g.check_op("publish", "kafka://ok:9092/").is_err());
+    }
+
+    /// RIGEL-AUDIT-083: a GraphQL schema fetch is held to host rules, not `read_only`.
+    #[test]
+    fn introspection_follows_host_rules_not_method_rules() {
+        let g = guard(
+            "[[rule]]\nid=\"ro\"\nread_only=true\n[[rule]]\nid=\"h\"\ndeny_hosts=[\"evil.com\"]",
+            None,
+        );
+        assert!(
+            g.check_op("introspect", "https://api.example/graphql")
+                .is_ok()
+        );
+        assert!(
+            g.check_op("introspect", "https://evil.com/graphql")
+                .is_err()
+        );
+        assert_eq!(g.audit()[0].method, "POST (GRAPHQL INTROSPECTION)");
     }
 
     #[test]

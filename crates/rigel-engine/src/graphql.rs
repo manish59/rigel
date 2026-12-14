@@ -1887,9 +1887,21 @@ pub enum GraphqlError {
 pub const INTROSPECTION_QUERY: &str = "query IntrospectionQuery { __schema { queryType { name } mutationType { name } subscriptionType { name } types { ...FullType } directives { name description locations args { ...InputValue } } } } fragment FullType on __Type { kind name description fields(includeDeprecated: true) { name description args { ...InputValue } type { ...TypeRef } isDeprecated deprecationReason } inputFields { ...InputValue } interfaces { ...TypeRef } enumValues(includeDeprecated: true) { name description isDeprecated deprecationReason } possibleTypes { ...TypeRef } } fragment InputValue on __InputValue { name description type { ...TypeRef } defaultValue } fragment TypeRef on __Type { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } } } }";
 
 /// Introspect the endpoint of `req` (its URL, params, headers and auth are
-/// used; its method and body are replaced) and parse the result.
-pub async fn fetch_schema(client: &HttpClient, req: &Request) -> Result<Schema, GraphqlError> {
+/// used; its method and body are replaced) and parse the result. `guard` is asked about
+/// the introspection request and its OAuth 2.0 token request (host rules, not method
+/// rules: introspection reads), and every redirect hop; in [`Trust::Restricted`] the
+/// request's own proxy and TLS overrides are ignored (RIGEL-AUDIT-083).
+pub async fn fetch_schema(
+    client: &HttpClient,
+    req: &Request,
+    guard: Option<&Arc<dyn crate::single::SendGuard>>,
+    trust: crate::Trust,
+) -> Result<Schema, GraphqlError> {
     let mut r = req.clone();
+    if trust == crate::Trust::Restricted {
+        r.settings.network = None;
+        r.settings.verify_tls = true;
+    }
     r.method = "POST".into();
     let body =
         serde_json::json!({ "query": INTROSPECTION_QUERY, "operationName": "IntrospectionQuery" });
@@ -1912,12 +1924,19 @@ pub async fn fetch_schema(client: &HttpClient, req: &Request) -> Result<Schema, 
         tokens: &tokens,
         interactive: false,
         scope: "",
-        guard: None,
+        guard,
     };
     auth::apply(&auth::resolve(&r.auth, &vars), &mut prepared, &ctx)
         .await
         .map_err(|e| GraphqlError::Auth(e.to_string()))?;
-    let resp = client.send(&prepared, &r.settings).await?;
+    let hook = |_: &str, url: &str, _: &[rigel_script::Header]| match guard {
+        Some(g) => g.check_op("introspect", url),
+        None => Ok(()),
+    };
+    let filter = guard.and_then(|g| g.address_filter("GET"));
+    let resp = client
+        .send_filtered(&prepared, &r.settings, &hook, filter)
+        .await?;
     let snippet = || String::from_utf8_lossy(&resp.body[..resp.body.len().min(200)]).into_owned();
     match serde_json::from_slice::<Value>(&resp.body) {
         Ok(v) if v.get("data").is_some_and(|d| !d.is_null()) => Schema::from_introspection(&v),
@@ -1971,11 +1990,13 @@ impl SchemaCache {
         client: &HttpClient,
         req: &Request,
         refresh: bool,
+        guard: Option<&Arc<dyn crate::single::SendGuard>>,
+        trust: crate::Trust,
     ) -> Result<Arc<Schema>, GraphqlError> {
         if !refresh && let Some(s) = self.get(&req.url) {
             return Ok(s);
         }
-        let schema = fetch_schema(client, req).await?;
+        let schema = fetch_schema(client, req, guard, trust).await?;
         Ok(self.insert(&req.url, schema))
     }
 }
