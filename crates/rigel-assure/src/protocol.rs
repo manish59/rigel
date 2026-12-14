@@ -1482,7 +1482,8 @@ impl VerifyReport {
                 None => {
                     let _ = writeln!(
                         out,
-                        "run fingerprint: unknown (signed before Rigel kept a signature history)"
+                        "run fingerprint: cannot be proven (signed before Rigel kept a signature \
+                         history); do not accept the folder on its current fingerprint alone"
                     );
                 }
             }
@@ -1568,7 +1569,32 @@ pub fn verify(dir: &Path) -> Result<VerifyReport, String> {
     report.frozen_tag = ev.as_ref().and_then(|e| e.frozen_tag.clone());
     report.freeze_line = ev.map(|e| e.freeze_line().1);
     check_history(dir, &mut report);
+    check_report(dir, &mut report);
     Ok(report)
+}
+
+/// `report.html` must be what this Rigel renders from `evidence.json`, so the page a reviewer
+/// reads cannot be edited apart from the record (RIGEL-AUDIT-006). Folders written by another
+/// Rigel version are not compared (the page's layout may differ).
+fn check_report(dir: &Path, report: &mut VerifyReport) {
+    let (Ok(json), Ok(html)) = (
+        std::fs::read(dir.join(EVIDENCE_FILE)),
+        std::fs::read(dir.join(REPORT_FILE)),
+    ) else {
+        return;
+    };
+    let Ok(ev) = serde_json::from_slice::<Evidence>(&json) else {
+        return;
+    };
+    if ev.tool_version != env!("CARGO_PKG_VERSION") {
+        return;
+    }
+    let want = crate::protocol_report::render(&ev, &hex(&Sha256::digest(&json)));
+    if want.as_bytes() != html.as_slice() {
+        report.chain.push(format!(
+            "{REPORT_FILE} is not the report of {EVIDENCE_FILE} (edited apart from the record)"
+        ));
+    }
 }
 
 /// Replay the signature history (RIGEL-AUDIT-006): each `sign-step` log line names the
@@ -1604,11 +1630,27 @@ fn check_history(dir: &Path, report: &mut VerifyReport) {
         report.run_fingerprint = Some(report.fingerprint.clone());
         return;
     }
-    if signs
+    let legacy = signs
         .iter()
-        .any(|(_, fp, step)| fp.is_none() || step.is_none())
-    {
-        // Signed before the history existed: nothing to replay.
+        .filter(|(_, fp, step)| fp.is_none() || step.is_none())
+        .count();
+    if legacy > 0 {
+        // Signed before the history existed: nothing to replay. A folder that mixes both
+        // kinds, has a history folder, or was written by a Rigel that keeps the history
+        // cannot have such lines, so they are a downgrade, not an old folder.
+        let version = std::fs::read(dir.join(EVIDENCE_FILE))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Evidence>(&b).ok())
+            .map(|e| e.tool_version);
+        if legacy < signs.len()
+            || dir.join(HISTORY_DIR).exists()
+            || version.as_deref() == Some(env!("CARGO_PKG_VERSION"))
+        {
+            report.chain.push(format!(
+                "{legacy} sign-step line(s) in {LOG_FILE} have no history link, but this \
+                 folder keeps a signature history"
+            ));
+        }
         return;
     }
     let sha = |b: &[u8]| hex(&Sha256::digest(b));
@@ -1757,11 +1799,11 @@ impl Drop for DirLock {
 }
 
 /// Removes a half-written file unless disarmed.
-struct Cleanup(Option<PathBuf>);
+struct Cleanup(Vec<PathBuf>);
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
-        if let Some(p) = self.0.take() {
+        for p in self.0.drain(..) {
             let _ = std::fs::remove_file(p);
         }
     }
@@ -1809,7 +1851,7 @@ pub fn sign_step(dir: &Path, o: SignOptions) -> Result<Evidence, String> {
     }
     // The screenshot goes to a temp name first and takes its final name last.
     let mut staged: Option<(PathBuf, PathBuf, String)> = None;
-    let mut cleanup = Cleanup(None);
+    let mut cleanup = Cleanup(Vec::new());
     if let Some(src) = &o.screenshot {
         let ext: String = src
             .extension()
@@ -1839,7 +1881,7 @@ pub fn sign_step(dir: &Path, o: SignOptions) -> Result<Evidence, String> {
             .create_new(true)
             .open(&tmp)
             .map_err(|e| io_err(&tmp, e))?;
-        cleanup.0 = Some(tmp.clone());
+        cleanup.0.push(tmp.clone());
         let copied = std::io::copy(&mut (&mut input).take(SCREENSHOT_CAP + 1), &mut out)
             .map_err(|e| io_err(&tmp, e))?;
         if copied > SCREENSHOT_CAP {
@@ -1901,6 +1943,8 @@ pub fn sign_step(dir: &Path, o: SignOptions) -> Result<Evidence, String> {
             ));
         }
         write_atomic(&p, bytes)?;
+        // Removed again if the signature does not complete, so the folder still verifies.
+        cleanup.0.push(p);
     }
     let step = &mut ev.steps[idx];
     step.result = match o.result {
@@ -1924,7 +1968,7 @@ pub fn sign_step(dir: &Path, o: SignOptions) -> Result<Evidence, String> {
     write_state(dir, &ev)?;
     if let Some((tmp, fin, _)) = &staged {
         std::fs::rename(tmp, fin).map_err(|e| io_err(fin, e))?;
-        cleanup.0 = None;
+        cleanup.0.retain(|p| p != tmp);
     }
     append_log(
         dir,
@@ -1942,6 +1986,7 @@ pub fn sign_step(dir: &Path, o: SignOptions) -> Result<Evidence, String> {
         }),
     )?;
     write_sums(dir)?;
+    cleanup.0.clear();
     Ok(ev)
 }
 

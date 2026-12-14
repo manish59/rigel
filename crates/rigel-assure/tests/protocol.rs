@@ -476,9 +476,17 @@ async fn rewrite_before_signing_breaks_the_run_fingerprint() {
     let out = tmp.path().join("evidence");
     let fp_run = run(&root, &out).await.fingerprint;
     rewrite_and_reseal(&out, pass_everything);
-    sign(&out, "Anyone").unwrap();
+    // The report no longer matches the edited record, so signing refuses the folder; a
+    // rewrite that also re-rendered the report would sign, but under another run fingerprint.
+    match sign(&out, "Anyone") {
+        Err(e) => assert!(e.contains("fails verification"), "{e}"),
+        Ok(_) => {
+            let v = verify(&out).unwrap();
+            assert_ne!(v.run_fingerprint.as_deref(), Some(fp_run.as_str()));
+        }
+    }
     let v = verify(&out).unwrap();
-    assert_ne!(v.run_fingerprint.as_deref(), Some(fp_run.as_str()));
+    assert!(!v.ok() || v.run_fingerprint.as_deref() != Some(fp_run.as_str()));
 }
 
 /// RIGEL-AUDIT-006: after a signature, an automated result can no longer be rewritten and
@@ -500,4 +508,50 @@ async fn rewrite_after_signing_is_detected() {
         v.to_text()
     );
     assert!(!v.chain.is_empty(), "{}", v.to_text());
+}
+
+/// Regenerate `SHA256SUMS` over the files it lists (after a hand edit).
+fn reseal(out: &Path) {
+    rewrite_and_reseal(out, |_| {});
+}
+
+/// RIGEL-AUDIT-006 follow-up: the report a reviewer reads cannot be edited apart from the
+/// record, even when the history is intact.
+#[tokio::test]
+async fn edited_report_is_detected() {
+    let s = server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    project(&root, &s.uri());
+    let out = tmp.path().join("evidence");
+    let fp_run = run(&root, &out).await.fingerprint;
+    sign(&out, "Grace").unwrap();
+    let html = std::fs::read_to_string(out.join(REPORT_FILE)).unwrap();
+    std::fs::write(
+        out.join(REPORT_FILE),
+        html.replace("FAIL", "PASS").replace("fail", "pass"),
+    )
+    .unwrap();
+    reseal(&out);
+    let v = verify(&out).unwrap();
+    assert_eq!(v.run_fingerprint.as_deref(), Some(fp_run.as_str()));
+    assert!(!v.ok(), "an edited report verified: {}", v.to_text());
+}
+
+/// RIGEL-AUDIT-006 follow-up: an old-format sign-step line cannot switch the history check off.
+#[tokio::test]
+async fn legacy_log_line_cannot_downgrade_the_history_check() {
+    let s = server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    project(&root, &s.uri());
+    let out = tmp.path().join("evidence");
+    run(&root, &out).await;
+    rewrite_and_reseal(&out, pass_everything);
+    let mut log = std::fs::read_to_string(out.join(LOG_FILE)).unwrap();
+    log.push_str("{\"what\":\"sign-step\",\"who\":\"x\"}\n");
+    std::fs::write(out.join(LOG_FILE), log).unwrap();
+    reseal(&out);
+    let v = verify(&out).unwrap();
+    assert!(!v.ok(), "a downgraded folder verified: {}", v.to_text());
 }
