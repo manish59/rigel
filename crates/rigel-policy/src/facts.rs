@@ -118,6 +118,8 @@ pub struct PolicySource {
     pub applied: bool,
     /// Why it was applied or skipped, or the validation error.
     pub note: String,
+    /// The file should apply but does not parse or validate.
+    pub invalid: bool,
 }
 
 /// The effective policy and where each part came from.
@@ -129,11 +131,28 @@ pub struct Loaded {
     pub sources: Vec<PolicySource>,
 }
 
+impl Loaded {
+    /// `Err` when a policy file that should apply is invalid: a send or run must not go out
+    /// without the rules it was meant to follow (RIGEL-AUDIT-007). Use before enforcing;
+    /// [`Loaded::sources`] still shows the error for display.
+    pub fn require_valid(&self) -> Result<(), String> {
+        match self.sources.iter().find(|s| s.invalid) {
+            Some(s) => Err(format!(
+                "the policy file {} cannot be used ({}); nothing is sent until it is fixed",
+                s.path.display(),
+                s.note.trim_start_matches("invalid: ")
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
 /// Load `org_files` (explicit, e.g. `RIGEL_POLICY`) and the collection's own
 /// `.rigel/policy.toml`. The collection file is applied only when
 /// `trust_collection_file` is set (a trusted collection) and no org policy sets
 /// `[discovery] collection_policy = false`; it can only restrict. A broken
-/// collection file is reported in `sources` and not applied; a broken explicit
+/// collection file is reported in `sources` (flagged `invalid`, see
+/// [`Loaded::require_valid`]) and not applied; a broken explicit
 /// (org) file is an `Err`, so it can never silently open things up.
 pub fn load_effective(
     collection_dir: &Path,
@@ -150,6 +169,7 @@ pub fn load_effective(
             rules: p.rules().len(),
             applied: true,
             note: "explicit policy".into(),
+            invalid: false,
         });
         parts.push(p);
     }
@@ -162,6 +182,7 @@ pub fn load_effective(
             rules: 0,
             applied: false,
             note: String::new(),
+            invalid: false,
         };
         if explicit.collection_policy() == Some(false) {
             src.note = "ignored: an org policy sets collection_policy = false".into();
@@ -175,7 +196,10 @@ pub fn load_effective(
                     src.note = "collection policy (can only restrict)".into();
                     parts.push(p);
                 }
-                Err(e) => src.note = format!("invalid: {e}"),
+                Err(e) => {
+                    src.note = format!("invalid: {e}");
+                    src.invalid = true;
+                }
             }
         }
         sources.push(src);
@@ -229,5 +253,19 @@ mod tests {
         let l = load_effective(d.path(), &[], true).unwrap();
         assert!(!l.sources[0].applied);
         assert!(l.sources[0].note.starts_with("invalid"), "{:?}", l.sources);
+        // RIGEL-AUDIT-007: enforcing callers refuse instead of sending without the rules.
+        assert!(l.sources[0].invalid);
+        let e = l.require_valid().unwrap_err();
+        assert!(e.contains("cannot be used"), "{e}");
+        // An untrusted collection's file is ignored, not invalid.
+        let l = load_effective(d.path(), &[], false).unwrap();
+        assert!(l.require_valid().is_ok());
+        write(d.path(), DENY);
+        assert!(
+            load_effective(d.path(), &[], true)
+                .unwrap()
+                .require_valid()
+                .is_ok()
+        );
     }
 }

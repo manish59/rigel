@@ -7,7 +7,7 @@ use gpui::{Context, Window};
 use rigel_engine::{SecretResolver, Trust, single::SendGuard};
 use rigel_policy::PolicyGuard;
 
-use super::{Ctx, SafetyEvent, Section, blocks, effective, guard};
+use super::{Ctx, SafetyEvent, Section, blocks, enforced, guard};
 use crate::app::AppView;
 use crate::panels::host::Tool;
 use crate::trust::WorkspaceTrust;
@@ -82,7 +82,7 @@ impl AppView {
             });
         };
         let full = ws.trust.level() == Trust::Full;
-        let loaded = effective(&ws.root, full)?;
+        let loaded = enforced(&ws.root, full)?;
         let env = ws
             .active_env
             .and_then(|i| ws.envs.get(i))

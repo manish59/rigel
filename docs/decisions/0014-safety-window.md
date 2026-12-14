@@ -18,8 +18,12 @@ a policy or resolve secret references on a send at all.
 - **Every desktop send goes through the policy guard.** The effective policy is the org files
   (`RIGEL_POLICY`) plus the collection's `.rigel/policy.toml`, which applies only when the
   collection is trusted and no org policy sets `collection_policy = false`
-  (`rigel_policy::load_effective`, shared with the CLI's `run_facts`). A policy that cannot be
-  loaded stops the send; it never falls back to "no policy". A refused send opens the Policy
+  (`rigel_policy::load_effective`; the CLI's `cmd_policy::load` is a separate loader that
+  applies the collection file only with `--trust-policy-files`, see RIGEL-AUDIT-007). A
+  policy that cannot be loaded stops the send; it never falls back to "no policy". That
+  includes a trusted collection's own `.rigel/policy.toml` that does not parse: sends, runs,
+  protocol runs and mail sends use `Loaded::require_valid` and refuse until it is fixed; the
+  Policy tab still shows the error. A refused send opens the Policy
   tab with the reason. A *confirm* decision can be approved for that one send; a *deny* cannot.
 - **Secret references resolve on a send** in a trusted collection, through one shared
   resolver. Restricted mode never fetches them. Provider settings typed in the window are kept

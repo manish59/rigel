@@ -544,7 +544,7 @@ async fn send_job(
     let (_, scope) = rigel_hubs::project_of(&root);
     // The same policy and `[hosts]` aliases a run applies (this screen only sends in a trusted
     // project).
-    let loaded = crate::panels::safety::policy::effective(&root, true)
+    let loaded = crate::panels::safety::policy::enforced(&root, true)
         .map_err(|e| format!("Policy error, mail not sent: {e}"))?;
     let aliases = {
         let (root, env) = (root.clone(), env.clone());

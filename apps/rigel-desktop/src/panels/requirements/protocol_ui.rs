@@ -1416,7 +1416,7 @@ pub(crate) fn governance(
     root: &Path,
     trusted: bool,
 ) -> Result<Option<Arc<GovernanceHook>>, String> {
-    let loaded = crate::panels::safety::policy::effective(root, trusted)?;
+    let loaded = crate::panels::safety::policy::enforced(root, trusted)?;
     Ok((!loaded.policy.is_empty()).then(|| {
         Arc::new(GovernanceHook::new(
             Arc::new(loaded.policy),
