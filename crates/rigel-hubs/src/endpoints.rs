@@ -286,6 +286,70 @@ pub fn check_connect(
     Ok(())
 }
 
+/// Ask the guard's address rules (`no_private_networks`, `deny_cidrs`) about every IP
+/// connection `name` will dial (RIGEL-AUDIT-081). `dialed` are the addresses after `[hosts]`
+/// aliases; a name in it is resolved here (literal IPs are judged as they are), and an
+/// aliased IP is judged under the `configured` host it stands for, so host-scoped rules
+/// still apply. Fails closed when a name cannot be resolved. Without an address rule
+/// nothing is looked up. The driver resolves again when it dials: a DNS answer that changes
+/// in between is not seen (aliases and literal IPs do not change).
+pub(crate) async fn check_dialed(
+    guard: Option<&dyn SendGuard>,
+    name: &str,
+    configured: &[(String, u16)],
+    dialed: impl FnOnce() -> Result<Vec<(String, u16)>, String>,
+    aliases: &rigel_model::hosts::HostAliases,
+) -> Result<(), String> {
+    // A connection is judged as a `GET`, as `check_op("connect")` judges its host.
+    let Some(filter) = guard.and_then(|g| g.address_filter("GET")) else {
+        return Ok(());
+    };
+    for (h, p) in &dialed()? {
+        let (ips, label) = match h.parse::<std::net::IpAddr>() {
+            Ok(ip) => {
+                let label = configured
+                    .iter()
+                    .find(|(c, _)| aliases.lookup(c) == Some(ip))
+                    .map_or(h.as_str(), |(c, _)| c.as_str());
+                (vec![ip], label)
+            }
+            Err(_) => (
+                resolve(h, *p).await.map_err(|e| {
+                    format!(
+                        "connection `{name}` to {h}:{p} refused: cannot resolve {h} to check it \
+                     against the policy's address rules ({e})"
+                    )
+                })?,
+                h.as_str(),
+            ),
+        };
+        for ip in ips {
+            filter.check(label, ip).map_err(|e| {
+                format!("connection `{name}` to {label}:{p} refused by policy: {e}")
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// The addresses `host` resolves to, looked up off the async threads.
+async fn resolve(host: &str, port: u16) -> Result<Vec<std::net::IpAddr>, String> {
+    use std::net::ToSocketAddrs;
+    let target = (host.to_owned(), port);
+    let ips: Vec<std::net::IpAddr> = tokio::task::spawn_blocking(move || {
+        target
+            .to_socket_addrs()
+            .map(|a| a.map(|s| s.ip()).collect())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    if ips.is_empty() {
+        return Err("no addresses".into());
+    }
+    Ok(ips)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

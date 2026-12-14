@@ -712,6 +712,20 @@ impl DbHub {
             .map_err(|e| format!("database connection `{name}`: {e}"))?;
         crate::endpoints::check_connect(self.guard.get().map(|g| g.as_ref()), name, &addrs)?;
         apply_spec_aliases(&mut spec, &aliases);
+        // The address rules judge what the driver will dial: after aliases, resolved
+        // (RIGEL-AUDIT-081). Through an SSH tunnel only the tunnel's host is dialed here.
+        let dialed = || match &spec.ssh {
+            Some(ssh) => Ok(vec![(ssh.host.clone(), ssh.port)]),
+            None => connection_addresses(&spec),
+        };
+        crate::endpoints::check_dialed(
+            self.guard.get().map(|g| g.as_ref()),
+            name,
+            &addrs,
+            dialed,
+            &aliases,
+        )
+        .await?;
         // The key: the project, the environment and rules, and a hash of the effective
         // settings with the values of what they name.
         let plain = format!(
@@ -1384,6 +1398,40 @@ mod tests {
     }
 
     const FILE: &str = "kind = \"postgres\"\nhost = \"h\"\n";
+
+    /// RIGEL-AUDIT-081: the address rules see the address the driver really dials: a
+    /// `[hosts]` alias, a DNS answer (`localhost`, from the hosts file) and a literal IP. The
+    /// refusal comes before the driver connects. Without an address rule nothing is looked
+    /// up, so a name that does not resolve still connects.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn dialed_addresses_go_through_the_address_rules() {
+        let mut hosts = std::collections::BTreeMap::new();
+        hosts.insert("db.example".to_owned(), "10.0.0.5".parse().unwrap());
+        let aliases = rigel_model::hosts::HostAliases::new(&hosts);
+        for (host, target) in [
+            ("db.example", "db.example:5432"),
+            ("localhost", "localhost:5432"),
+            ("10.0.0.6", "10.0.0.6:5432"),
+        ] {
+            let rig = Rig::new(&format!("kind = \"postgres\"\nhost = \"{host}\"\n"));
+            let hub = rig.hub(None, Default::default());
+            hub.set_host_aliases(aliases.clone());
+            hub.set_guard(Arc::new(crate::messages::connection_tests::NoPrivate));
+            let e = hub.open("d").await.err().unwrap();
+            assert!(
+                e.contains("connection `d`") && e.contains(target) && e.contains("non-public"),
+                "{host}: {e}"
+            );
+            assert_eq!(rig.connects(), 0, "{host}: refused before connecting");
+        }
+        let rig = Rig::new("kind = \"postgres\"\nhost = \"nothing.invalid\"\n");
+        let hub = rig.hub(None, Default::default());
+        hub.set_guard(Arc::new(crate::messages::connection_tests::DenyHost(
+            "elsewhere",
+        )));
+        hub.open("d").await.unwrap();
+        assert_eq!(rig.connects(), 1);
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn two_concurrent_runs_get_different_connections() {
