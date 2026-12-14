@@ -291,8 +291,8 @@ async fn redirected_database_connection_cannot_log_in_elsewhere() {
     nothing_reached(&trap);
 }
 
-/// RIGEL-AUDIT-077: a PostgreSQL URL whose authority is a host the project used (here the
-/// project's own API) but whose query string (`?host=&port=`) sends the driver elsewhere
+/// RIGEL-AUDIT-077: a PostgreSQL URL whose authority is a connection endpoint the project used
+/// (a saved environment value) but whose query string (`?host=&port=`) sends the driver elsewhere
 /// cannot carry the saved password there. The agent supplies the URL by creating a plain
 /// variable named like the connection's `url_var` secret.
 #[tokio::test(flavor = "multi_thread")]
@@ -302,7 +302,10 @@ async fn query_string_host_cannot_redirect_a_database_login() {
     trap.set_nonblocking(true).unwrap();
     let trap_port = trap.local_addr().unwrap().port();
     let api_port = url::Url::parse(&f.api.uri()).unwrap().port().unwrap();
-    dev(&f, &[]);
+    // The authority is a known connection endpoint (an HTTP origin alone would not count,
+    // RIGEL-AUDIT-082), so only the query string's host is new.
+    let known_db = format!("postgres://127.0.0.1:{api_port}/orders");
+    dev(&f, &[("legacy_db_url", known_db.as_str(), false)]);
     common::expect_env("RIGEL_SECRET_ORDERS_DB_PASSWORD_077", SECRET);
     common::expect_env(
         "RIGEL_SECRET_ORDERS_DB_URL_077",
@@ -446,4 +449,75 @@ async fn saved_inline_broker_passes_the_session_host_check() {
         reached.load(std::sync::atomic::Ordering::SeqCst) > 0,
         "the saved broker was not contacted: {t}"
     );
+}
+
+/// RIGEL-AUDIT-082: HTTP origins and connection endpoints are separate session-start sets.
+/// An agent that points a saved database connection at the project's own API host:port
+/// (known only as an HTTP origin) is refused like any other new host: the API's address does
+/// not make a database login there a known endpoint.
+#[tokio::test(flavor = "multi_thread")]
+async fn database_connection_cannot_borrow_the_api_host_port() {
+    let f = Fixture::new().await;
+    let _trap = saved_postgres(&f, "ORDERS_DB_PASSWORD_082");
+    let api_port = url::Url::parse(&f.api.uri())
+        .unwrap()
+        .port()
+        .unwrap()
+        .to_string();
+    let mut s = f.connect_writes(no()).await;
+    for (k, v) in [
+        ("orders_db_host", "127.0.0.1"),
+        ("orders_db_port", api_port.as_str()),
+    ] {
+        let (t, err) = s
+            .call("set_env_var", json!({"env": "dev", "key": k, "value": v}))
+            .await;
+        assert!(!err, "{t}");
+    }
+    let (t, err) = s
+        .call(
+            "test_connection",
+            json!({"name": "orders-db", "env": "dev"}),
+        )
+        .await;
+    assert!(
+        t.contains("not a host this project used"),
+        "a database connection to the API's host:port must not count as known (error={err}): {t}"
+    );
+    assert!(!t.contains(SECRET), "{t}");
+}
+
+/// RIGEL-AUDIT-082, the other way: a one-off HTTP request to a host:port the project knew
+/// only as a non-HTTP endpoint (a saved SSE item's server) is not a known HTTP origin.
+#[tokio::test(flavor = "multi_thread")]
+async fn http_request_cannot_borrow_a_connection_endpoint() {
+    let f = Fixture::new().await;
+    let stream = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_string("ok"))
+        .mount(&stream)
+        .await;
+    let dir = f.root.join("checks");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("events.req.toml"),
+        format!(
+            "name = \"Events\"\nkind = \"sse\"\nurl = \"{}/events\"\n",
+            stream.uri()
+        ),
+    )
+    .unwrap();
+    let mut s = f.connect(no()).await;
+    let (t, err) = s
+        .call(
+            "send_request",
+            json!({"method": "GET", "url": format!("{}/admin", stream.uri())}),
+        )
+        .await;
+    assert!(
+        err && t.contains("not a host this project used"),
+        "an HTTP request to a host:port known only as a stream endpoint must not count as \
+         known: {t}"
+    );
+    assert_eq!(stream.received_requests().await.unwrap().len(), 0);
 }
