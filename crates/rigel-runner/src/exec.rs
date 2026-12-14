@@ -95,14 +95,30 @@ pub struct ExecConfig {
     pub work_dir: Option<PathBuf>,
 }
 
-/// Replace every secret value in `s` with `***`.
+/// Replace every secret value in `s`, raw or encoded (JSON, percent, HTML/XML:
+/// the forms every masker shares), with `***`.
 pub fn redact(s: &str, secrets: &[&str]) -> String {
+    redact_forms(s, &forms_of(secrets))
+}
+
+/// Every encoded form of every non-empty secret, longest first.
+fn forms_of(secrets: &[&str]) -> Vec<String> {
+    let mut forms: Vec<String> = secrets
+        .iter()
+        .filter(|v| !v.is_empty())
+        .flat_map(|v| rigel_engine::run_store::responses::secret_forms(v))
+        .collect();
+    forms.sort_by_key(|v| std::cmp::Reverse(v.len()));
+    forms.dedup();
+    forms
+}
+
+/// Replace each of `forms` (from [`forms_of`]) in `s` with `***`.
+fn redact_forms(s: &str, forms: &[String]) -> String {
     let mut out = s.to_string();
-    let mut sorted: Vec<&str> = secrets.iter().copied().filter(|v| !v.is_empty()).collect();
-    sorted.sort_by_key(|v| std::cmp::Reverse(v.len()));
-    for v in sorted {
-        if out.contains(v) {
-            out = out.replace(v, "***");
+    for v in forms {
+        if out.contains(v.as_str()) {
+            out = out.replace(v.as_str(), "***");
         }
     }
     out
@@ -245,10 +261,10 @@ pub async fn execute(
     let secret_values: Vec<String> = job.secrets.values().cloned().collect();
     let say = {
         let lines = lines.clone();
-        let sv = secret_values.clone();
+        let refs: Vec<&str> = secret_values.iter().map(String::as_str).collect();
+        let forms = forms_of(&refs);
         move |s: String| {
-            let refs: Vec<&str> = sv.iter().map(String::as_str).collect();
-            let _ = lines.send(redact(&s, &refs));
+            let _ = lines.send(redact_forms(&s, &forms));
         }
     };
 
@@ -431,12 +447,13 @@ pub async fn execute(
     let mut all: Vec<String> = secret_values;
     all.extend(runtime.secrets.iter().cloned());
     let refs: Vec<&str> = all.iter().map(String::as_str).collect();
+    let forms = forms_of(&refs);
     let mut report_json = serde_json::to_value(&summary).unwrap_or(Value::Null);
-    redact_json(&mut report_json, &refs);
+    redact_json(&mut report_json, &forms);
     let mk = |name: &str, kind: &str, text: String| ArtifactOut {
         name: name.into(),
         kind: kind.into(),
-        data_b64: b64(redact(&text, &refs).as_bytes()),
+        data_b64: b64(redact_forms(&text, &forms).as_bytes()),
     };
     let artifacts = vec![
         mk("report.json", "json", report_json.to_string()),
@@ -456,7 +473,7 @@ pub async fn execute(
         "policy_denials": denied,
         "success": ok,
     });
-    redact_json(&mut s, &refs);
+    redact_json(&mut s, &forms);
     Outcome {
         outcome: if summary.cancelled {
             "cancelled"
@@ -486,15 +503,16 @@ fn b64(b: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(b)
 }
 
-fn redact_json(v: &mut Value, secrets: &[&str]) {
+/// Redact `forms` (from [`forms_of`]) in every key and string of `v`.
+fn redact_json(v: &mut Value, forms: &[String]) {
     match v {
-        Value::String(s) => *s = redact(s, secrets),
-        Value::Array(a) => a.iter_mut().for_each(|x| redact_json(x, secrets)),
+        Value::String(s) => *s = redact_forms(s, forms),
+        Value::Array(a) => a.iter_mut().for_each(|x| redact_json(x, forms)),
         Value::Object(m) => {
             let old = std::mem::take(m);
             for (k, mut x) in old {
-                redact_json(&mut x, secrets);
-                m.insert(redact(&k, secrets), x);
+                redact_json(&mut x, forms);
+                m.insert(redact_forms(&k, forms), x);
             }
         }
         _ => {}

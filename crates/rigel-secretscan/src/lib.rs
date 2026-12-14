@@ -11,6 +11,9 @@ use base64::Engine;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+mod forms;
+pub use forms::secret_forms;
+
 /// How serious a finding is.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]

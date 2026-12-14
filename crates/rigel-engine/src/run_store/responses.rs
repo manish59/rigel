@@ -222,7 +222,7 @@ pub trait ResponseSink: Send + Sync + fmt::Debug {
     fn record(&self, result: &RequestResult, response: Option<&HttpResponse>, secrets: &[String]);
 }
 
-/// Mask `secrets` (raw, JSON-escaped and percent-encoded) and detected
+/// Mask `secrets` (in every encoded form, see [`secret_forms`]) and detected
 /// credentials in `text`.
 pub fn mask_text(text: &str, secrets: &[String]) -> String {
     let mut out: Option<String> = None;
@@ -237,20 +237,11 @@ pub fn mask_text(text: &str, secrets: &[String]) -> String {
     rigel_secretscan::redact_text(out.as_deref().unwrap_or(text))
 }
 
-/// Forms a secret can take in a body: raw, JSON-escaped, percent-encoded.
-pub(crate) fn secret_forms(s: &str) -> Vec<String> {
-    let mut forms = vec![s.to_owned()];
-    if let Ok(j) = serde_json::to_string(s) {
-        let j = j[1..j.len() - 1].to_owned();
-        if !forms.contains(&j) {
-            forms.push(j);
-        }
-    }
-    let p: String = url::form_urlencoded::byte_serialize(s.as_bytes()).collect();
-    if !forms.contains(&p) {
-        forms.push(p);
-    }
-    forms
+/// Forms a secret can take in a body or header: raw, JSON-escaped,
+/// percent-encoded (strict, form, query, path), HTML-escaped... The one
+/// list every masker shares ([`rigel_secretscan::secret_forms`]).
+pub fn secret_forms(s: &str) -> Vec<String> {
+    rigel_secretscan::secret_forms(s)
 }
 
 /// Headers whose whole value is a credential.
