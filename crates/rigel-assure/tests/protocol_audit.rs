@@ -258,7 +258,10 @@ async fn gitignored_protocol_file_is_a_dry_run() {
     let f = tokio::task::spawn_blocking(move || rigel_assure::freeze::freeze(&r2, "v1", None))
         .await
         .unwrap();
-    let reasons = f.err().expect("freeze accepted an ignored test").reasons;
+    let Err(refusal) = f else {
+        panic!("freeze accepted an ignored test");
+    };
+    let reasons = refusal.reasons;
     assert!(
         reasons.iter().any(|x| x.contains("b/03-hidden.req.toml")),
         "{reasons:?}"
@@ -302,4 +305,30 @@ async fn evidence_records_build_executable_and_targets() {
     let html = std::fs::read_to_string(out.join(REPORT_FILE)).unwrap();
     let authority = host.trim_start_matches("http://");
     assert!(html.contains(&want) && html.contains(authority));
+}
+
+/// RIGEL-AUDIT-060: verify does not call a dry-run, failed or incomplete run "OK" alone.
+#[tokio::test]
+async fn verify_shows_dry_run_and_verdict() {
+    let s = server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    project(&root, &s.uri());
+    write(
+        &root,
+        "b/02-ok.req.toml",
+        &format!(
+            "name = \"Bad\"\nmethod = \"GET\"\nurl = \"{{{{base_url}}}}/missing\"\n\n{CHECK_200}\n\
+             [validation]\nverifies = [\"REQ-2\"]\n"
+        ),
+    );
+    let out = tmp.path().join("ev");
+    run_protocol(opts(&root, out.clone())).await.unwrap();
+    let text = verify(&out).unwrap().to_text();
+    assert!(text.contains("DRY RUN"), "{text}");
+    assert!(text.contains("DEVIATIONS FOUND"), "{text}");
+    assert!(text.contains("Ada"), "{text}");
+    let v = serde_json::to_value(verify(&out).unwrap()).unwrap();
+    assert_eq!(v["dry_run"], true, "{v}");
+    assert_eq!(v["verdict"], "fail", "{v}");
 }

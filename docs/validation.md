@@ -280,6 +280,14 @@ Re-hashes every file against `SHA256SUMS` and prints `OK` or each `MISMATCH`, `M
 `EXTRA`, `UNSAFE` (symlink or other non-regular entry, never followed) and `ERROR` file, then
 `fingerprint: <sha256 of SHA256SUMS>`. Exit code 1 on any difference.
 
+`OK` is file integrity only: it says the files are unchanged, not that the run passed or is
+evidence. Verify therefore also prints, from `evidence.json`, `DRY RUN: NOT EVIDENCE (reason)`
+for a dry run, `verdict: ...` (`NO DEVIATIONS`, `DEVIATIONS FOUND (n)`, `INCOMPLETE: ...`) and
+`tester: <name> (name as typed)`; `--json` carries `dry_run`, `verdict` (`pass`, `fail`,
+`incomplete`) and `verdict_text`. The MCP `verify_evidence` tool returns `integrity` (`OK` or
+`MISMATCH`; it was called `result` before) next to `verdict`, `dry_run` and `tester`. The exit
+code stays the integrity result.
+
 For a signed folder it also replays the signature history: each replaced manifest must hash to
 the fingerprint the log names and still match the files that never change, and each signature
 may change only its own manual step (any other change prints `HISTORY ...` and fails). It then

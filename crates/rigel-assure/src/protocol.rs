@@ -1758,6 +1758,17 @@ pub struct VerifyReport {
     /// Problems in the signature history: a replaced manifest or record that does not match,
     /// or a signature that changed more than its own manual step.
     pub chain: Vec<String>,
+    /// The run was a dry run (not evidence), from `evidence.json`; `None` when unreadable.
+    /// Integrity says nothing about the run's result (RIGEL-AUDIT-060).
+    pub dry_run: Option<bool>,
+    /// Why it was a dry run.
+    pub dry_run_reason: Option<String>,
+    /// The run's verdict (`pass`, `fail`, `incomplete`, see [`Evidence::verdict`]).
+    pub verdict: Option<String>,
+    /// The verdict in words (see [`Evidence::verdict_text`]).
+    pub verdict_text: Option<String>,
+    /// The tester name recorded in the evidence (as typed).
+    pub tester: Option<String>,
 }
 
 impl VerifyReport {
@@ -1775,7 +1786,11 @@ impl VerifyReport {
     pub fn to_text(&self) -> String {
         let mut out = String::new();
         if self.ok() {
-            let _ = writeln!(out, "OK: {} files match {SUMS_FILE}", self.checked);
+            let _ = writeln!(
+                out,
+                "OK: {} files match {SUMS_FILE} (file integrity only; the run's result is below)",
+                self.checked
+            );
         }
         for f in &self.mismatched {
             let _ = writeln!(out, "MISMATCH {f}");
@@ -1816,6 +1831,21 @@ impl VerifyReport {
         }
         if let Some(l) = &self.freeze_line {
             let _ = writeln!(out, "{}", lower_first(l));
+        }
+        if self.dry_run == Some(true) {
+            let _ = writeln!(
+                out,
+                "DRY RUN: NOT EVIDENCE ({})",
+                self.dry_run_reason
+                    .as_deref()
+                    .unwrap_or("uncommitted changes")
+            );
+        }
+        if let Some(v) = &self.verdict_text {
+            let _ = writeln!(out, "verdict: {v}");
+        }
+        if let Some(t) = &self.tester {
+            let _ = writeln!(out, "tester: {t} (name as typed)");
         }
         out
     }
@@ -1904,6 +1934,13 @@ pub fn verify(dir: &Path) -> Result<VerifyReport, String> {
     };
     if let Some(e) = &ev {
         check_referenced(e, &listed, &mut report);
+    }
+    if let Some(e) = &ev {
+        report.dry_run = Some(e.dry_run);
+        report.dry_run_reason = e.dry_run_reason.clone();
+        report.verdict = Some(e.verdict().to_owned());
+        report.verdict_text = Some(e.verdict_text());
+        report.tester = Some(e.tester.clone());
     }
     report.frozen_tag = ev.as_ref().and_then(|e| e.frozen_tag.clone());
     report.freeze_line = ev.map(|e| e.freeze_line().1);

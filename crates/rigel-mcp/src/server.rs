@@ -2385,7 +2385,7 @@ impl RigelMcp {
 
     /// Verify an evidence folder.
     #[tool(
-        description = "Check an evidence folder against its SHA256SUMS: result OK or MISMATCH, the files that differ, are missing or were added, and the fingerprint (sha256 of SHA256SUMS) to compare with the one recorded outside the folder."
+        description = "Check an evidence folder against its SHA256SUMS: integrity OK or MISMATCH, the files that differ, are missing or were added, and the fingerprint (sha256 of SHA256SUMS) to compare with the one recorded outside the folder. Integrity is not the run's result: also read verdict (pass|fail|incomplete) and dry_run (a dry run is not evidence) before calling the evidence good."
     )]
     async fn verify_evidence(
         &self,

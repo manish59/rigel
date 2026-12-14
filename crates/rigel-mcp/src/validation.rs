@@ -612,7 +612,14 @@ pub fn verify_view(report: &VerifyReport, evidence: &str) -> Value {
     let cap = |v: &[String]| v.iter().take(MAX_VERIFY).cloned().collect::<Vec<_>>();
     json!({
         "evidence": evidence,
-        "result": if report.ok() { "OK" } else { "MISMATCH" },
+        // Integrity of the files and the run's verdict are separate (RIGEL-AUDIT-060).
+        "integrity": if report.ok() { "OK" } else { "MISMATCH" },
+        "verdict": report.verdict,
+        "verdict_text": report.verdict_text,
+        "dry_run": report.dry_run,
+        "dry_run_reason": report.dry_run_reason,
+        "tester": report.tester,
+        "note": "integrity only shows that the files are unchanged; the run is evidence of a pass only when dry_run is false and verdict is pass",
         "checked": report.checked,
         "mismatched": cap(&report.mismatched),
         "missing": cap(&report.missing),
