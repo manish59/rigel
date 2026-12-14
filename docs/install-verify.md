@@ -31,6 +31,12 @@ shasum -a 256 -c SHA256SUMS --ignore-missing      # macOS
 A checksum only shows the file matches the list; the next two checks show where the list
 came from.
 
+The install scripts (`install.sh`, `install.ps1`) do exactly this check, against the
+`SHA256SUMS` of the same release: it catches a corrupt or truncated download, not a
+compromised release or a rewritten download URL. For that, verify the build provenance (next
+section) of the files you install. The scripts run nothing until they are fully downloaded:
+their body is one function called on the last line.
+
 ## 2. Build provenance (GitHub attestations)
 
 With the [GitHub CLI](https://cli.github.com/):

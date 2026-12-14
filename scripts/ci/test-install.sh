@@ -23,6 +23,15 @@ export HOME="$work/home" XDG_DATA_HOME="$work/home/.local/share"
 mkdir -p "$HOME"
 export RIGEL_RELEASE_BASE_URL="http://127.0.0.1:$port" RIGEL_VERSION=$version
 
+echo "== a download cut off part-way installs nothing (RIGEL-AUDIT-068)"
+size=$(wc -c < "$root/scripts/install.sh")
+for pct in 10 25 50 75 90 99; do
+  head -c $((size * pct / 100)) "$root/scripts/install.sh" | sh >/dev/null 2>&1 || true
+  if [ -n "$(ls -A "$HOME")" ]; then
+    echo "a script cut at $pct% changed \$HOME:" >&2; ls -AR "$HOME" >&2; exit 1
+  fi
+done
+
 echo "== install (piped, as the one-liner does)"
 sh < "$root/scripts/install.sh"
 "$HOME/.local/bin/rigel" --version

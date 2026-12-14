@@ -37,6 +37,9 @@
 # Nothing is installed system-wide and no sudo is needed except for --deps on Linux.
 set -eu
 
+# Everything runs from `main`, called on the last line: a download cut off half-way
+# defines functions but runs nothing (RIGEL-AUDIT-068).
+main() {
 repo="${RIGEL_REPO:-manish59/rigel}"
 bin_dir="${RIGEL_BIN_DIR:-$HOME/.local/bin}"
 app_dir="${RIGEL_APP_DIR:-$HOME/Applications}"
@@ -362,3 +365,6 @@ say "Installed the CLI: $bin_dir/rigel"
 path_note
 mcp_connect
 say "Update later with: git pull && ./scripts/install.sh --from-source"
+}
+
+main "$@"
