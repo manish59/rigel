@@ -91,7 +91,7 @@ pub(crate) struct StepForm {
 pub(crate) enum VerifyState {
     Idle,
     Running,
-    Done(Result<VerifyReport, String>),
+    Done(Box<Result<VerifyReport, String>>),
 }
 
 /// The evidence of one run.
@@ -534,7 +534,7 @@ impl RequirementsView {
                 .map_err(|e| plain_error(&e));
             this.update(cx, |t, cx| {
                 if let Screen::Evidence(v) = &mut t.screen {
-                    v.verify = VerifyState::Done(res);
+                    v.verify = VerifyState::Done(Box::new(res));
                 }
                 cx.notify();
             })
@@ -1005,31 +1005,46 @@ impl RequirementsView {
                         .child("Checking the files…"),
                 );
             }
-            VerifyState::Done(Err(e)) => {
-                col = col.child(note("circle-alert", p.c(p.err), e.clone(), p));
-            }
-            VerifyState::Done(Ok(r)) if r.ok() => {
-                col = col.child(crate::qa::idiv("ev-verify-ok").child(note(
-                    "circle-check",
-                    p.c(p.ok),
-                    format!(
-                        "OK: {} files match their hashes. Fingerprint {}.",
-                        r.checked, r.fingerprint
-                    ),
-                    p,
-                )));
-            }
-            VerifyState::Done(Ok(r)) => {
-                col = col.child(crate::qa::idiv("ev-verify-bad").child(note(
-                    "circle-alert",
-                    p.c(p.err),
-                    format!(
-                        "The folder does not match its hashes.\n{}",
-                        r.to_text().trim_end()
-                    ),
-                    p,
-                )));
-            }
+            VerifyState::Done(res) => match res.as_ref() {
+                Err(e) => {
+                    col = col.child(note("circle-alert", p.c(p.err), e.clone(), p));
+                }
+                Ok(r) if r.ok() => {
+                    col = col.child(crate::qa::idiv("ev-verify-ok").child(note(
+                        "circle-check",
+                        p.c(p.ok),
+                        match (r.signatures, &r.run_fingerprint) {
+                            (0, _) => format!(
+                                "OK: {} files match their hashes. Fingerprint {}.",
+                                r.checked, r.fingerprint
+                            ),
+                            (n, Some(run)) => format!(
+                                "OK: {} files match their hashes. Fingerprint {}. \
+                                 Fingerprint when the run ended (before {n} signature(s)): {run}.",
+                                r.checked, r.fingerprint
+                            ),
+                            (_, None) => format!(
+                                "OK: {} files match their hashes. Fingerprint {}. \
+                                 Signed before Rigel kept a signature history: the run's \
+                                 fingerprint cannot be shown.",
+                                r.checked, r.fingerprint
+                            ),
+                        },
+                        p,
+                    )));
+                }
+                Ok(r) => {
+                    col = col.child(crate::qa::idiv("ev-verify-bad").child(note(
+                        "circle-alert",
+                        p.c(p.err),
+                        format!(
+                            "The folder does not match its hashes.\n{}",
+                            r.to_text().trim_end()
+                        ),
+                        p,
+                    )));
+                }
+            },
         }
 
         // Steps, grouped.
@@ -1485,7 +1500,7 @@ impl RequirementsView {
     pub fn verified(&self) -> Option<bool> {
         match &self.screen {
             Screen::Evidence(v) => match &v.verify {
-                VerifyState::Done(r) => Some(r.as_ref().is_ok_and(|r| r.ok())),
+                VerifyState::Done(r) => Some(matches!(r.as_ref(), Ok(r) if r.ok())),
                 _ => None,
             },
             _ => None,
