@@ -139,6 +139,18 @@ impl SendGuard for PolicyGuard {
     }
 
     fn check(&self, method: &str, url: &str) -> Result<(), String> {
+        self.decide(method, method, url)
+    }
+
+    fn check_token(&self, url: &str) -> Result<(), String> {
+        // Method rules are about writes to the API; a token request is not one.
+        self.decide("GET", "POST (oauth token)", url)
+    }
+}
+
+impl PolicyGuard {
+    /// Evaluate a send as `method`, recording it in the audit log as `shown`.
+    fn decide(&self, method: &str, shown: &str, url: &str) -> Result<(), String> {
         let mut ctx = SendContext::new(method, url);
         ctx.environment = self.environment.as_deref();
         ctx.collection = self.collection.as_deref();
@@ -161,7 +173,7 @@ impl SendGuard for PolicyGuard {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(AuditEntry {
-                method: method.to_ascii_uppercase(),
+                method: shown.to_ascii_uppercase(),
                 url: redact_url(url),
                 decision: label,
                 reason,
@@ -181,6 +193,23 @@ mod tests {
             env.map(str::to_owned),
             None,
         )
+    }
+
+    /// RIGEL-AUDIT-071: a token request is held to host rules but is not a write.
+    #[test]
+    fn token_requests_follow_host_rules_not_method_rules() {
+        let g = guard(
+            "[[rule]]\nid=\"ro\"\nenvs=[\"prod\"]\nread_only=true\n\
+             [[rule]]\nid=\"h\"\ndeny_hosts=[\"evil.com\"]",
+            Some("prod"),
+        );
+        assert!(g.check("POST", "https://idp.example/token").is_err());
+        assert!(g.check_token("https://idp.example/token").is_ok());
+        let e = g.check_token("https://evil.com/token").unwrap_err();
+        assert!(e.contains("[rule org/h]"), "{e}");
+        let log = g.audit();
+        assert_eq!(log[1].method, "POST (OAUTH TOKEN)");
+        assert!(log[2].decision.starts_with("deny"), "{:?}", log[2]);
     }
 
     #[test]

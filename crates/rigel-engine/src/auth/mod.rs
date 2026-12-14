@@ -195,6 +195,9 @@ pub struct AuthContext<'a> {
     pub interactive: bool,
     /// Token-cache scope ([`token_scope`] of the collection root; empty for none).
     pub scope: &'a str,
+    /// The run's send guard: token requests are checked with
+    /// [`SendGuard::check_token`](crate::single::SendGuard::check_token) before they go out.
+    pub guard: Option<&'a Arc<dyn crate::single::SendGuard>>,
 }
 
 /// Interpolate `{{variables}}` in every string field of `auth`.

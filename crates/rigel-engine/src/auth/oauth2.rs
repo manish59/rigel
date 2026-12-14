@@ -149,14 +149,24 @@ pub(super) async fn post_form(
         headers,
         body: PreparedBody::Bytes(form.finish().into_bytes().into()),
     };
+    // The run's policy applies to the token endpoint too: it receives the
+    // client secret, so a denied host must not get it (RIGEL-AUDIT-071).
+    let guard = ctx.guard;
+    let hook = |_: &str, url: &str, _: &[Header]| match guard {
+        Some(g) => g.check_token(url),
+        None => Ok(()),
+    };
+    let filter = guard.and_then(|g| g.address_filter("GET"));
     ctx.http
-        .send(
+        .send_filtered(
             &req,
             // Never follow redirects: a 307/308 would re-POST secrets elsewhere.
             &RequestSettings {
                 follow_redirects: false,
                 ..RequestSettings::default()
             },
+            &hook,
+            filter,
         )
         .await
         .map_err(|e| AuthError::Token(format!("token request failed: {e}")))

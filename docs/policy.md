@@ -57,6 +57,11 @@ that is set matches; empty scope fields match everything.
 | `no_private_networks = true` | Refuse loopback, RFC 1918, link-local (cloud metadata), CGNAT, unique-local IPv6, IPv4-mapped IPv6 of those, `localhost`, `*.local`, `*.internal` and single-label names. |
 | `allow_methods = [..]`, `deny_methods = [..]` | Allowed or refused methods. |
 | `read_only = true` | Shorthand for `allow_methods = ["GET", "HEAD", "OPTIONS"]`. |
+
+OAuth 2.0 token requests (token, refresh and device endpoints) are checked too, before the
+client secret is sent: host, address and TLS rules apply to them; method rules such as
+`read_only` do not, because a token request is not a write to the API. The audit log shows
+them as `POST (OAUTH TOKEN)`.
 | `require_tls = true` | Only `https`/`wss`. |
 | `max_timeout_ms`, `max_response_bytes` | Ceilings. The CLI clamps its default timeout and response cap to them, and refuses requests whose own timeout is higher. |
 | `forbid_insecure_tls = true` | Refuse `verify_tls = false`. |

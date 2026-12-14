@@ -360,6 +360,8 @@ pub async fn preview_one(
                 tokens: &tokens,
                 interactive: false,
                 scope: &token_scope,
+                // Preview never fetches a token.
+                guard: None,
             };
             match build_http(
                 request,
@@ -432,6 +434,7 @@ pub async fn fetch_oauth2_token(
         tokens: &tokens,
         interactive: opts.interactive,
         scope: &scope,
+        guard: opts.guard.as_ref(),
     };
     params.log.note_secrets(&params.secret_keys, &vars);
     auth::oauth2::get_new_token(&cfg, &ctx)

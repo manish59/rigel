@@ -2985,6 +2985,8 @@ impl RigelMcp {
                     tokens: &inner.tokens,
                     interactive: false,
                     scope: &scope,
+                    // Auth URLs are held to the session hosts before the send.
+                    guard: None,
                 };
                 auth::apply(&resolved, &mut p, &ctx)
                     .await
@@ -3020,6 +3022,7 @@ impl RigelMcp {
                         tokens: &inner.tokens,
                         interactive: false,
                         scope: &scope,
+                        guard: None,
                     };
                     auth::challenge(&resolved, &last, &resp2, &ctx).await
                 })
