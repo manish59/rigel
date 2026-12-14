@@ -63,11 +63,11 @@ Gate results: see [`baseline.md`](baseline.md).
 | Order | Finding | Plan | Needs owner? |
 |---|---|---|---|
 | 1 | RIGEL-AUDIT-003 MCP credential redirect | Done `8b769291` | no |
-| 2 | RIGEL-AUDIT-004 MCP production HTTP writes | Refuse HTTP writes to a production env from MCP unless an explicit flag allows it; fix help text | Done `6d081cd7` (always ask) |
+| 2 | RIGEL-AUDIT-004 MCP production HTTP writes | Always ask before agent HTTP writes in production, flag or not; fix help text | Done `6d081cd7` |
 | 3 | RIGEL-AUDIT-001 desktop Run/Runner/Load skip policy and secret refs | Done `1425f8ec` | no |
 | 4 | RIGEL-AUDIT-006 validation sign-step re-seal | Done `50da57f8` | no |
 | 5 | RIGEL-AUDIT-005 server tests no-op in CI | Done `78d03afc` (CI job) | no |
-| 6 | RIGEL-AUDIT-002 licensing | Done `62bd924f` (keep Python, comply) |
+| 6 | RIGEL-AUDIT-002 licensing | Third-party notices, FSF texts and LGPL sources in every release | Done `62bd924f` (keep Python, comply) |
 
 Then P2s that are verified and cheap, then claims corrections (perf numbers only after
 re-measuring).
