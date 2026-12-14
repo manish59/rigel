@@ -1,0 +1,3 @@
+PASS
+ok: one manual step is pending: got 1, want 1
+ok: the run is listed as a past run: got 1, want 1

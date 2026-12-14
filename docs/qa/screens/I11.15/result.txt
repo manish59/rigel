@@ -1,0 +1,25 @@
+PASS
+ok: rows listed: got 19, want 19
+ok: cache has a result
+ok: cache (port 26379) is green
+ok: carts-dynamo has a result
+ok: events-mongo has a result
+ok: legacy-mysql has a result
+ok: orders-db has a result
+ok: orders-db (port 25432) is green
+ok: reports-mssql has a result
+ok: scratch-sqlite has a result
+ok: devices has a result
+ok: events has a result
+ok: events (port 29092) is green
+ok: mailer has a result
+ok: mailer (port 49213) is green
+ok: notifications has a result
+ok: orders-queue has a result
+ok: pubsub has a result
+ok: backups has a result
+ok: exports has a result
+ok: media has a result
+ok: uploads has a result
+ok: logs has a result
+ok: traces has a result

@@ -614,6 +614,8 @@ pub fn verify_view(report: &VerifyReport, evidence: &str) -> Value {
         "evidence": evidence,
         // Integrity of the files and the run's verdict are separate (RIGEL-AUDIT-060).
         "integrity": if report.ok() { "OK" } else { "MISMATCH" },
+        // The 0.9 name of `integrity`, kept so existing clients keep working.
+        "result": if report.ok() { "OK" } else { "MISMATCH" },
         "verdict": report.verdict,
         "verdict_text": report.verdict_text,
         "dry_run": report.dry_run,

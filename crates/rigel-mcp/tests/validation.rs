@@ -270,6 +270,7 @@ async fn agent_builds_runs_and_verifies_a_protocol() {
         .call_json("verify_evidence", json!({"evidence": ev_rel}))
         .await;
     assert_eq!(v["integrity"], "OK", "{v}");
+    assert_eq!(v["result"], "OK", "the old field name still works: {v}");
     // Integrity is not the verdict: the run is a dry run with a pending step (RIGEL-AUDIT-060).
     assert_eq!(v["verdict"], "incomplete", "{v}");
     assert_eq!(v["dry_run"], true, "{v}");
