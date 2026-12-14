@@ -86,7 +86,7 @@ Consolidated from the independent reviews in [`reviews/`](reviews/) (commit `326
 | RIGEL-AUDIT-078 | P3 | Connect check fails open on a connection string it cannot read (mssql ADO, unusual forms); DynamoDB `[options] endpoint` and local defaults (Mongo/Redis 127.0.0.1, SQL localhost) never checked | crates/rigel-hubs/src/endpoints.rs | Fix re-review (2026-12-14) | Fixed: unreadable values become a stable `unreadable-<hash>.invalid` placeholder (refused under `allowed_hosts` and by the MCP session check); `[options] endpoint` and driver defaults are read; test `connection_strings_cannot_hide_their_host` |
 | RIGEL-AUDIT-079 | P3 | Regression from 072: saved kafka/message items with their own brokers (`[kafka] brokers`, `[message] address`) refused in MCP | crates/rigel-mcp/src/server.rs `baseline_origins` | Fix re-review (2026-12-14), reproduced | Fixed: item-level brokers join the session-start hosts (`rigel_hubs::messages::inline_addresses`); test `saved_inline_broker_passes_the_session_host_check` (fails without the change) |
 | RIGEL-AUDIT-080 | P3 | Desktop Database window and messaging/Kafka panels open connections without a send guard, so a collection policy's host rules do not apply there | apps/rigel-desktop/src/panels/database/conn.rs:237-258; panels/protocols/conn_panel.rs:1042,1110 | Fix re-review (2026-12-14) | Fixed: the Database window, the Kafka client and every messaging panel entry point (publish, test, Redis command, receive, subscribe) ask the open workspace's policy about each host first (`panels::safety::connect`); test `connections_follow_the_workspace_policy`; review follow-up: the Redis keys/watch view and the connection window's SMTP and storage/observability Test also check first; tests `connection_tests_follow_the_policy` (5 kinds through `test_table`) and `key_snapshots_follow_the_policy` fail when the checks are removed |
-| RIGEL-AUDIT-081 | P3 | Hub connections have no address filter: `[hosts]` aliases and DNS answers are not re-checked against `allow_cidrs`/`no_private_networks` | crates/rigel-hubs/src/db.rs, messages.rs | Fix re-review (2026-12-14) | Reviewer: Suspected |
+| RIGEL-AUDIT-081 | P3 | Hub connections have no address filter: `[hosts]` aliases and DNS answers are not re-checked against `allow_cidrs`/`no_private_networks` | crates/rigel-hubs/src/db.rs, messages.rs | Fix re-review (2026-12-14), reproduced | Fixed in `9f1a02d8` (hubs: runs, scripts, MCP); desktop Database window and messaging/Kafka panels still check host names only. See [detail](#rigel-audit-081) |
 | RIGEL-AUDIT-082 | P3 | MCP session-start hosts are one flat host:port set mixing HTTP origins and connection endpoints (a DB URL may borrow the API's host:port) | crates/rigel-mcp/src/server.rs `baseline_origins` | Fix re-review (2026-12-14) | Reviewer: Verified (design; needs maintainer decision) |
 | RIGEL-AUDIT-083 | P3 | GraphQL schema fetch builds `AuthContext` with `guard: None`, so its OAuth token request is not policy-checked | crates/rigel-engine/src/graphql.rs `fetch_schema` | Fix re-review (2026-12-14) | Fixed: wider than reported (the introspection POST itself and its redirects were unguarded, and a restricted project's proxy/TLS applied). `fetch_schema` takes the guard and trust; the desktop passes the open workspace's policy and trust; tests `schema_fetch_goes_through_the_guard`, `introspection_follows_host_rules_not_method_rules`, `schema_fetches_follow_trust_and_policy` |
 | RIGEL-AUDIT-084 | P4 | CLI: with any host policy, every db item is refused at preflight ("host could not be determined") | crates/rigel-cli (preflight) | Fix re-review (2026-12-14) | Fixed: preflight defers the host check for an item with no URL (as for `{{var}}` URLs); the host is checked when the connection opens. Tests `host_policy_checks_db_items_at_connect_not_preflight` (fails without the fix; also shows a blocked Postgres host is refused at connect) and `url_less_items_defer_their_host_check` |
@@ -179,3 +179,38 @@ Consolidated from the independent reviews in [`reviews/`](reviews/) (commit `326
 - **Status:** Fixed in `50da57f8`
 - **Re-review (independent agent, 2026-12-14):** gaps found and fixed in `1f9ae1eb` (report.html tie, downgrade refusal, cleanup on failure); remaining gaps filed as RIGEL-AUDIT-071..076.
 
+## P3 detail
+
+### RIGEL-AUDIT-081
+
+- **Problem:** the hubs asked the policy only about the host *name* of a database or broker
+  connection (`check_connect`), then applied `[hosts]` aliases and let the driver resolve DNS.
+  Under `no_private_networks` (or `deny_cidrs`) a name aliased to, or resolving to, a private
+  address got through; HTTP sends already judged resolved addresses (`PolicyGuard::address_filter`,
+  `Policy::evaluate_resolved`). With the fix reverted, `rigel-cli`
+  `aliased_hosts_follow_the_address_rules` showed the redis client dialing the aliased
+  127.0.0.1 under a real `no_private_networks` policy.
+- **Fix:** `rigel_hubs::endpoints::check_dialed`, called by `DbHub::open` and
+  `MessageHub::settings` right after the name check: when the guard has an address filter
+  (the same one HTTP uses), it judges every address the client will dial, after aliases (the
+  mail sender's own alias included; through an SSH tunnel, the tunnel host), with names
+  resolved off the async threads (`spawn_blocking`) and literal IPs as they are. An aliased IP
+  is judged under the configured name, so host-scoped rules still apply. A name that does not
+  resolve is refused. Without `no_private_networks` / `deny_cidrs` nothing is looked up.
+  `allow_cidrs` needed no change: it never admits a host name, so an aliased name is already
+  refused by the name check (asserted in the CLI test).
+- **Tests:** `rigel-hubs` `db::tests::dialed_addresses_go_through_the_address_rules`
+  (alias to 10.0.0.5, `localhost`, literal 10.0.0.6; refused before the driver connects) and
+  `messages::connection_tests::dialed_addresses_go_through_the_address_rules` (redis alias,
+  amqp `localhost`, mqtt literal, smtp alias), and `rigel-cli`
+  `e2e_publish_tests::aliased_hosts_follow_the_address_rules` (real `PolicyGuard`, host-scoped
+  rule, and `allow_cidrs`). All three fail with the fix reverted. No network: aliases, the hosts
+  file and port 1 on 127.0.0.1.
+- **Residual risk:** resolve-then-dial: the driver resolves the name again, so a DNS answer
+  that changes in between (rebinding) is not seen (aliases and literal IPs cannot change).
+  Hosts announced later (Kafka brokers, MongoDB replica set members and `+srv` records, Redis
+  Cluster nodes) and the database behind an SSH tunnel are not checked. The desktop Database
+  window and messaging/Kafka panels, and MCP `test_connection`'s TCP probe for non-database
+  connections, check host names only. Fail-closed on an unresolvable name is code-reviewed, not
+  tested (a test would need real DNS).
+- **Status:** Fixed in `9f1a02d8`
