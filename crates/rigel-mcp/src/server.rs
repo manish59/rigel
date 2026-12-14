@@ -87,7 +87,7 @@ pub struct McpConfig {
     /// there is no project at all.
     pub project_root: Option<PathBuf>,
     /// A person set `--allow-agent-writes`: data-changing agent actions run without asking.
-    /// Production stays read-only. Never on by default.
+    /// Writes in a production environment still ask every time. Never on by default.
     pub allow_agent_writes: bool,
 }
 
@@ -1403,19 +1403,21 @@ impl RigelMcp {
     }
 
     /// Ask the person before the agent changes data (MCP elicitation), unless they set
-    /// `--allow-agent-writes`. Refuses when the client cannot ask; audit-logs the decision.
+    /// `--allow-agent-writes`. In a production environment the person is always asked, flag
+    /// or not (RIGEL-AUDIT-004). Refuses when the client cannot ask; audit-logs the decision.
     async fn approve_writes(
         &self,
         peer: &Peer<RoleServer>,
         call: &mut Call,
         actions: &[WriteAction],
         env: Option<&str>,
+        production: bool,
         scope: &str,
     ) -> Result<(), String> {
         if actions.is_empty() {
             return Ok(());
         }
-        if self.inner.cfg.allow_agent_writes {
+        if self.inner.cfg.allow_agent_writes && !production {
             note_decision(call, "allow: agent writes (--allow-agent-writes)");
             return Ok(());
         }
@@ -1433,6 +1435,19 @@ impl RigelMcp {
                 note_decision(call, "confirm: agent write declined");
                 Err("the user declined this data-changing action; nothing was sent".into())
             }
+            Err(_) if production => {
+                note_decision(
+                    call,
+                    "deny: production write needs approval (client cannot ask)",
+                );
+                Err(
+                    "this action changes data in a production environment, which always \
+                     needs the user's approval in the chat (`--allow-agent-writes` does not \
+                     cover production), but this client does not support elicitation, so it \
+                     cannot ask; nothing was sent."
+                        .into(),
+                )
+            }
             Err(_) => {
                 note_decision(call, "deny: agent write needs approval (client cannot ask)");
                 Err(
@@ -1441,7 +1456,7 @@ impl RigelMcp {
                      user can allow agent writes for this server by adding \
                      `--allow-agent-writes` to the MCP server arguments themselves (for \
                      example `rigel mcp install --client <client> --allow-agent-writes \
-                     --write`). Production stays read-only either way."
+                     --write`). Writes in a production environment still ask every time."
                         .into(),
                 )
             }
@@ -2951,7 +2966,11 @@ impl RigelMcp {
             } else {
                 "This request"
             };
-            self.approve_writes(peer, call, &write_actions, env_arg, what)
+            let production = scopes
+                .env
+                .as_ref()
+                .is_some_and(rigel_model::env::is_production_env);
+            self.approve_writes(peer, call, &write_actions, env_arg, production, what)
                 .await?;
         }
         let token_scope = auth::token_scope(root);
@@ -3895,7 +3914,12 @@ impl RigelMcp {
         self.take_rate(&policy, selected.len() * iterations as usize)
             .inspect_err(|e| call.decision = format!("deny: {e}"))?;
         // One question for the whole run, with how many writes it contains.
-        let flag = self.inner.cfg.allow_agent_writes;
+        // `--allow-agent-writes` does not cover a production environment (RIGEL-AUDIT-004).
+        let production = scopes
+            .env
+            .as_ref()
+            .is_some_and(rigel_model::env::is_production_env);
+        let flag = self.inner.cfg.allow_agent_writes && !production;
         let scope = if let Some(given) = writes_given {
             given
         } else if flag || write_actions.is_empty() {
@@ -3912,8 +3936,15 @@ impl RigelMcp {
                     "{what} (prove may send these writes up to {n} times, once per fault run)"
                 ),
             };
-            self.approve_writes(peer, call, &write_actions, env_name.as_deref(), &what)
-                .await?;
+            self.approve_writes(
+                peer,
+                call,
+                &write_actions,
+                env_name.as_deref(),
+                production,
+                &what,
+            )
+            .await?;
             WriteScope::of(&write_actions, false).with_script_flags(&script_flags)
         };
         // A prove baseline is approved for its replays: every fault run gets a fresh budget.

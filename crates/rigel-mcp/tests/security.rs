@@ -768,3 +768,96 @@ async fn personal_overlay_host_is_a_session_host() {
     assert!(!err, "the overlay host was refused: {t}");
     assert!(hits(&mine).await >= 1, "{t}");
 }
+
+async fn deletes(s: &MockServer) -> usize {
+    s.received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.method.as_str() == "DELETE")
+        .count()
+}
+
+/// RIGEL-AUDIT-004: `--allow-agent-writes` does not cover production. A client that cannot
+/// ask is refused there, and nothing is sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn production_writes_are_never_pre_approved() {
+    let f = Fixture::new().await;
+    let mut s = f.connect_writes(no()).await;
+    let (t, err) = s
+        .call(
+            "send_request",
+            json!({"method": "DELETE", "url": "{{base_url}}/items/1", "env": "production"}),
+        )
+        .await;
+    assert!(err && t.contains("production"), "{t}");
+    assert_eq!(
+        deletes(&f.api).await,
+        0,
+        "a production write went out unasked"
+    );
+    // The flag still covers other environments.
+    let (t, err) = s
+        .call(
+            "send_request",
+            json!({"method": "DELETE", "url": "{{base_url}}/items/1", "env": "dev"}),
+        )
+        .await;
+    assert!(!err, "{t}");
+}
+
+/// RIGEL-AUDIT-004: the same through a folder run in production.
+#[tokio::test(flavor = "multi_thread")]
+async fn production_folder_run_writes_are_never_pre_approved() {
+    let f = Fixture::new().await;
+    std::fs::create_dir_all(f.root.join("cleanup")).unwrap();
+    save_request(
+        &f.root.join("cleanup/del.req.toml"),
+        &Request::new("Del", "DELETE", "{{base_url}}/items/1"),
+    )
+    .unwrap();
+    let mut s = f.connect_writes(no()).await;
+    let (t, _) = s
+        .call(
+            "run_collection",
+            json!({"folder": "cleanup", "env": "production"}),
+        )
+        .await;
+    assert_eq!(
+        deletes(&f.api).await,
+        0,
+        "a production write went out unasked: {t}"
+    );
+}
+
+/// RIGEL-AUDIT-004: in production the person is asked even with the flag, and their yes counts.
+#[tokio::test(flavor = "multi_thread")]
+async fn production_writes_ask_even_with_the_flag() {
+    let f = Fixture::new().await;
+    let mut s = f.connect_writes(TestClient { elicit: Some(true) }).await;
+    let (t, err) = s
+        .call(
+            "send_request",
+            json!({"method": "DELETE", "url": "{{base_url}}/items/1", "env": "production"}),
+        )
+        .await;
+    assert!(!err, "{t}");
+    assert_eq!(deletes(&f.api).await, 1);
+    let mut s = f
+        .connect_writes(TestClient {
+            elicit: Some(false),
+        })
+        .await;
+    let (t, err) = s
+        .call(
+            "send_request",
+            json!({"method": "DELETE", "url": "{{base_url}}/items/1", "env": "production"}),
+        )
+        .await;
+    assert!(err && t.contains("declined"), "{t}");
+    assert_eq!(
+        deletes(&f.api).await,
+        1,
+        "a declined production write went out"
+    );
+}

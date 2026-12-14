@@ -475,7 +475,9 @@ async fn invalid_policy_fails_closed() {
 #[tokio::test]
 async fn default_policy_is_permissive_but_advises() {
     let f = Fixture::new().await;
-    let mut s = f.connect_writes(no()).await;
+    // A production write always asks, even with `--allow-agent-writes` (RIGEL-AUDIT-004):
+    // the person approves it here.
+    let mut s = f.connect_writes(TestClient { elicit: Some(true) }).await;
     let v = s
         .call_json(
             "run_request",

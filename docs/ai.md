@@ -137,8 +137,10 @@ message and Kafka publishes, e-mail, gRPC calls and WebSocket sends. This covers
   is refused with a message saying the user can allow agent writes for this server with
   `--allow-agent-writes`.
 - `rigel mcp --allow-agent-writes` (or `rigel mcp install --client <x> --allow-agent-writes
-  --write`, which writes it into the config) lets the agent write without asking. A person
-  sets it in the MCP config; it is never the default and no tool can set it.
+  --write`, which writes it into the config) lets the agent write without asking, except in a
+  production environment (a name containing `prod`, except `preprod`/`nonprod`, or `color = "red"`): there every HTTP write
+  asks, flag or not, and a client that cannot ask is refused. A person sets the flag in the
+  MCP config; it is never the default and no tool can set it.
 - The approval is a scope the run guard enforces on every send, scripts included: only the
   approved method and host pairs, at most the approved number of sends of each, publishes only
   when approved, and database writes only when approved (the database hub asks the guard before
@@ -153,10 +155,13 @@ message and Kafka publishes, e-mail, gRPC calls and WebSocket sends. This covers
   for those runs.
 - The question is asked after the rate limit and trust checks, so a call that cannot run asks
   nothing.
-- Production is read-only as before (database writes and publishes are refused there, and
-  `denied_methods` rules apply); the approval does not lift that.
+- In production, database writes and publishes are refused as before and `denied_methods`
+  rules apply; an approval does not lift that. HTTP writes to production are allowed only
+  with the person's yes in the chat, every time (RIGEL-AUDIT-004). To refuse them outright,
+  add a `denied_methods` rule for the environment.
 - Each decision is audit-logged (`confirm: agent write approved|declined`,
-  `deny: agent write needs approval (client cannot ask)`, `allow: agent writes
+  `deny: agent write needs approval (client cannot ask)`, `deny: production write needs
+  approval (client cannot ask)`, `allow: agent writes
   (--allow-agent-writes)`).
 - Limit: a text scan finds the script calls named above; code that hides them is still stopped
   at send time (HTTP writes, publishes and database writes all pass the guard), and a database
