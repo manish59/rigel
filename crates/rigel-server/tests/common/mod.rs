@@ -86,13 +86,33 @@ fn start_pg() -> Arc<Pg> {
     });
     for _ in 0..60 {
         let ok = Command::new("docker")
-            .args(["exec", &name, "pg_isready", "-U", "postgres"])
+            .args([
+                "exec",
+                &name,
+                "pg_isready",
+                "-h",
+                "127.0.0.1",
+                "-U",
+                "postgres",
+            ])
             .output()
             .is_ok_and(|o| o.status.success());
         if ok {
-            // pg_isready can succeed during init; require a real query too.
+            // The image's init runs a temporary server on the Unix socket only, then
+            // restarts it: check over TCP (as the tests connect) so that phase never
+            // counts as ready, and require a real query too.
             let q = Command::new("docker")
-                .args(["exec", &name, "psql", "-U", "postgres", "-tAc", "select 1"])
+                .args([
+                    "exec",
+                    &name,
+                    "psql",
+                    "-h",
+                    "127.0.0.1",
+                    "-U",
+                    "postgres",
+                    "-tAc",
+                    "select 1",
+                ])
                 .output()
                 .is_ok_and(|o| o.status.success());
             if q {
