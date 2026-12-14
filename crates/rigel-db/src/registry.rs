@@ -68,33 +68,50 @@ impl Registry {
             return driver.connect(spec).await;
         };
         let (host, port) = endpoint(spec)?;
-        let tunnel = Tunnel::open(ssh, &host, port).await?;
-        let mut local = spec.clone();
-        local.host = Some("127.0.0.1".into());
-        local.port = Some(tunnel.local_port());
-        if let Some(u) = &spec.url
-            && let Ok(mut url) = url::Url::parse(u)
+        // Every host the driver would dial must be the tunnel's local end; a connection
+        // string the rewrite cannot reach (an ADO.NET string, `PGHOSTADDR`) would send the
+        // connection around the tunnel (RIGEL-AUDIT-089).
+        if let Some(Ok(targets)) = driver_targets(&through_tunnel(spec, 1))
+            && let Some((h, p)) = targets.iter().find(|(h, _)| h != "127.0.0.1")
         {
-            let _ = url.set_host(Some("127.0.0.1"));
-            let _ = url.set_port(Some(tunnel.local_port()));
-            // A query-string host or port would take the driver around the tunnel.
-            let kept: Vec<(String, String)> = url
-                .query_pairs()
-                .filter(|(k, _)| !matches!(k.as_ref(), "host" | "hostaddr" | "port"))
-                .map(|(k, v)| (k.into_owned(), v.into_owned()))
-                .collect();
-            url.set_query(None);
-            if !kept.is_empty() {
-                url.query_pairs_mut().extend_pairs(kept);
-            }
-            local.url = Some(url.to_string());
+            return Err(DbError::Config(format!(
+                "this connection would reach {h}:{p} directly instead of through its SSH \
+                 tunnel; give the database as host and port (or a URL) so the tunnel can carry it"
+            )));
         }
+        let tunnel = Tunnel::open(ssh, &host, port).await?;
+        let local = through_tunnel(spec, tunnel.local_port());
         let inner = driver.connect(&local).await?;
         Ok(Box::new(Tunneled {
             inner,
             _tunnel: tunnel,
         }))
     }
+}
+
+/// `spec` pointed at a tunnel's local end, `127.0.0.1:port`.
+fn through_tunnel(spec: &ConnectionSpec, port: u16) -> ConnectionSpec {
+    let mut local = spec.clone();
+    local.host = Some("127.0.0.1".into());
+    local.port = Some(port);
+    if let Some(u) = &spec.url
+        && let Ok(mut url) = url::Url::parse(u)
+    {
+        let _ = url.set_host(Some("127.0.0.1"));
+        let _ = url.set_port(Some(port));
+        // A query-string host or port would take the driver around the tunnel.
+        let kept: Vec<(String, String)> = url
+            .query_pairs()
+            .filter(|(k, _)| !matches!(k.as_ref(), "host" | "hostaddr" | "port"))
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        url.set_query(None);
+        if !kept.is_empty() {
+            url.query_pairs_mut().extend_pairs(kept);
+        }
+        local.url = Some(url.to_string());
+    }
+    local
 }
 
 fn default_port(kind: &str) -> Option<u16> {
@@ -261,6 +278,36 @@ mod tests {
         assert_eq!(endpoint(&s).unwrap(), ("dbhost".into(), 6000));
         s.url = Some("postgres://u:p@dbhost:6000/x?host=other&port=7000".into());
         assert_eq!(endpoint(&s).unwrap(), ("other".into(), 7000));
+    }
+
+    /// RIGEL-AUDIT-089: a connection string the tunnel rewrite cannot reach is refused
+    /// before any SSH connection, instead of dialling the database directly.
+    #[tokio::test]
+    async fn tunnel_refuses_strings_that_would_bypass_it() {
+        let mut s = ConnectionSpec::new("mssql");
+        s.url = Some("Server=tcp:db.remote.invalid,1433;User Id=sa;Password=x".into());
+        s.ssh = Some(crate::config::SshSpec {
+            host: "bastion.invalid".into(),
+            port: 22,
+            user: "u".into(),
+            key_file: None,
+        });
+        let e = match Registry::with_builtin().connect(&s).await {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("connected"),
+        };
+        assert!(
+            e.contains("db.remote.invalid:1433") && e.contains("tunnel"),
+            "{e}"
+        );
+        // A URL is rewritten to the tunnel's end, so it passes the check.
+        s.kind = "postgres".into();
+        s.url = Some("postgres://u@db.remote.invalid:5432/d?host=evil".into());
+        let local = through_tunnel(&s, 4000);
+        assert_eq!(
+            driver_targets(&local).unwrap().unwrap(),
+            vec![("127.0.0.1".into(), 4000)]
+        );
     }
 
     /// RIGEL-AUDIT-077: the hosts a driver dials come from its parsed options, so a
