@@ -50,7 +50,7 @@ Default test runs must not touch the internet or need Docker:
 
 | Suite | How to run | Needs |
 |---|---|---|
-| Kafka end to end | `RIGEL_DOCKER_TESTS=1 cargo test -p rigel-stream --test docker_kafka` | Docker |
+| Kafka end to end | `RIGEL_DOCKER_TESTS=1 cargo test -p rigel-stream --test docker_kafka -- --ignored --skip stack_` | Docker |
 | Server + Postgres + OIDC | `RIGEL_DOCKER_TESTS=1 cargo test -p rigel-server` | Docker, the `openssl` CLI |
 | OS keychain | `cargo test -p rigel-secrets -- --ignored` | a real keychain (touches it) |
 | Real services: Postgres, MySQL, SQL Server, MongoDB, Redis, DynamoDB Local, Kafka, RabbitMQ, MQTT, NATS, S3 (RustFS), Loki, Jaeger; OpenSearch with `FULL=1` | `scripts/test-services.sh test` | Docker (about 2.2 GB in use, 5.9 GB of limits; see `testenv/README.md`) |
@@ -78,8 +78,10 @@ memory limits, every port bound to 127.0.0.1 on a high port (table in `testenv/R
   `target/testenv/`). It tears the stack down unless `KEEP_UP=1`, and lists failed suites.
 - `exec <cmd>` runs one command with the suite's environment against a running stack.
 
-Without `RIGEL_TEST_SERVICES=1` each live test prints a skip note and passes, so the default
-`cargo test` stays offline. Every behaviour is a `_passes` / `_fails_correctly` pair: the failing
+The live tests are `#[ignore]`d, so the default `cargo test` stays offline and lists them as
+*ignored*, never as passed; the script runs them with `--include-ignored`, and a live test run
+without `RIGEL_TEST_SERVICES=1` fails instead of returning early (see "Tests that cannot run"
+below). Every behaviour is a `_passes` / `_fails_correctly` pair: the failing
 variant must exit 1 and name the failed test in the JSON result and the JUnit `<failure>`; see
 `docs/testing/e2e-matrix.md`. `testenv/collection` is the demo collection, one item per service; the
 `e2e_stack` test runs it and asserts each service's item passed.
@@ -88,11 +90,46 @@ variant must exit 1 and name the failed test in the JSON result and the JUnit `<
 
 The DevTools message layer and every browser action are tested against a local fake CDP
 WebSocket server (always on, no browser needed). `RIGEL_TEST_BROWSER=1 cargo test -p
-rigel-integrations --test browser` additionally drives a real Chrome, Chromium or Edge against a
-local page (skips with a note when none is installed).
+rigel-integrations --test browser -- --ignored` additionally drives a real Chrome, Chromium or
+Edge against a local page (it fails when none is installed).
 
-Tests that need the environment skip themselves with a message when the variable is not
-set (`crates/rigel-server/tests/common/mod.rs`, `crates/rigel-stream/tests/docker_kafka.rs`).
+### Tests that cannot run
+
+A test that cannot run here must never be counted as passed (RIGEL-AUDIT-005, -021, -056).
+
+**Services.** Every test that needs a real service is `#[ignore = "needs ...; run with ..."]`, so
+`cargo test --workspace` reports it as *ignored* and the reason names the command. When it is
+asked for (`--ignored` or `--include-ignored`) without its variables it fails; it never returns
+early.
+
+| Group | Tests | Run with |
+|---|---|---|
+| CLI real services | `crates/rigel-cli/tests/e2e_services.rs` (31), `e2e_stack.rs` (9) | `scripts/test-services.sh test` |
+| CLI tutorial 05 | `crates/rigel-cli/tests/tutorials.rs` `tutorial_05_end_to_end_services_live` | `scripts/test-services.sh exec cargo test -p rigel-cli --test tutorials tutorial_05 -- --ignored` |
+| CLI Kafka publish | `crates/rigel-cli/src/e2e_publish_tests.rs` `kafka_publish_against_a_live_broker_when_opted_in` | `scripts/test-services.sh test` |
+| Desktop live `qa_*` | `apps/rigel-desktop/src/e2e_tests/qa_{database,messaging,kafka,conn_window}.rs` (15) | `scripts/test-services.sh exec cargo test -p rigel-desktop qa_ -- --ignored --test-threads=1` |
+| Integrations | `crates/rigel-integrations/tests/live.rs` (S3, Loki, Jaeger; OpenSearch with `FULL=1`) | `scripts/test-services.sh test` |
+| Real browser | `crates/rigel-integrations/tests/browser.rs` `drives_a_real_browser` | `RIGEL_TEST_BROWSER=1 cargo test -p rigel-integrations --test browser -- --ignored` |
+| Kafka in Docker | `crates/rigel-stream/tests/docker_kafka.rs` (2 start Redpanda; 1 uses the running stack) | `RIGEL_DOCKER_TESTS=1 cargo test -p rigel-stream --test docker_kafka -- --ignored --skip stack_`; `scripts/test-services.sh exec cargo test -p rigel-stream --test docker_kafka stack_ -- --ignored` |
+| MongoDB driver | `crates/rigel-db-nosql/src/mongo.rs` `live_roundtrip_when_docker_tests_enabled` | `scripts/test-services.sh test` |
+| SQL drivers | `crates/rigel-db/src/live_tests.rs` (`--features live-db`) | `scripts/test-services.sh test` |
+| Postgres pool | `crates/rigel-hubs/src/db.rs` `postgres_pool_reuses_and_resets_cleanly` | `scripts/test-services.sh exec cargo test -p rigel-hubs postgres_pool -- --ignored` |
+| Server + Postgres | `crates/rigel-server/tests/*` (gated by `RIGEL_DOCKER_TESTS=1`, not ignored) | `RIGEL_DOCKER_TESTS=1 cargo test -p rigel-server`; CI job `server-postgres` fails if any printed its skip note |
+
+**Tools.** Tests that run git, python3, node, ruby, a JDK, swift or curl
+(`crates/rigel-vcs/{src/stage.rs,tests/*.rs}`, `crates/rigel-assure/{src/freeze.rs,tests/protocol*.rs}`,
+`crates/rigel-codegen/tests/exec.rs`, `apps/rigel-desktop/src/{panels/git/model.rs,e2e_tests/protocol_run.rs}`)
+check for the tool first. When it is missing:
+
+- if `RIGEL_REQUIRE_TOOLS` names it (space- or comma-separated: `git`, `python3`,
+  `python3-requests`, `node`, `ruby`, `java`, `swift`, `curl`), the test **fails**. CI sets it in the
+  `test` and `windows` jobs to the tools each runner image has;
+- otherwise it prints `SKIPPED, not run: <tool> is not installed` straight to stderr (shown by
+  `cargo test` even for a passing test) and returns. Install the tool, or set the variable to
+  make the gap an error.
+
+The bash snippet of `crates/rigel-codegen/tests/exec.rs` is `#[ignore]`d on Windows (Git Bash
+mangles non-ASCII arguments there; the PowerShell and cmd targets cover Windows).
 
 ## Performance budgets
 

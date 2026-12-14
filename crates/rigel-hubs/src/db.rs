@@ -1899,10 +1899,7 @@ mod live_tests {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs RIGEL_TEST_PG_URL"]
     async fn postgres_pool_reuses_and_resets_cleanly() {
-        let Ok(url) = std::env::var("RIGEL_TEST_PG_URL") else {
-            eprintln!("skipped: RIGEL_TEST_PG_URL not set");
-            return;
-        };
+        let url = std::env::var("RIGEL_TEST_PG_URL").expect("set RIGEL_TEST_PG_URL");
         let dir = tempfile::tempdir().unwrap();
         let dbs = dir.path().join("connections/databases");
         std::fs::create_dir_all(&dbs).unwrap();

@@ -222,13 +222,14 @@ fn tutorial_04_scripts_tests_data_and_history() {
 }
 
 /// Needs the Docker stack: `scripts/test-services.sh up && scripts/test-services.sh seed`,
-/// then `RIGEL_TEST_SERVICES=1`. Skipped (passes) otherwise.
+/// then `RIGEL_TEST_SERVICES=1`. Ignored otherwise; asked for without the stack, it fails.
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh exec cargo test -p rigel-cli --test tutorials tutorial_05 -- --ignored"]
 fn tutorial_05_end_to_end_services_live() {
-    if std::env::var("RIGEL_TEST_SERVICES").as_deref() != Ok("1") {
-        eprintln!("skipped: set RIGEL_TEST_SERVICES=1 with the testenv stack running");
-        return;
-    }
+    assert!(
+        std::env::var("RIGEL_TEST_SERVICES").as_deref() == Ok("1"),
+        "set RIGEL_TEST_SERVICES=1 with the testenv stack running"
+    );
     let dir = copy_tutorial("05-end-to-end-services");
     let out = rigel(
         dir.path(),

@@ -1,5 +1,5 @@
 //! `pm.storage`, `pm.logs` and `pm.traces` against the real servers of the testenv stack
-//! (S3-compatible RustFS, Loki, Jaeger). Opt-in: each test returns unless
+//! (S3-compatible RustFS, Loki, Jaeger). Opt-in: each test is `#[ignore]`d and needs
 //! `RIGEL_TEST_SERVICES=1`; `scripts/test-services.sh test` sets it and the URLs
 //! (`RIGEL_TEST_S3_URL`, `RIGEL_TEST_LOKI_URL`, `RIGEL_TEST_JAEGER_URL`, `RIGEL_TEST_OTLP_URL`).
 
@@ -10,12 +10,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use common::{ctx, hub, write};
 use serde_json::{Value, json};
 
+/// The tests here are `#[ignore]`d, so `cargo test` lists them as ignored. Asked for
+/// (`--ignored`) without the stack, they fail rather than pass unrun (RIGEL-AUDIT-021).
 fn enabled() -> bool {
-    if std::env::var("RIGEL_TEST_SERVICES").as_deref() == Ok("1") {
-        return true;
-    }
-    eprintln!("skipped: set RIGEL_TEST_SERVICES=1 (scripts/test-services.sh test) to run");
-    false
+    assert!(
+        std::env::var("RIGEL_TEST_SERVICES").as_deref() == Ok("1"),
+        "set RIGEL_TEST_SERVICES=1 with the testenv stack running (scripts/test-services.sh test)"
+    );
+    true
 }
 
 fn url(var: &str, default: &str) -> String {
@@ -71,6 +73,7 @@ fn s3_conn(secret_var: &str, writes: bool) -> String {
 }
 
 #[tokio::test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 async fn s3_put_get_head_list_exists_delete_round_trip() {
     if !enabled() {
         return;
@@ -174,6 +177,7 @@ async fn s3_put_get_head_list_exists_delete_round_trip() {
 }
 
 #[tokio::test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 async fn s3_wrong_secret_and_read_only_are_refused() {
     if !enabled() {
         return;
@@ -213,6 +217,7 @@ async fn s3_wrong_secret_and_read_only_are_refused() {
 // ------------------------------------------------------------------ Loki
 
 #[tokio::test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 async fn loki_query_finds_a_pushed_line_and_the_error_scan_flags_errors() {
     if !enabled() {
         return;
@@ -276,6 +281,7 @@ async fn loki_query_finds_a_pushed_line_and_the_error_scan_flags_errors() {
 // ------------------------------------------------------------------ Jaeger
 
 #[tokio::test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 async fn jaeger_finds_an_otlp_span_by_trace_id_and_by_service() {
     if !enabled() {
         return;
@@ -348,15 +354,14 @@ async fn jaeger_finds_an_otlp_span_by_trace_id_and_by_service() {
 // ------------------------------------------------------------------ OpenSearch (`full` profile)
 
 #[tokio::test]
+#[ignore = "needs the testenv stack with OpenSearch; run with FULL=1 scripts/test-services.sh test"]
 async fn opensearch_query_and_error_scan_over_indexed_documents() {
     if !enabled() {
         return;
     }
-    // Only in the heavy profile: `FULL=1 scripts/test-services.sh test`.
-    let Ok(os) = std::env::var("RIGEL_TEST_OPENSEARCH_URL") else {
-        eprintln!("skipped: RIGEL_TEST_OPENSEARCH_URL not set (FULL=1)");
-        return;
-    };
+    // Only in the heavy profile: `FULL=1 scripts/test-services.sh test` (which skips it otherwise).
+    let os = std::env::var("RIGEL_TEST_OPENSEARCH_URL")
+        .expect("set RIGEL_TEST_OPENSEARCH_URL (FULL=1 scripts/test-services.sh test)");
     let index = uniq("rigel-live-logs");
     let now_ms = nanos() / 1_000_000;
     let http = reqwest::Client::new();

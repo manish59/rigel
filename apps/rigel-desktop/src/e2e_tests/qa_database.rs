@@ -346,6 +346,7 @@ fn live_sql(cx: &mut TestAppContext, conn: &str, create: &str) {
 
 /// I2.1–I2.6 PostgreSQL.
 #[gpui::test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh exec cargo test -p rigel-desktop qa_ -- --ignored"]
 async fn qa_i2_live_postgres_engine_script(cx: &mut TestAppContext) {
     if !live("qa_i2_live_postgres_engine_script") {
         return;
@@ -359,6 +360,7 @@ async fn qa_i2_live_postgres_engine_script(cx: &mut TestAppContext) {
 
 /// I3.1–I3.6 MySQL.
 #[gpui::test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh exec cargo test -p rigel-desktop qa_ -- --ignored"]
 async fn qa_i3_live_mysql_engine_script(cx: &mut TestAppContext) {
     if !live("qa_i3_live_mysql_engine_script") {
         return;
@@ -372,6 +374,7 @@ async fn qa_i3_live_mysql_engine_script(cx: &mut TestAppContext) {
 
 /// I5.1–I5.6 SQL Server.
 #[gpui::test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh exec cargo test -p rigel-desktop qa_ -- --ignored"]
 async fn qa_i5_live_mssql_engine_script(cx: &mut TestAppContext) {
     if !live("qa_i5_live_mssql_engine_script") {
         return;
@@ -386,6 +389,7 @@ async fn qa_i5_live_mssql_engine_script(cx: &mut TestAppContext) {
 /// I2.7 / I3.7: a wrong password fails with the server's message, never the password.
 /// I2.8: a stopped server says it cannot reach it.
 #[gpui::test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh exec cargo test -p rigel-desktop qa_ -- --ignored"]
 async fn qa_i2_i3_live_wrong_password_and_down_fail_correctly(cx: &mut TestAppContext) {
     if !live("qa_i2_i3_live_wrong_password_and_down_fail_correctly") {
         return;
@@ -416,6 +420,7 @@ async fn qa_i2_i3_live_wrong_password_and_down_fail_correctly(cx: &mut TestAppCo
 
 /// I6.1–I6.4 MongoDB: find and aggregate through `SELECT {json}`, a write refused.
 #[gpui::test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh exec cargo test -p rigel-desktop qa_ -- --ignored"]
 async fn qa_i6_live_mongo_find_aggregate(cx: &mut TestAppContext) {
     if !live("qa_i6_live_mongo_find_aggregate") {
         return;
@@ -458,6 +463,7 @@ async fn qa_i6_live_mongo_find_aggregate(cx: &mut TestAppContext) {
 
 /// I7.1–I7.4 Redis: keys browser, GET / TTL commands, a write refused.
 #[gpui::test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh exec cargo test -p rigel-desktop qa_ -- --ignored"]
 async fn qa_i7_live_redis_keys_and_commands(cx: &mut TestAppContext) {
     if !live("qa_i7_live_redis_keys_and_commands") {
         return;
@@ -523,6 +529,7 @@ fn dynamo_create_table(port: u16, table: &str) {
 
 /// I8.1–I8.3 DynamoDB Local: scan with a filter, get_item, a missing table, a write refused.
 #[gpui::test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh exec cargo test -p rigel-desktop qa_ -- --ignored"]
 async fn qa_i8_live_dynamo_scan(cx: &mut TestAppContext) {
     if !live("qa_i8_live_dynamo_scan") {
         return;

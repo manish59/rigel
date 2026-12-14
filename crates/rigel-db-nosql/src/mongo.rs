@@ -531,13 +531,15 @@ mod tests {
 
     /// Docker-backed integration test: `RIGEL_DOCKER_TESTS=1 RIGEL_MONGO_URI=mongodb://127.0.0.1:27017`.
     #[tokio::test]
+    #[ignore = "needs MongoDB; run with scripts/test-services.sh test"]
     async fn live_roundtrip_when_docker_tests_enabled() {
-        let Ok(uri) = std::env::var("RIGEL_MONGO_URI") else {
-            return;
-        };
-        if std::env::var("RIGEL_DOCKER_TESTS").as_deref() != Ok("1") {
-            return;
-        }
+        let uri = std::env::var("RIGEL_MONGO_URI")
+            .expect("set RIGEL_MONGO_URI (scripts/test-services.sh test)");
+        assert_eq!(
+            std::env::var("RIGEL_DOCKER_TESTS").as_deref(),
+            Ok("1"),
+            "set RIGEL_DOCKER_TESTS=1"
+        );
         let m = Mongo::connect(&MongoConfig {
             uri,
             database: "rigel_test".into(),

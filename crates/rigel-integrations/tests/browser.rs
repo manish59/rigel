@@ -87,17 +87,21 @@ async fn serve_html(body: &'static str) -> String {
     url
 }
 
+/// Ignored by default; asked for, it fails (never passes unrun) without the variable or a
+/// browser (RIGEL-AUDIT-021, -056).
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Chrome, Chromium or Edge; run with RIGEL_TEST_BROWSER=1 cargo test -p rigel-integrations --test browser -- --ignored"]
 async fn drives_a_real_browser() {
-    if std::env::var("RIGEL_TEST_BROWSER").ok().as_deref() != Some("1") {
-        eprintln!("skipped: set RIGEL_TEST_BROWSER=1 to run the real-browser test");
-        return;
-    }
+    assert_eq!(
+        std::env::var("RIGEL_TEST_BROWSER").ok().as_deref(),
+        Some("1"),
+        "set RIGEL_TEST_BROWSER=1 to run the real-browser test"
+    );
     let cfg = rigel_integrations::config::BrowserConfig::default();
-    if rigel_integrations::browser::find_browser(&cfg).is_none() {
-        eprintln!("skipped: no Chrome, Chromium or Edge found");
-        return;
-    }
+    assert!(
+        rigel_integrations::browser::find_browser(&cfg).is_some(),
+        "no Chrome, Chromium or Edge found"
+    );
     let url = serve_html(
         "<html><head><title>Login</title></head><body><h1 id=t>Hello</h1>\
          <input id=email><button id=go onclick=\"document.getElementById('t').textContent='Welcome '+document.getElementById('email').value;localStorage.setItem('seen','1')\">Go</button></body></html>",

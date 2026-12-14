@@ -427,10 +427,10 @@ async fn kafka_publish_requests_are_built_and_encoded_without_a_broker() {
 
 /// Kafka produce against a live broker; opt in with `RIGEL_TEST_KAFKA=host:port`.
 #[tokio::test]
+#[ignore = "needs a Kafka broker; run with scripts/test-services.sh test"]
 async fn kafka_publish_against_a_live_broker_when_opted_in() {
-    let Ok(brokers) = std::env::var("RIGEL_TEST_KAFKA") else {
-        return;
-    };
+    let brokers = std::env::var("RIGEL_TEST_KAFKA")
+        .expect("set RIGEL_TEST_KAFKA=host:port (scripts/test-services.sh test)");
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("connections/messaging")).unwrap();
     std::fs::write(
