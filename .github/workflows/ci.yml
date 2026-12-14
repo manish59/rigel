@@ -73,13 +73,20 @@ jobs:
       - name: rigel-server tests against a real Postgres
         env:
           RIGEL_DOCKER_TESTS: "1"
-        run: cargo test -p rigel-server --locked --no-fail-fast 2>&1 | tee server-tests.log; test "${PIPESTATUS[0]}" -eq 0
         shell: bash
-      - name: No docker-gated test was skipped
+        run: cargo test -p rigel-server --locked --no-fail-fast -- --nocapture 2>&1 | tee server-tests.log
+      - name: The docker-gated tests really ran
+        # A gated test that skips still passes, so check for the skip note (printed with
+        # --nocapture) and that no fewer tests passed than on 2026-12-14 (237).
         shell: bash
         run: |
           if grep -q "skipping: set RIGEL_DOCKER_TESTS" server-tests.log; then
             echo "::error::docker-gated rigel-server tests were skipped"; exit 1
+          fi
+          passed=$(grep -E '^test result:' server-tests.log | awk '{s += $4} END {print s + 0}')
+          echo "rigel-server tests passed: $passed"
+          if [ "$passed" -lt 237 ]; then
+            echo "::error::only $passed rigel-server tests passed (expected at least 237)"; exit 1
           fi
 
   windows:
