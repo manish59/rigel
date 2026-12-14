@@ -90,9 +90,7 @@ impl AppView {
             .map_or(rigel_engine::Trust::Full, |w| w.trust.level());
         let (guard, secret_resolver, policy) = if preview {
             let resolver = (self.ws.is_some() && trust == rigel_engine::Trust::Full)
-                .then(|| crate::panels::safety::secrets::resolver().ok())
-                .flatten()
-                .map(|r| r as Arc<dyn rigel_engine::SecretResolver>);
+                .then(crate::panels::safety::secrets::send_resolver);
             (None, resolver, None)
         } else {
             // The policy must load before anything is sent: a broken one blocks the send.

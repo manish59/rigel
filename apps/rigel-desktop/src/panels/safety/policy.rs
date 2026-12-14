@@ -212,9 +212,7 @@ pub fn apply_run_safety(
         opts.guard = Some(g as Arc<dyn rigel_engine::single::SendGuard>);
     }
     if full {
-        opts.secret_resolver = super::secrets::resolver()
-            .ok()
-            .map(|r| r as Arc<dyn rigel_engine::SecretResolver>);
+        opts.secret_resolver = Some(super::secrets::send_resolver());
     }
     Ok(())
 }

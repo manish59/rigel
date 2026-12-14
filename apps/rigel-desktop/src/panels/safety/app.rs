@@ -92,9 +92,7 @@ impl AppView {
         let policy =
             (!loaded.policy.is_empty()).then(|| guard(loaded.policy, env, Some(name), approve));
         let resolver = if full {
-            super::secrets::resolver()
-                .ok()
-                .map(|r| r as Arc<dyn SecretResolver>)
+            Some(super::secrets::send_resolver())
         } else {
             None
         };
