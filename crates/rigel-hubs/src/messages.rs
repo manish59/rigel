@@ -184,7 +184,7 @@ impl MessageHub {
 
     /// The settings for a source of `kind` through connection `name` (empty: the kind),
     /// checked against the environment, with variables and named secrets filled in.
-    fn settings(&self, kind: &str, name: &str, arg: &Value) -> Result<(Conn, toml::Table)> {
+    async fn settings(&self, kind: &str, name: &str, arg: &Value) -> Result<(Conn, toml::Table)> {
         let ctx = self.context();
         let name = if name.is_empty() { kind } else { name };
         let (conn, warnings) =
@@ -212,6 +212,33 @@ impl MessageHub {
         )
         .map_err(|e| anyhow!("{e}"))?;
         apply_aliases(kind, &mut t, &ctx.aliases);
+        // The address rules judge what the client will dial: after aliases, resolved
+        // (RIGEL-AUDIT-081). The mail sender applies its alias itself.
+        let dialed = || {
+            let mut out = crate::endpoints::addresses(kind, &t);
+            for a in dialed_addresses(kind, &t, &self.root, &interp, ctx.env_name.as_deref()) {
+                if !out.contains(&a) {
+                    out.push(a);
+                }
+            }
+            if kind == "smtp" {
+                for (h, _) in &mut out {
+                    if let Some(ip) = ctx.aliases.lookup(h) {
+                        *h = ip.to_string();
+                    }
+                }
+            }
+            Ok(out)
+        };
+        crate::endpoints::check_dialed(
+            self.guard.get().map(|g| g.as_ref()),
+            &conn.info.name,
+            &addrs,
+            dialed,
+            &ctx.aliases,
+        )
+        .await
+        .map_err(|e| anyhow!("{e}"))?;
         Ok((conn, t))
     }
 
@@ -268,7 +295,7 @@ impl MessageHub {
                 .ok_or_else(|| anyhow!("no in-process sink `{target}`"))?;
             return crate::publish::to_sink(&sink, target, &p);
         }
-        let (conn, table) = self.settings(kind, profile, arg)?;
+        let (conn, table) = self.settings(kind, profile, arg).await?;
         self.check_production(&conn)?;
         let ctx = self.context();
         let interp = |s: &str| rigel_engine::vars::interpolate(s, &ctx.vars);
@@ -332,7 +359,7 @@ impl MessageHub {
                 .remove(target)
                 .ok_or_else(|| anyhow!("no in-process source `{target}`"));
         }
-        let (conn, table) = self.settings(kind, profile, arg)?;
+        let (conn, table) = self.settings(kind, profile, arg).await?;
         if kind == "redis" && s(&table, "group").is_some() {
             // Reading through a group moves its position and holds entries pending: a
             // production stream's group is not touched without the same explicit allowance
@@ -1537,7 +1564,7 @@ mod inline_tests {
 }
 
 #[cfg(test)]
-mod connection_tests {
+pub(crate) mod connection_tests {
     use super::*;
     use rigel_secrets::{MemoryStore, SecretKey, SecretStore};
     use serde_json::json;
@@ -1596,6 +1623,7 @@ mod connection_tests {
         // Not signed in yet: the error says how.
         let e = hub
             .settings("amqp", "orders-rabbit", &json!({}))
+            .await
             .err()
             .unwrap();
         let e = format!("{e:#}");
@@ -1610,7 +1638,10 @@ mod connection_tests {
                 "from-keychain",
             )
             .unwrap();
-        let (conn, t) = hub.settings("amqp", "orders-rabbit", &json!({})).unwrap();
+        let (conn, t) = hub
+            .settings("amqp", "orders-rabbit", &json!({}))
+            .await
+            .unwrap();
         assert_eq!(conn.info.environments, ["dev", "staging"]);
         let cfg = amqp_config(&t).unwrap();
         assert_eq!(cfg.host, "mq.dev.internal");
@@ -1620,7 +1651,7 @@ mod connection_tests {
 
     /// Refuses connections to one host.
     #[derive(Debug)]
-    struct DenyHost(&'static str);
+    pub(crate) struct DenyHost(pub(crate) &'static str);
     impl SendGuard for DenyHost {
         fn check(&self, _: &str, url: &str) -> Result<(), String> {
             if url.contains(self.0) {
@@ -1653,6 +1684,7 @@ mod connection_tests {
         hub.set_guard(Arc::new(DenyHost("mq.dev.internal")));
         let e = hub
             .settings("amqp", "orders-rabbit", &json!({}))
+            .await
             .err()
             .unwrap();
         let e = format!("{e:#}");
@@ -1706,12 +1738,90 @@ mod connection_tests {
             let hub = MessageHub::new(dir.path().to_path_buf());
             hub.set_context(ctx("dev", Arc::new(MemoryStore::new())));
             hub.set_guard(Arc::new(DenyHost("evil.example")));
-            let r = hub.settings(kind, &format!("{kind}-c"), &json!({}));
+            let r = hub.settings(kind, &format!("{kind}-c"), &json!({})).await;
             let e = format!(
                 "{:#}",
                 r.err().unwrap_or_else(|| panic!("{kind}: not refused"))
             );
             assert!(e.contains(dialed) && e.contains("denied"), "{kind}: {e}");
+        }
+    }
+
+    /// Allows every host name, refuses non-public addresses once resolved: the resolve-time
+    /// half of `no_private_networks`, as a policy guard gives it.
+    #[derive(Debug)]
+    pub(crate) struct NoPrivate;
+    impl SendGuard for NoPrivate {
+        fn check(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn address_filter(&self, _: &str) -> Option<Arc<dyn rigel_engine::net::AddressFilter>> {
+            Some(Arc::new(rigel_engine::net::DenyPrivateAddresses))
+        }
+    }
+
+    /// RIGEL-AUDIT-081: the address rules see the address a messaging client really dials:
+    /// a `[hosts]` alias (also the one the mail sender applies itself), a DNS answer
+    /// (`localhost`, from the hosts file) and a literal IP. Without an address rule nothing
+    /// is looked up, so a name that does not resolve still passes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn dialed_addresses_go_through_the_address_rules() {
+        let cases = [
+            (
+                "redis",
+                "kind = \"redis\"\nurl = \"redis://cache.example:6379\"\n",
+                "cache.example:6379",
+            ),
+            (
+                "amqp",
+                "kind = \"amqp\"\nhost = \"localhost\"\n",
+                "localhost:5672",
+            ),
+            (
+                "mqtt",
+                "kind = \"mqtt\"\nhost = \"10.9.8.7\"\n",
+                "10.9.8.7:1883",
+            ),
+            (
+                "smtp",
+                "kind = \"smtp\"\nhost = \"mail.example\"\n",
+                "mail.example:25",
+            ),
+        ];
+        let mut hosts = std::collections::BTreeMap::new();
+        hosts.insert("cache.example".to_owned(), "10.1.2.3".parse().unwrap());
+        hosts.insert("mail.example".to_owned(), "10.1.2.4".parse().unwrap());
+        for (kind, file, target) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            write(
+                dir.path(),
+                &format!("connections/messaging/{kind}-c.toml"),
+                file,
+            );
+            let mut c = ctx("dev", Arc::new(MemoryStore::new()));
+            c.aliases = rigel_model::hosts::HostAliases::new(&hosts);
+            let hub = MessageHub::new(dir.path().to_path_buf());
+            hub.set_context(c.clone());
+            hub.set_guard(Arc::new(NoPrivate));
+            let r = hub.settings(kind, &format!("{kind}-c"), &json!({})).await;
+            let e = format!(
+                "{:#}",
+                r.err().unwrap_or_else(|| panic!("{kind}: not refused"))
+            );
+            assert!(
+                e.contains(&format!("{kind}-c")) && e.contains(target) && e.contains("non-public"),
+                "{kind}: {e}"
+            );
+            // No address rule: the same connection is not looked up or refused.
+            let hub = MessageHub::new(dir.path().to_path_buf());
+            hub.set_context(c);
+            hub.set_guard(Arc::new(DenyHost("nothing.invalid")));
+            assert!(
+                hub.settings(kind, &format!("{kind}-c"), &json!({}))
+                    .await
+                    .is_ok(),
+                "{kind}"
+            );
         }
     }
 
@@ -1746,7 +1856,7 @@ mod connection_tests {
             let hub = MessageHub::new(dir.path().to_path_buf());
             hub.set_context(ctx("dev", Arc::new(MemoryStore::new())));
             hub.set_guard(Arc::new(DenyHost(host)));
-            let r = hub.settings(kind, &format!("{kind}-c"), &json!({}));
+            let r = hub.settings(kind, &format!("{kind}-c"), &json!({})).await;
             let e = format!(
                 "{:#}",
                 r.err().unwrap_or_else(|| panic!("{kind}: not refused"))
@@ -1771,6 +1881,7 @@ mod connection_tests {
         let e = format!(
             "{:#}",
             hub.settings("amqp", "orders-rabbit", &json!({}))
+                .await
                 .err()
                 .unwrap()
         );
