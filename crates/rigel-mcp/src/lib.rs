@@ -110,7 +110,24 @@ pub async fn resolve_bind(addr: &str, allow_remote: bool) -> Result<SocketAddr> 
 }
 
 /// Serve streamable HTTP on `addr` (bearer-protected) until Ctrl-C.
+/// Shortest bearer token `serve_http` accepts.
+pub const MIN_TOKEN_LEN: usize = 32;
+
+/// Refuse a bearer token that does not protect the endpoint: empty, containing whitespace
+/// (an empty token makes the expected header `Bearer `), or shorter than
+/// [`MIN_TOKEN_LEN`] characters (RIGEL-AUDIT-062).
+pub fn check_token(token: &str) -> Result<()> {
+    if token.chars().any(char::is_whitespace) || token.chars().count() < MIN_TOKEN_LEN {
+        anyhow::bail!(
+            "the --http bearer token must be at least {MIN_TOKEN_LEN} characters with no \
+             spaces (leave --token and RIGEL_MCP_TOKEN unset to generate one)"
+        );
+    }
+    Ok(())
+}
+
 pub async fn serve_http(cfg: McpConfig, addr: SocketAddr, token: String) -> Result<()> {
+    check_token(&token)?;
     let ct = CancellationToken::new();
     let router = http_router(cfg, token, ct.clone());
     let listener = tokio::net::TcpListener::bind(addr)
@@ -132,6 +149,22 @@ pub async fn serve_http(cfg: McpConfig, addr: SocketAddr, token: String) -> Resu
 #[cfg(test)]
 mod tests {
     use super::resolve_bind;
+
+    /// RIGEL-AUDIT-062: an empty, spaced or short token is refused before listening.
+    #[test]
+    fn weak_bearer_tokens_are_refused() {
+        let short = "x".repeat(31);
+        for bad in [
+            "",
+            " ",
+            "abc",
+            "a b c d e f g h i j k l m n o p q r s",
+            &short,
+        ] {
+            assert!(super::check_token(bad).is_err(), "{bad:?}");
+        }
+        assert!(super::check_token(&"x".repeat(32)).is_ok());
+    }
 
     #[tokio::test]
     async fn loopback_is_accepted() {

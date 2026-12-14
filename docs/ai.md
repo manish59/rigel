@@ -13,7 +13,7 @@ rigel mcp                          # the project found from the current folder (
 rigel mcp --trust-project          # same, trusted to run scripts and protocols
 rigel mcp ~/work/my-api            # stdio (default), one or more collections
 rigel mcp ~/work/shop --trust ~/work/shop   # a project root: every collection; trusted runs scripts and db/messages
-rigel mcp ~/work/my-api --http 127.0.0.1:8808 --token "$TOKEN"   # streamable HTTP, bearer-protected
+RIGEL_MCP_TOKEN="$TOKEN" rigel mcp ~/work/my-api --http 127.0.0.1:8808   # streamable HTTP, bearer-protected
 ```
 
 Claude Code / Claude Desktop (`.mcp.json`, or `claude_desktop_config.json`):
@@ -43,7 +43,8 @@ not pass `--token` / `RIGEL_MCP_TOKEN`). `--http` only listens on a loopback add
 (`127.0.0.1`, `::1`, `localhost`); `0.0.0.0`, `::` and LAN addresses are refused. To listen
 elsewhere pass `--allow-remote`: Rigel then prints a warning, because the transport is plain
 HTTP and the bearer token is the only protection (put TLS in front of it). Prefer
-`RIGEL_MCP_TOKEN` over `--token`, which shows in `ps`.
+`RIGEL_MCP_TOKEN` over `--token`, which shows in `ps`. A token you supply must be at least
+32 characters with no spaces; a shorter or empty one is refused (RIGEL-AUDIT-062).
 
 ## Tools
 

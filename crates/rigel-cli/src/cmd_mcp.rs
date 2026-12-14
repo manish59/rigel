@@ -781,6 +781,12 @@ pub async fn run(args: McpArgs) -> Result<bool> {
     match bind {
         None => rigel_mcp::serve_stdio(cfg).await?,
         Some(addr) => {
+            if args.token.is_some() {
+                eprintln!(
+                    "note: a --token on the command line is visible to other local users (ps); \
+                     prefer RIGEL_MCP_TOKEN"
+                );
+            }
             let token = args
                 .token
                 .or_else(|| std::env::var("RIGEL_MCP_TOKEN").ok())
