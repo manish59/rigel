@@ -604,6 +604,23 @@ mod tests {
         };
         assert!(e.contains("refused by policy"), "{e}");
     }
+
+    /// RIGEL-AUDIT-081: the key watch checks the address it dials (no `[hosts]` aliases
+    /// apply here): `localhost` passes a `deny_cidrs` rule by name but resolves to
+    /// loopback. Port 1 on this machine: nothing outside it is dialed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn key_snapshots_follow_the_address_rules() {
+        use crate::panels::safety::connect::tests::{DENY_LOCAL_CIDRS, address_rules};
+        let _ws = address_rules(DENY_LOCAL_CIDRS);
+        let mut f = Form::new(crate::panels::protocols::messaging::model::Source::Redis);
+        f.apply_connection(&"url = \"redis://localhost:1\"\n".parse().unwrap())
+            .unwrap();
+        let e = match snapshot(f, vec!["k*".into()]).await {
+            Err(e) => e,
+            Ok(_) => panic!("connected"),
+        };
+        assert!(e.contains("refused by policy"), "{e}");
+    }
     use serde_json::json;
 
     fn info(key: &str, kind: KeyKind, ttl: Ttl, value: &str) -> KeyInfo {

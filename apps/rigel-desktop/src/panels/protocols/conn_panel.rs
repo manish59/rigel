@@ -1039,7 +1039,8 @@ pub(crate) async fn test_table(
         "kafka" => {
             let profile =
                 rigel_stream::config::KafkaProfile::from_table(&t).map_err(|e| format!("{e:#}"))?;
-            let client = super::kafka::session::client(&profile, trusted)?;
+            let client =
+                super::kafka::session::client(profile, trusted, &Default::default()).await?;
             let info = super::kafka::session::cluster(client)
                 .await
                 .map_err(|e| e.to_string())??;
@@ -1070,7 +1071,7 @@ pub(crate) async fn test_table(
                 .and_then(|p| u16::try_from(p).ok())
                 .unwrap_or(default_port);
             // The policy's host rules before a login is tried (RIGEL-AUDIT-080).
-            crate::panels::safety::connect::check("smtp", &[(host.clone(), port)])?;
+            crate::panels::safety::connect::check_resolved("smtp", &[(host.clone(), port)]).await?;
             let mut cfg = rigel_messaging::smtp::SmtpConfig::new(host, port);
             cfg.security = security;
             cfg.username = st("username").filter(|u| !u.is_empty());
@@ -1100,7 +1101,7 @@ pub(crate) async fn test_table(
                 .rsplit_once(':')
                 .and_then(|(h, p)| Some((h.trim_matches(['[', ']']).to_owned(), p.parse().ok()?)))
                 .ok_or_else(|| format!("cannot read the host and port of `{url}`"))?;
-            crate::panels::safety::connect::check(&kind, &[target])?;
+            crate::panels::safety::connect::check_resolved(&kind, &[target]).await?;
             tokio::time::timeout(
                 std::time::Duration::from_secs(5),
                 tokio::net::TcpStream::connect(&addr),
@@ -1156,6 +1157,38 @@ mod connect_policy_tests {
                 e.contains("refused by policy") && e.contains("evil.example"),
                 "{kind}: {e}"
             );
+        }
+    }
+    /// RIGEL-AUDIT-081: Test checks the address each kind dials (no `[hosts]` aliases apply
+    /// here, so the host as configured, resolved): `localhost` passes a `deny_cidrs` rule by
+    /// name but resolves to loopback. A literal IP was already refused by name. Port 1 on
+    /// this machine: nothing outside it is dialed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn connection_tests_follow_the_address_rules() {
+        use crate::panels::safety::connect::tests::{DENY_LOCAL_CIDRS, address_rules};
+        let _ws = address_rules(DENY_LOCAL_CIDRS);
+        let table = |s: &str| s.parse::<toml::Table>().unwrap();
+        for host in ["localhost", "127.0.0.1"] {
+            let cases = [
+                ("smtp", format!("host = \"{host}\"\nport = 1\n")),
+                ("s3", format!("endpoint = \"http://{host}:1\"\n")),
+                ("redis", format!("url = \"redis://{host}:1\"\n")),
+                ("mqtt", format!("host = \"{host}\"\nport = 1\n")),
+                ("kafka", format!("brokers = \"{host}:1\"\n")),
+            ];
+            for (kind, t) in cases {
+                let r = tokio::time::timeout(
+                    std::time::Duration::from_secs(30),
+                    super::test_table(kind.into(), table(&t), true),
+                )
+                .await;
+                let e = match r {
+                    Ok(Err(e)) => e,
+                    Ok(Ok(m)) => panic!("{kind} {host}: {m}"),
+                    Err(_) => panic!("{kind} {host}: timed out dialing"),
+                };
+                assert!(e.contains("refused by policy"), "{kind} {host}: {e}");
+            }
         }
     }
 }

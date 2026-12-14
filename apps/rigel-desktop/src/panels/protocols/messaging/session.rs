@@ -124,10 +124,11 @@ async fn form_addresses(form: &Form) -> Result<Vec<(String, u16)>, String> {
     })
 }
 
-/// The policy's host rules before a connection opens, as for a send (RIGEL-AUDIT-080).
+/// The policy's host rules before a connection opens, as for a send (RIGEL-AUDIT-080), and
+/// its address rules on what the client dials (RIGEL-AUDIT-081; no `[hosts]` aliases here).
 pub(crate) async fn check_form(form: &Form) -> Result<(), String> {
     let addrs = form_addresses(form).await?;
-    crate::panels::safety::connect::check(form.source.name(), &addrs)
+    crate::panels::safety::connect::check_resolved(form.source.name(), &addrs).await
 }
 
 fn endpoint(form: &Form) -> Option<String> {
@@ -285,9 +286,11 @@ pub async fn publish(form: Form) -> Result<String, String> {
         }
         Source::Kafka => {
             let client = crate::panels::protocols::kafka::session::client(
-                &form.kafka_profile()?,
+                form.kafka_profile()?,
                 form.trusted,
-            )?;
+                &Default::default(),
+            )
+            .await?;
             let spec = rigel_stream::ProduceSpec {
                 destination: target.clone(),
                 key: None,
@@ -354,9 +357,11 @@ pub async fn test_connect(form: Form) -> Result<String, String> {
         }
         Source::Kafka => {
             let client = crate::panels::protocols::kafka::session::client(
-                &form.kafka_profile()?,
+                form.kafka_profile()?,
                 form.trusted,
-            )?;
+                &Default::default(),
+            )
+            .await?;
             client.cluster().await.map_err(err)?;
             ok("Kafka")
         }
@@ -535,9 +540,11 @@ async fn subscribe_inner(
         }
         Source::Kafka => {
             let client = crate::panels::protocols::kafka::session::client(
-                &form.kafka_profile()?,
+                form.kafka_profile()?,
                 form.trusted,
-            )?;
+                &Default::default(),
+            )
+            .await?;
             let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let tx = ev.clone();
             let pipeline = rigel_stream::pipeline::Pipeline {
