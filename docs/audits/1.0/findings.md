@@ -76,6 +76,12 @@ Consolidated from the independent reviews in [`reviews/`](reviews/) (commit `326
 | RIGEL-AUDIT-068 | P4 | The install script trusts same-origin SHA256SUMS only and is not wrapped against truncated curl\|sh | scripts/install.sh, scripts/install.ps1 | [security-06](reviews/security.md) | Reviewer: Verified |
 | RIGEL-AUDIT-069 | P4 | Weak negative assertions are pervasive: 507 assert!(x.is_err()) with no error kind | workspace (clusters in rigel-stream registry.rs, desktop … | [tests-13](reviews/tests.md) | Reviewer: Verified |
 | RIGEL-AUDIT-070 | P4 | Platform text imprecise about ARM (Windows 10 on ARM, untested Linux arm64) | README platform table | [claims-11](reviews/claims.md) | Reviewer: Suspected |
+| RIGEL-AUDIT-071 | P2 | OAuth 2.0 token fetch in runs bypasses the send guard (policy deny_hosts) in CLI and desktop: `build_http` fetches before `guarded_send`, `AuthContext` has no guard | crates/rigel-engine/src/prepared.rs, single.rs | Fix re-review (2026-12-14) | Open (MCP side fixed in `9567678b`) |
+| RIGEL-AUDIT-072 | P2 | MCP: database, messaging, gRPC/WebSocket items and `test_connection` are not held to the session-start hosts; saved connection credentials can be retargeted | crates/rigel-mcp/src/server.rs (`check_op`, `test_connection`) | Fix re-review (2026-12-14) | Open |
+| RIGEL-AUDIT-073 | P3 | MCP behaviour change from the 003 fix: without `allowed_hosts`, script sends, redirects to another origin and run-time URLs in saved-request runs are refused (documented; workaround: `allowed_hosts`) | crates/rigel-mcp/src/server.rs | Fix re-review (2026-12-14) | Accepted risk, documented in SECURITY.md and docs/ai.md |
+| RIGEL-AUDIT-074 | P3 | Desktop runs refuse "confirm" policy rules instead of asking (no approval UI in run panels) | apps/rigel-desktop/src/panels/safety/policy.rs | Fix re-review (2026-12-14) | Open (fails closed) |
+| RIGEL-AUDIT-075 | P4 | Desktop runs: a secret resolver that cannot start is swallowed; references go out as written with no notice | apps/rigel-desktop/src/panels/safety/policy.rs | Fix re-review (2026-12-14) | Open |
+| RIGEL-AUDIT-076 | P4 | Evidence: the latest sign-step log line (who, at, detail) is not covered by the history and can be edited and re-sealed; the evidence's manual record still binds the tester | crates/rigel-assure/src/protocol.rs | Fix re-review (2026-12-14) | Open |
 
 ## P0/P1 detail
 
@@ -90,6 +96,7 @@ Consolidated from the independent reviews in [`reviews/`](reviews/) (commit `326
 - **Fix:** `panels/safety/policy.rs` `apply_run_safety`, called by Runs (`runs/exec.rs`), the Runner (`runner/mod.rs`) and Load (`load/mod.rs`) before the hubs attach.
 - **Residual risk:** the Runner and Load are covered by the shared helper but have no surface-level test; the desktop still fails open on an *invalid collection* policy file (RIGEL-AUDIT for architecture-02, P2); a Confirm rule blocks runs (no approval UI in run panels) — fails closed.
 - **Status:** Fixed in `1425f8ec`
+- **Re-review (independent agent, 2026-12-14):** gaps found and fixed in `e977e5d0` (Runner tests mode, prove (desktop and CLI) and traffic Record); remaining gaps filed as RIGEL-AUDIT-071..076.
 
 ### RIGEL-AUDIT-002 (dependencies-01) — Shipped binaries carry no third-party license notices; statically linked LGPL-3.0 malachite is still an open owner decision
 
@@ -113,6 +120,7 @@ Consolidated from the independent reviews in [`reviews/`](reviews/) (commit `326
 - **Fix:** saved requests (`send_one`) and the run guard (`McpGuard.hosts`) are held to the session-start host baseline when the project existed at session start and no `allowed_hosts` policy decides hosts. One-off sends unchanged.
 - **Residual risk:** projects created during the session have no baseline; `run_protocol` is person-approved and not held to it; `create_connection` host changes for DB/broker connections are not covered (DB hosts are not HTTP origins).
 - **Status:** Fixed in `8b769291`
+- **Re-review (independent agent, 2026-12-14):** gaps found and fixed in `9567678b` (OAuth endpoints and personal overlays); remaining gaps filed as RIGEL-AUDIT-071..076.
 
 ### RIGEL-AUDIT-004 (mcp-02) — 'Production stays read-only' is false for HTTP writes, including in consent prompts and the --allow-agent-writes help
 
@@ -134,6 +142,7 @@ Consolidated from the independent reviews in [`reviews/`](reviews/) (commit `326
 - **Regression guard:** CI job `server-postgres` runs them and fails if any printed the skip note (replayed locally).
 - **Residual risk:** the job has not run on GitHub yet (needs a push); the other ~66 env-gated live tests (tests-02, P2) are still not run in CI.
 - **Status:** Fixed in `78d03afc` (pending first CI run)
+- **Re-review (independent agent, 2026-12-14):** gaps found and fixed in `b6b5c1f4` (skip check made effective); remaining gaps filed as RIGEL-AUDIT-071..076.
 
 ### RIGEL-AUDIT-006 (validation-01) — sign-step re-seals a rewritten folder and changes the fingerprint with no chain to the run
 
@@ -146,4 +155,5 @@ Consolidated from the independent reviews in [`reviews/`](reviews/) (commit `326
 - **Fix:** `sign_step` keeps `history/NNN-SHA256SUMS` and `history/NNN-evidence.json` and logs `prev_fingerprint` and `step`; `verify` replays the chain and reports `run_fingerprint`. `docs/validation.md` updated.
 - **Residual risk:** someone with write access can still rewrite the results before the run-time fingerprint is recorded anywhere, or change manual records they signed themselves; no signatures (detached keys) or WORM storage. Folders signed before the fix have no history. `VerifyReport` gained public fields (additive).
 - **Status:** Fixed in `50da57f8`
+- **Re-review (independent agent, 2026-12-14):** gaps found and fixed in `1f9ae1eb` (report.html tie, downgrade refusal, cleanup on failure); remaining gaps filed as RIGEL-AUDIT-071..076.
 
