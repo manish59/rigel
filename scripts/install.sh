@@ -11,13 +11,22 @@
 #   ./scripts/install.sh --from-source --deps        also install missing system packages
 #   ./scripts/install.sh --from-source --no-python   build without the Python script engine
 #   ./scripts/install.sh --check            check prerequisites only
+#   ... | sh -s -- --with-mcp               also connect Rigel's MCP server to the AI assistants
+#                                           found (Claude Code, Codex, Cursor, ...) without asking
+#   ... | sh -s -- --no-mcp                 never offer to connect AI assistants
 #
 # Default: the prebuilt release from GitHub. Every download is checked against the release's
 # SHA256SUMS before anything is installed; a mismatch stops the install. Files downloaded
 # by curl carry no quarantine flag, so the unsigned beta opens without a Gatekeeper prompt.
 # Environment: RIGEL_VERSION, RIGEL_CHANNEL (stable|beta), RIGEL_REPO,
 # RIGEL_RELEASE_BASE_URL (download from here instead of GitHub; needs RIGEL_VERSION),
-# RIGEL_BIN_DIR, RIGEL_APP_DIR, RIGEL_RUST_DIR.
+# RIGEL_BIN_DIR, RIGEL_APP_DIR, RIGEL_RUST_DIR, RIGEL_WITH_MCP=1, RIGEL_NO_MCP=1.
+#
+# AI assistants: after installing, the script looks for installed assistants. If it finds any
+# and a terminal is available (also when piped from curl), it asks once whether to add Rigel's
+# MCP server to their user-level config (`rigel mcp install --client all --scope user --write`).
+# Without a terminal it only prints that command. It never trusts a project and never lets the
+# agent write without asking; `--uninstall` removes the entries again.
 #
 # From source: if the installed Rust is missing or older than the workspace needs, a private
 # toolchain is downloaded into ~/.local/share/rigel/rust (RIGEL_RUST_DIR) and used only for
@@ -36,6 +45,9 @@ version="${RIGEL_VERSION:-}"
 channel="${RIGEL_CHANNEL:-stable}"
 base_url="${RIGEL_RELEASE_BASE_URL:-}"
 deps=0 python=1 uninstall=0 check=0 from_source=0 cli_only=0
+with_mcp=0 no_mcp=0
+[ "${RIGEL_WITH_MCP:-0}" = 1 ] && with_mcp=1
+[ "${RIGEL_NO_MCP:-0}" = 1 ] && no_mcp=1
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -49,7 +61,9 @@ while [ $# -gt 0 ]; do
     --no-python) python=0 ;;
     --uninstall) uninstall=1 ;;
     --check) check=1 ;;
-    -h|--help) sed -n '2,28p' "$0" 2>/dev/null || echo "see https://github.com/$repo/blob/main/scripts/install.sh"; exit 0 ;;
+    --with-mcp) with_mcp=1 ;;
+    --no-mcp) no_mcp=1 ;;
+    -h|--help) sed -n '2,40p' "$0" 2>/dev/null || echo "see https://github.com/$repo/blob/main/scripts/install.sh"; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -63,6 +77,11 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "this installer needs \`$1\`"; }
 
 if [ "$uninstall" = 1 ]; then
+  # Disconnect the AI assistants first (best effort): the command needs the binary.
+  if [ -x "$bin_dir/rigel" ]; then
+    "$bin_dir/rigel" mcp uninstall --client all --scope user --write || \
+      say "Could not remove Rigel from every AI assistant config; check them by hand."
+  fi
   rm -f "$bin_dir/rigel" "$bin_dir/rigel-desktop"
   rm -rf "$app_dir/Rigel.app"
   rm -f "$share/applications/dev.rigel.Rigel.desktop"
@@ -98,6 +117,45 @@ path_note() {
     *) say "Note: $bin_dir is not on your PATH. Add it to your shell profile:"
        echo "  export PATH=\"$bin_dir:\$PATH\"" ;;
   esac
+}
+
+# Offers to add Rigel's MCP server to the AI assistants found on this machine.
+mcp_connect() {
+  if [ "$no_mcp" = 1 ] || [ ! -x "$bin_dir/rigel" ]; then return 0; fi
+  found=$("$bin_dir/rigel" mcp status --porcelain 2>/dev/null) || return 0
+  todo=$(printf '%s\n' "$found" | awk -F'\t' '$3=="not-connected"{print $2}')
+  [ -n "$todo" ] || return 0
+  names=$(printf '%s\n' "$todo" | paste -sd, - | sed 's/,/, /g')
+  cmd="rigel mcp install --client all --scope user --write"
+  # As root (sudo) the files would end up owned by root in someone's home: never edit them.
+  if [ "$(id -u)" = 0 ]; then
+    say "Found AI assistants ($names). Run this as your normal user (not root) to connect them: $cmd"
+    return 0
+  fi
+  # CI has nobody to ask: only an explicit --with-mcp connects.
+  if [ "$with_mcp" != 1 ] && [ -n "${CI:-}" ]; then
+    say "Found AI assistants ($names). To connect Rigel's MCP server to them, run: $cmd"
+    return 0
+  fi
+  answer=y
+  if [ "$with_mcp" != 1 ]; then
+    # Piped from curl, stdin is the script: ask on the terminal instead, if there is one.
+    if [ -t 0 ]; then tty=/dev/stdin
+    elif ( : </dev/tty ) 2>/dev/null; then tty=/dev/tty
+    else tty=""; fi
+    if [ -z "$tty" ]; then
+      say "Found AI assistants ($names). To connect Rigel's MCP server to them, run: $cmd"
+      return 0
+    fi
+    printf 'Connect Rigel to %s? [Y/n] ' "$names" >&2
+    read -r answer <"$tty" || answer=n
+  fi
+  case "$answer" in
+    ""|y|Y|yes|YES|Yes) ;;
+    *) say "Skipped. To connect later, run: $cmd"; return 0 ;;
+  esac
+  "$bin_dir/rigel" mcp install --client all --scope user --write \
+    || say "Could not connect every assistant. Run \`$cmd\` to see why."
 }
 
 # =================================================================== prebuilt
@@ -196,6 +254,7 @@ Build from a checkout instead: git clone https://github.com/$repo && cd rigel &&
     fi
   fi
   path_note
+  mcp_connect
   say "Done. Run \`rigel --help\`$( [ "$cli_only" = 0 ] && echo ', or open Rigel from your applications')."
   exit 0
 fi
@@ -301,4 +360,5 @@ esac
 
 say "Installed the CLI: $bin_dir/rigel"
 path_note
+mcp_connect
 say "Update later with: git pull && ./scripts/install.sh --from-source"

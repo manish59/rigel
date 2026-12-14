@@ -34,6 +34,17 @@ impl MskIamProvider {
         })
     }
 
+    /// A provider with fixed credentials (tests).
+    #[cfg(test)]
+    pub(crate) fn for_test(region: &str, secret_key: &str) -> Self {
+        Self {
+            region: region.to_owned(),
+            access_key: "AKIDEXAMPLE".into(),
+            secret_key: secret_key.to_owned(),
+            session_token: None,
+        }
+    }
+
     /// Builds the token for the given epoch-seconds instant.
     pub fn token_at(&self, now_secs: u64) -> String {
         let (date, stamp) = amz_times(now_secs);
@@ -81,6 +92,18 @@ impl MskIamProvider {
 }
 
 impl TokenProvider for MskIamProvider {
+    fn fingerprint(&self) -> u64 {
+        let profile = std::env::var("AWS_PROFILE").unwrap_or_default();
+        crate::config::hash_of(&[
+            "msk",
+            &self.region,
+            &self.access_key,
+            &self.secret_key,
+            self.session_token.as_deref().unwrap_or(""),
+            &profile,
+        ])
+    }
+
     fn token(&self) -> Result<OAuthTokenData> {
         let now = now_ms();
         Ok(OAuthTokenData {

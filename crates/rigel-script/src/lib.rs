@@ -7,6 +7,7 @@
 //! same object, see [`api_name`]). A Python engine only needs to do the same.
 
 pub mod api_name;
+pub mod call_info;
 pub mod codefirst;
 pub mod js;
 pub mod otp;

@@ -27,6 +27,8 @@ struct Open {
     db: Database,
     kind: String,
     key: PoolKey,
+    /// Project and environment the connection belongs to (see [`crate::pool_scope`]).
+    scope: String,
     /// Fingerprint of the aliases the connection was opened under.
     aliases: String,
     /// A script ran a statement that changes session state (BEGIN, SET, ...): not reusable.
@@ -41,7 +43,8 @@ const RECHECK_AFTER: Duration = Duration::from_secs(5);
 const PING_TIMEOUT: Duration = Duration::from_secs(5);
 /// Idle pooled connections older than this are closed.
 const POOL_IDLE: Duration = Duration::from_secs(600);
-/// Most idle connections kept per connection, and in the whole pool.
+/// Most idle connections kept per key (one connection name under one set of resolved
+/// settings): 4; and in the whole pool: 16.
 const POOL_PER_KEY: usize = 4;
 const POOL_TOTAL: usize = 16;
 /// Longest a close may take before the connection is abandoned.
@@ -50,12 +53,29 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 /// A pooled connection and when it went idle.
 type IdleConn = (Arc<Open>, Instant);
 
-/// Kinds whose session can be reset to a clean state: only Postgres. SQLite is cheap to
-/// open (and a stale transaction would keep its file locked); MySQL cannot be reset
-/// (`FOREIGN_KEY_CHECKS`, user variables and named locks survive a rollback); the rest
-/// have no session to clean. Those are closed after a run.
+/// Kinds a finished run may leave in the pool. Postgres is reset to a clean session
+/// (`reset`); MySQL/MariaDB cannot be fully reset (`FOREIGN_KEY_CHECKS`, user variables and
+/// named locks survive a rollback), so one that ran anything touching session state is
+/// dropped (`changes_session`) and the rest only needs its transaction rolled back.
+/// MongoDB, DynamoDB and Redis connections hold no session a script can reach: their calls
+/// are stateless, and a raw statement (the only way to change state) marks the connection
+/// dirty. SQLite is cheap to open (and a stale transaction would keep its file locked) and
+/// SQL Server keeps temp tables (`#t`) and session options that cannot be detected
+/// reliably: those are closed after a run.
 fn poolable(kind: &str) -> bool {
-    kind == "postgres"
+    matches!(
+        kind,
+        "postgres" | "mysql" | "mariadb" | "mongodb" | "dynamodb" | "redis"
+    )
+}
+
+/// Kinds reached through `rigel-db-nosql`.
+fn is_nosql(kind: &str) -> bool {
+    matches!(kind, "mongodb" | "dynamodb" | "redis")
+}
+
+fn is_mysql(kind: &str) -> bool {
+    matches!(kind, "mysql" | "mariadb")
 }
 
 /// `sql` without `-- line` and `/* block */` comments. Comment markers inside `'…'` and
@@ -149,9 +169,139 @@ fn has_word(text: &str, word: &str) -> bool {
         .any(|w| w == word)
 }
 
+/// Whether a MySQL/MariaDB connection that ran `sql` is still safe to hand to another run.
+/// An allow-list, so anything not understood closes the connection:
+///
+/// - every statement starts with a plain read or write keyword (`select`, `insert`,
+///   `update`, `delete`, `replace`, `with`, `show`, `describe`/`desc`, `explain`, `values`,
+///   `table`);
+/// - no user variable (`@x`, outside quotes; `@@system` reads are fine) and no named-lock
+///   function;
+/// - no executable comment (`/*! ... */`, `/*M! ... */`: the server runs their content),
+///   checked on the raw text before comments are removed;
+/// - comments (`/* */`, `#`, `-- `) are skipped, quotes are honoured (backslash escapes and
+///   doubled quotes), and an unterminated quote or comment is refused.
+///
+/// What cannot be seen from the text stays undetected: a stored function or trigger that
+/// sets session state or takes a lock.
+fn mysql_reusable(sql: &str) -> bool {
+    if sql.contains("/*!") || sql.contains("/*M!") {
+        return false;
+    }
+    let cs: Vec<char> = sql.chars().collect();
+    let mut i = 0;
+    // The statement being read, with literals blanked.
+    let mut st = String::new();
+    let mut ok = true;
+    let finish = |st: &mut String| {
+        let t = st
+            .trim()
+            .trim_start_matches('(')
+            .trim_start()
+            .to_ascii_lowercase();
+        let first: String = t
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        let allowed = first.is_empty()
+            || matches!(
+                first.as_str(),
+                "select"
+                    | "insert"
+                    | "update"
+                    | "delete"
+                    | "replace"
+                    | "with"
+                    | "show"
+                    | "describe"
+                    | "desc"
+                    | "explain"
+                    | "values"
+                    | "table"
+            );
+        let locks = has_word(&t, "get_lock")
+            || has_word(&t, "release_lock")
+            || has_word(&t, "release_all_locks");
+        let b = t.as_bytes();
+        let user_var = b.iter().enumerate().any(|(k, c)| {
+            *c == b'@' && b.get(k + 1) != Some(&b'@') && (k == 0 || b[k - 1] != b'@')
+        });
+        st.clear();
+        allowed && !locks && !user_var
+    };
+    while i < cs.len() {
+        let c = cs[i];
+        let next = cs.get(i + 1).copied();
+        match (c, next) {
+            ('#', _) => {
+                while i < cs.len() && cs[i] != '\n' {
+                    i += 1;
+                }
+            }
+            ('-', Some('-'))
+                if cs
+                    .get(i + 2)
+                    .is_none_or(|x| x.is_whitespace() || x.is_control()) =>
+            {
+                while i < cs.len() && cs[i] != '\n' {
+                    i += 1;
+                }
+            }
+            ('/', Some('*')) => {
+                i += 2;
+                while i < cs.len() && !(cs[i] == '*' && cs.get(i + 1) == Some(&'/')) {
+                    i += 1;
+                }
+                if i >= cs.len() {
+                    return false;
+                }
+                i += 2;
+                st.push(' ');
+            }
+            ('\'' | '"' | '`', _) => {
+                st.push(c);
+                i += 1;
+                let mut closed = false;
+                while i < cs.len() {
+                    let ch = cs[i];
+                    i += 1;
+                    if ch == '\\' && c != '`' {
+                        i += 1;
+                    } else if ch == c {
+                        if cs.get(i) == Some(&c) {
+                            i += 1;
+                        } else {
+                            closed = true;
+                            break;
+                        }
+                    }
+                }
+                if !closed {
+                    return false;
+                }
+                st.push(c);
+            }
+            (';', _) => {
+                ok &= finish(&mut st);
+                i += 1;
+            }
+            _ => {
+                st.push(c);
+                i += 1;
+            }
+        }
+    }
+    ok &= finish(&mut st);
+    ok
+}
+
 /// Whether `sql` may change the session (transactions, SET, temp objects, ...): a
-/// connection that ran one is dropped, not reused.
-fn changes_session(sql: &str) -> bool {
+/// connection that ran one is dropped, not reused. MySQL is judged by an allow-list
+/// ([`mysql_reusable`]); the other kinds by the statements they must not run.
+fn changes_session(sql: &str, kind: &str) -> bool {
+    if is_mysql(kind) {
+        return !mysql_reusable(sql);
+    }
     let sql = strip_comments(sql);
     sql.split(';').any(|st| {
         let st = st.trim_start().to_ascii_lowercase();
@@ -190,6 +340,8 @@ fn changes_session(sql: &str) -> bool {
 #[derive(Default)]
 pub struct DbPool {
     idle: std::sync::Mutex<HashMap<PoolKey, Vec<IdleConn>>>,
+    opened: std::sync::atomic::AtomicU64,
+    reused: std::sync::atomic::AtomicU64,
 }
 
 impl DbPool {
@@ -282,6 +434,70 @@ impl DbPool {
             while set.join_next().await.is_some() {}
         })
         .await;
+    }
+
+    /// Close every idle connection whose project or environment is not `scope` (a project or
+    /// environment switch). Leased connections are not touched.
+    /// Idle connections past their limit are closed too.
+    pub async fn evict_other_than(&self, scope: &str) {
+        self.evict_where(|o, at| o.scope == scope && at.elapsed() < POOL_IDLE)
+            .await;
+    }
+
+    /// Close the idle connections past their idle limit (the desktop calls this on a timer,
+    /// so nothing stays open long after the last run).
+    pub async fn sweep(&self) {
+        self.evict_where(|_, at| at.elapsed() < POOL_IDLE).await;
+    }
+
+    /// Close every idle connection `keep` refuses.
+    async fn evict_where(&self, keep: impl Fn(&Open, Instant) -> bool) {
+        let gone: Vec<Arc<Open>> = self
+            .idle
+            .lock()
+            .map(|mut m| {
+                let mut gone = Vec::new();
+                m.retain(|_, v| {
+                    let (keep, out): (Vec<_>, Vec<_>) = std::mem::take(v)
+                        .into_iter()
+                        .partition(|(o, at)| keep(o, *at));
+                    gone.extend(out.into_iter().map(|(o, _)| o));
+                    *v = keep;
+                    !v.is_empty()
+                });
+                gone
+            })
+            .unwrap_or_default();
+        let mut set = tokio::task::JoinSet::new();
+        for o in gone {
+            set.spawn(async move { o.db.close().await });
+        }
+        let _ = tokio::time::timeout(CLOSE_TIMEOUT, async {
+            while set.join_next().await.is_some() {}
+        })
+        .await;
+    }
+
+    /// Make every idle connection look `by` older (tests of the idle limit).
+    #[cfg(test)]
+    fn age_all(&self, by: Duration) {
+        if let Ok(mut m) = self.idle.lock() {
+            for v in m.values_mut() {
+                for (_, at) in v.iter_mut() {
+                    *at = at.checked_sub(by).unwrap_or(*at);
+                }
+            }
+        }
+    }
+
+    /// How many times a call had to open a connection.
+    pub fn opened(&self) -> u64 {
+        self.opened.load(Ordering::Relaxed)
+    }
+
+    /// How many times a call took a connection an earlier run left.
+    pub fn reused(&self) -> u64 {
+        self.reused.load(Ordering::Relaxed)
     }
 
     /// How many idle connections are held.
@@ -464,6 +680,7 @@ impl DbHub {
         }
         if let Some(c) = conns.get(name) {
             if c.aliases == alias_fp {
+                crate::timing::note(Duration::ZERO, true);
                 return Ok(c.clone());
             }
             // Opened under other aliases: close it and connect again.
@@ -507,6 +724,8 @@ impl DbHub {
                 }
                 let Some(c) = got else { break };
                 if self.alive(&c).await {
+                    pool.reused.fetch_add(1, Ordering::Relaxed);
+                    crate::timing::note(Duration::ZERO, true);
                     conns.insert(name.to_owned(), c.clone());
                     return Ok(c);
                 }
@@ -524,12 +743,18 @@ impl DbHub {
             env_is_production: self.production,
             confirm,
         };
+        let started = Instant::now();
         let db = Database::open(&self.registry, &spec, policy)
             .await
             .map_err(|e| e.to_string())?;
+        crate::timing::note(started.elapsed(), false);
+        if let Some(pool) = self.pool.get() {
+            pool.opened.fetch_add(1, Ordering::Relaxed);
+        }
         let open = Arc::new(Open {
             db,
             kind: canonical_kind(&spec.kind),
+            scope: crate::pool_scope(&self.root, self.env_name.as_deref()),
             key,
             aliases: alias_fp,
             dirty: AtomicBool::new(false),
@@ -573,6 +798,17 @@ impl DbHub {
     /// connection and would fail on the next run with "prepared statement does not exist".
     /// The read-only startup setting survives `RESET ALL`.
     async fn reset(c: &Open) -> bool {
+        if is_nosql(&c.kind) {
+            // Nothing to clean: calls on these connections hold no session state.
+            return true;
+        }
+        if is_mysql(&c.kind) {
+            // What a script may have left is caught by `changes_session`; end any
+            // transaction the driver still holds.
+            return tokio::time::timeout(PING_TIMEOUT, c.db.raw().execute("ROLLBACK", &[]))
+                .await
+                .is_ok_and(|r| r.is_ok());
+        }
         const STEPS: [&str; 8] = [
             "ROLLBACK",
             "CLOSE ALL",
@@ -662,7 +898,7 @@ impl DbHub {
                 {
                     self.guard_write(&conn)?;
                 }
-                if changes_session(&sql) {
+                if changes_session(&sql, &open.kind) || is_nosql(&open.kind) {
                     open.dirty.store(true, Ordering::Relaxed);
                 }
                 let params = to_params(arg.get("params"))?;
@@ -851,7 +1087,11 @@ fn unwrap_value(row: Value) -> Value {
 
 impl DbService for DbHub {
     fn call(&self, arg: Value, timeout: Duration) -> Result<Value, String> {
-        self.handle.block_on(self.run(arg, timeout))
+        let (out, note) = self
+            .handle
+            .block_on(crate::timing::scoped(self.run(arg, timeout)));
+        rigel_script::call_info::set(note);
+        out
     }
 }
 
@@ -949,6 +1189,7 @@ mod tests {
     /// A "postgres" driver that counts connects and records every statement run on the
     /// raw connection; its connections answer pings while `alive` is set.
     struct Fake {
+        kind: &'static str,
         connects: Arc<AtomicUsize>,
         alive: Arc<AtomicBool>,
         log: Arc<std::sync::Mutex<Vec<String>>>,
@@ -963,7 +1204,7 @@ mod tests {
 
     impl DbDriver for Fake {
         fn kind(&self) -> &'static str {
-            "postgres"
+            self.kind
         }
         fn connect<'a>(
             &'a self,
@@ -1036,6 +1277,11 @@ mod tests {
 
     impl Rig {
         fn new(file: &str) -> Self {
+            Self::of("postgres", file)
+        }
+
+        /// A rig whose fake driver is of `kind`.
+        fn of(kind: &'static str, file: &str) -> Self {
             let dir = tempfile::tempdir().unwrap();
             std::fs::create_dir_all(dir.path().join("connections/databases")).unwrap();
             std::fs::write(dir.path().join("connections/databases/d.toml"), file).unwrap();
@@ -1045,6 +1291,7 @@ mod tests {
             let hang_close = Arc::new(AtomicBool::new(false));
             let mut registry = Registry::new();
             registry.register(Arc::new(Fake {
+                kind,
                 connects: connects.clone(),
                 alive: alive.clone(),
                 log: log.clone(),
@@ -1222,6 +1469,243 @@ mod tests {
         assert_eq!(v1.resolve("h"), Some("one"));
     }
 
+    /// A rig whose connection file is `kind` with writes allowed (so `exec` runs).
+    fn rig_of(kind: &'static str) -> Rig {
+        Rig::of(
+            kind,
+            &format!("kind = \"{kind}\"\nhost = \"h\"\nallow_writes = true\n"),
+        )
+    }
+
+    async fn exec(hub: &DbHub, sql: &str) {
+        hub.run(
+            json!({"conn": "d", "op": "exec", "sql": sql}),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mysql_is_reused_after_a_rollback() {
+        let rig = rig_of("mysql");
+        let a = rig.hub(None, Default::default());
+        exec(&a, "insert into t values ('a@b.com', @@version)").await;
+        a.close_all().await;
+        assert_eq!(rig.pool.idle_count(), 1);
+        assert!(rig.log.lock().unwrap().iter().any(|q| q == "ROLLBACK"));
+        rig.hub(None, Default::default()).open("d").await.unwrap();
+        assert_eq!(rig.connects(), 1);
+        assert_eq!((rig.pool.opened(), rig.pool.reused()), (1, 1));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_mysql_connection_with_user_variables_or_locks_is_dropped() {
+        for sql in [
+            "select @a := 1",
+            "select 1 into @x",
+            "select get_lock('k', 1)",
+            "set foreign_key_checks = 0",
+            "start transaction",
+        ] {
+            let rig = rig_of("mysql");
+            let a = rig.hub(None, Default::default());
+            exec(&a, sql).await;
+            a.close_all().await;
+            assert_eq!(rig.pool.idle_count(), 0, "{sql}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn document_and_key_value_stores_are_reused_unless_a_raw_statement_ran() {
+        for kind in ["mongodb", "dynamodb", "redis"] {
+            let rig = rig_of(kind);
+            let a = rig.hub(None, Default::default());
+            a.open("d").await.unwrap();
+            a.close_all().await;
+            assert_eq!(rig.pool.idle_count(), 1, "{kind}");
+            let b = rig.hub(None, Default::default());
+            b.open("d").await.unwrap();
+            assert_eq!(rig.connects(), 1, "{kind}");
+            exec(&b, "anything").await;
+            b.close_all().await;
+            assert_eq!(
+                rig.pool.idle_count(),
+                0,
+                "{kind}: a raw statement may change state"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sqlite_and_sql_server_are_closed_after_a_run() {
+        for kind in ["sqlite", "mssql"] {
+            let rig = rig_of(kind);
+            let a = rig.hub(None, Default::default());
+            a.open("d").await.unwrap();
+            a.close_all().await;
+            assert_eq!(rig.pool.idle_count(), 0, "{kind}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_switch_closes_other_projects_and_environments_only() {
+        let rig = Rig::new(FILE);
+        for env in ["dev", "staging"] {
+            let h = rig.hub(Some(env), Default::default());
+            h.open("d").await.unwrap();
+            h.close_all().await;
+        }
+        assert_eq!(rig.pool.idle_count(), 2);
+        let scope = crate::pool_scope(&rig.dir.path().join("connections"), Some("dev"));
+        rig.pool.evict_other_than(&scope).await;
+        assert_eq!(rig.pool.idle_count(), 1);
+        rig.hub(Some("dev"), Default::default())
+            .open("d")
+            .await
+            .unwrap();
+        assert_eq!(rig.connects(), 2, "dev survived the switch");
+        rig.hub(Some("staging"), Default::default())
+            .open("d")
+            .await
+            .unwrap();
+        assert_eq!(rig.connects(), 3, "staging was closed");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn idle_connections_expire_and_the_pool_is_capped() {
+        let rig = Rig::new("kind = \"postgres\"\nhost = \"{{h}}\"\n");
+        for i in 0..(POOL_TOTAL + 6) {
+            let mut v = VariableScopes::default();
+            v.environment.insert("h".into(), format!("host{i}"));
+            let h = rig.hub(None, v);
+            h.open("d").await.unwrap();
+            h.close_all().await;
+        }
+        assert!(rig.pool.idle_count() <= POOL_TOTAL);
+        rig.pool.age_all(POOL_IDLE + Duration::from_secs(1));
+        let mut v = VariableScopes::default();
+        v.environment.insert("h".into(), "host0".into());
+        let before = rig.connects();
+        rig.hub(None, v).open("d").await.unwrap();
+        assert_eq!(
+            rig.connects(),
+            before + 1,
+            "an expired connection is not used"
+        );
+        assert_eq!(rig.pool.idle_count(), 0, "and the expired ones were closed");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_sweep_closes_expired_connections_only() {
+        let rig = Rig::new(FILE);
+        let h = rig.hub(None, Default::default());
+        h.open("d").await.unwrap();
+        h.close_all().await;
+        rig.pool.sweep().await;
+        assert_eq!(rig.pool.idle_count(), 1);
+        rig.pool.age_all(POOL_IDLE + Duration::from_secs(1));
+        rig.pool.sweep().await;
+        assert_eq!(rig.pool.idle_count(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn production_rules_and_credentials_are_part_of_the_key() {
+        let rig = Rig::new("kind = \"postgres\"\nhost = \"h\"\npassword_var = \"pw\"\n");
+        let hub_with = |pw: &str, prod: bool| {
+            let mut v = VariableScopes::default();
+            v.environment.insert("pw".into(), pw.into());
+            let hub = DbHub::build(
+                rig.dir.path().to_path_buf(),
+                v,
+                None,
+                prod,
+                false,
+                Arc::new(rigel_secrets::MemoryStore::new()),
+                rig.registry.clone(),
+                Duration::ZERO,
+            );
+            hub.use_pool(rig.pool.clone());
+            hub
+        };
+        let a = hub_with("one", false);
+        a.open("d").await.unwrap();
+        a.close_all().await;
+        // A production run never takes the non-production run's (writable) connection.
+        let p = hub_with("one", true);
+        p.open("d").await.unwrap();
+        assert_eq!(rig.connects(), 2);
+        p.close_all().await;
+        // Another password is another connection.
+        hub_with("two", false).open("d").await.unwrap();
+        assert_eq!(rig.connects(), 3);
+        // The same settings are reused.
+        hub_with("one", false).open("d").await.unwrap();
+        assert_eq!(rig.connects(), 3);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_call_reports_whether_it_connected_or_reused() {
+        let rig = Rig::new(FILE);
+        let call = |hub: Arc<DbHub>| async move {
+            let (r, note) = crate::timing::scoped(
+                hub.run(json!({"conn": "d", "op": "ping"}), Duration::from_secs(5)),
+            )
+            .await;
+            r.unwrap();
+            let n = note.unwrap();
+            hub.close_all().await;
+            n
+        };
+        let first = call(rig.hub(None, Default::default())).await;
+        assert!(!first.reused);
+        let second = call(rig.hub(None, Default::default())).await;
+        assert!(second.reused);
+        assert_eq!(second.took, Duration::ZERO);
+    }
+
+    #[test]
+    fn mysql_session_detection_ignores_literals_and_system_variables() {
+        assert!(!changes_session(
+            "select 'a@b.com', \"x@y\", @@version",
+            "mysql"
+        ));
+        assert!(changes_session("select @n := 1", "mariadb"));
+        assert!(changes_session("select 1 into @n", "mysql"));
+        assert!(!changes_session("select 'it''s @x'", "mysql"));
+        for ok in [
+            "select 1",
+            "insert into t values (1, 'x') on duplicate key update a = 2",
+            "  /* hi */ select 1 -- tail",
+            "select 1 # note\n; select 2",
+            "(select 1) union (select 2)",
+            "with c as (select 1) select * from c",
+            "update t set a = 1 where b = 'x;y'",
+        ] {
+            assert!(!changes_session(ok, "mysql"), "{ok}");
+        }
+        for bad in [
+            "/*!40014 SET FOREIGN_KEY_CHECKS=0 */;",
+            "/*!40000 SET autocommit=0 */",
+            "/*M!100000 set @a=1 */ select 1",
+            "select /*! @x:=1 */ 1",
+            "FLUSH TABLES WITH READ LOCK",
+            "HANDLER t OPEN",
+            "select 1 # don't\n; select @x:=1",
+            "select 1 -- a\n; handler t open",
+            "select 'unterminated",
+            "select 1 /* open",
+            "select get_lock('a', 1)",
+            "kill 4",
+            "create temporary table t (a int)",
+            "select 1; set sql_mode = ''",
+        ] {
+            assert!(changes_session(bad, "mysql"), "{bad}");
+        }
+        // Postgres operators that contain an `@` are not session changes.
+        assert!(!changes_session("select a @> b from t", "postgres"));
+    }
+
     #[test]
     fn session_statements_are_recognized() {
         for sql in [
@@ -1234,7 +1718,7 @@ mod tests {
             "-- note\nBEGIN",
             "/* hi */ set x = 1",
         ] {
-            assert!(changes_session(sql), "{sql}");
+            assert!(changes_session(sql, "postgres"), "{sql}");
         }
         for sql in [
             "select * from users",
@@ -1243,7 +1727,7 @@ mod tests {
             "select 1 -- set x\n",
             "select * from template_items",
         ] {
-            assert!(!changes_session(sql), "{sql}");
+            assert!(!changes_session(sql, "postgres"), "{sql}");
         }
     }
 }
@@ -1306,10 +1790,16 @@ mod vars_tests {
 
     #[test]
     fn a_comment_marker_in_a_string_does_not_hide_a_session_statement() {
-        assert!(changes_session("select '--'; set x = 1"));
-        assert!(changes_session("select '/*'; begin; select '*/'"));
+        assert!(changes_session("select '--'; set x = 1", "postgres"));
+        assert!(changes_session(
+            "select '/*'; begin; select '*/'",
+            "postgres"
+        ));
         // A backslash escapes the quote in an E'' string, so the comment marker is inside it.
-        assert!(changes_session("select E'\\' -- ', 1; set role x"));
+        assert!(changes_session(
+            "select E'\\' -- ', 1; set role x",
+            "postgres"
+        ));
         assert_eq!(
             strip_comments("select E'\\' -- ' -- c"),
             "select E'\\' -- ' "

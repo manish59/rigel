@@ -290,10 +290,36 @@ fn db_pool() -> &'static Arc<rigel_hubs::DbPool> {
     P.get_or_init(rigel_hubs::DbPool::new)
 }
 
-/// Close the session's idle database connections (the project closed). Connections a run
-/// is using are not touched; they go back to the pool, or close, when that run ends.
+/// The publish clients (Redis, MQTT, AMQP, NATS, Kafka producers) of this session.
+fn message_pool() -> &'static Arc<rigel_hubs::MessagePool> {
+    static P: OnceLock<Arc<rigel_hubs::MessagePool>> = OnceLock::new();
+    P.get_or_init(rigel_hubs::MessagePool::new)
+}
+
+/// Start (once) the timer that closes idle connections past their limit, so nothing stays
+/// open long after the last run.
+fn start_sweeper() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        runtime().spawn(async {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
+            loop {
+                tick.tick().await;
+                db_pool().sweep().await;
+                message_pool().sweep().await;
+            }
+        });
+    });
+}
+
+/// Close the session's idle database connections and publish clients (the project closed).
+/// Connections a run is using are not touched; they go back to the pool, or close, when
+/// that run ends.
 pub fn evict_hubs() {
-    runtime().spawn(async { db_pool().close_idle().await });
+    runtime().spawn(async {
+        db_pool().close_idle().await;
+        message_pool().close_idle().await;
+    });
 }
 
 impl Hubs {
@@ -330,6 +356,17 @@ impl Hubs {
         if let Some(h) = &db {
             h.use_pool(db_pool().clone());
         }
+        if let Some(h) = &messages {
+            h.use_pool(message_pool().clone());
+        }
+        start_sweeper();
+        // A run in another project or environment closes what the last one left open: the
+        // old connections would only sit there until their idle time ends.
+        let scope = rigel_hubs::session_scope(root, environment.map(|e| e.name.as_str()));
+        runtime().spawn(async move {
+            db_pool().evict_other_than(&scope).await;
+            message_pool().evict_other_than(&scope).await;
+        });
         Self { db, messages }
     }
 
@@ -1009,6 +1046,109 @@ mod tests {
             };
             Hubs::attach_run(root, &mut opts);
             assert!(opts.db.is_none() && opts.messages.is_none());
+        });
+    }
+
+    /// BUG-014: the same `kind = "db"` item passes through Send and through the Runner
+    /// panel's option path (`attach_run`), both with the connection's hub attached.
+    #[test]
+    fn a_db_item_passes_through_send_and_the_runner_alike() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        crate::test_project::make_bare(root);
+        std::fs::write(
+            root.join(rigel_model::fs::COLLECTION_FILE),
+            "name = \"x\"\nformat = 1\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("connections/databases")).unwrap();
+        std::fs::create_dir_all(root.join("connections/messaging")).unwrap();
+        std::fs::write(
+            root.join("connections/databases/seed.toml"),
+            "kind = \"sqlite\"\ndatabase = \":memory:\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("connections/messaging/bus.toml"),
+            "kind = \"redis\"\nurl = \"redis://127.0.0.1:1\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("one.req.toml"),
+            "name = \"One\"\nkind = \"db\"\n\n[db]\nconnection = \"seed\"\nsql = \"SELECT 1 AS n\"\n\n\
+             [scripts.tests]\nlang = \"js\"\ncode = \"pm.test('one row', () => pm.expect(pm.response.json().rows.length).to.equal(1))\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("msg.req.toml"),
+            "name = \"Msg\"\nkind = \"message\"\n\n[message]\nsource = \"redis:chan\"\nconnection = \"bus\"\n",
+        )
+        .unwrap();
+        let collection = Arc::new(rigel_model::fs::load_collection(root).unwrap());
+        let one = collection
+            .flatten()
+            .into_iter()
+            .map(|(_, r)| r)
+            .find(|r| r.path == "one.req.toml")
+            .expect("the db item")
+            .clone();
+
+        runtime().block_on(async {
+            // Send path.
+            let env = Env {
+                client: HttpClient::new(None),
+                tokens: Arc::new(TokenCache::default()),
+                vars: VariableScopes::default(),
+                base_dir: root.to_path_buf(),
+                inherited_auth: Auth::None,
+                allowed_outside_files: Default::default(),
+                collection: Some(collection.clone()),
+                path: one.path.clone(),
+                run_scripts: true,
+                trust: rigel_engine::Trust::Full,
+                environment: None,
+                guard: None,
+                secret_resolver: None,
+                capture: None,
+                seed: None,
+                netlog_key: None,
+            };
+            let send_hubs = Hubs::of(&env);
+            assert!(send_hubs.db.is_some() && send_hubs.messages.is_some());
+            send_hubs.close().await;
+            let sent = execute(env, one.request.clone(), false)
+                .await
+                .unwrap_or_else(|f| panic!("send failed: {}", f.message));
+            assert!(
+                !sent.tests.is_empty() && sent.tests.iter().all(|t| t.error.is_none()),
+                "{:?}",
+                sent.tests
+            );
+
+            // Runner path: the options the Runner panel builds, with the hubs attached.
+            // Built as the Runner panel builds them.
+            let cfg = crate::panels::runner::model::RunConfig {
+                only: Some("one.req.toml".into()),
+                ..Default::default()
+            };
+            let mut opts = cfg.to_options(&collection, Vec::new(), root, rigel_engine::Trust::Full);
+            let hubs = Hubs::attach_run(root, &mut opts);
+            // The db hub and the messaging hub (a `kind = "message"` item needs it).
+            assert!(opts.db.is_some() && opts.messages.is_some());
+            let runner = rigel_engine::Runner::new(HttpClient::new(None), Engines::default());
+            let summary = runner.run(&collection, &opts, |_| {}).await;
+            hubs.close().await;
+            assert_eq!(summary.results.len(), 1, "{:?}", summary.results);
+            let r = &summary.results[0];
+            assert!(r.error.is_none(), "{:?}", r.error);
+            assert!(
+                !r.tests.is_empty()
+                    && r.tests
+                        .iter()
+                        .all(|t| t.status == rigel_script::TestStatus::Passed),
+                "{:?}",
+                r.tests
+            );
         });
     }
 

@@ -6,15 +6,18 @@
 //! end. Production rules are the same everywhere: a connection is read-only in a
 //! production environment unless allowed, and publishes there need an explicit flag.
 
+pub mod clients;
 pub mod db;
 pub mod messages;
 pub mod publish;
+mod timing;
 
 use std::path::Path;
 use std::sync::Arc;
 
 use rigel_script::VariableScopes;
 
+pub use clients::MessagePool;
 pub use db::{DbHub, DbPool};
 pub use messages::{HubContext, MessageHub};
 
@@ -29,6 +32,20 @@ pub fn project_of(root: &Path) -> (std::path::PathBuf, String) {
             String::new(),
         ),
     }
+}
+
+/// What a kept connection belongs to: the connections folder of the project and the
+/// environment. A run under another scope closes what the previous one left behind.
+pub(crate) fn pool_scope(connections: &Path, env: Option<&str>) -> String {
+    format!("{}|{}", connections.display(), env.unwrap_or(""))
+}
+
+/// The scope of the connections a run at `dir` in environment `env` keeps in the shared
+/// pools ([`DbPool`], [`MessagePool`]); pass it to their `evict_other_than` when a run in
+/// another project or environment starts.
+pub fn session_scope(dir: &Path, env: Option<&str>) -> String {
+    let root = rigel_model::portable::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    pool_scope(&project_of(&root).0, env)
 }
 
 /// Whether `env` looks like a production environment by name (`prod`, `production`, ...).
