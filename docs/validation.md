@@ -290,7 +290,9 @@ code stays the integrity result.
 
 For a signed folder it also replays the signature history: each replaced manifest must hash to
 the fingerprint the log names and still match the files that never change, and each signature
-may change only its own manual step (any other change prints `HISTORY ...` and fails). It then
+may change only its own manual step. Every `sign-step` line in `log.jsonl`, the latest
+included, must say what its manual record says: `who` is the record's tester, `at` its time and
+`detail` its step, verdict and screenshot (any other change prints `HISTORY ...` and fails). It then
 prints `run fingerprint: <sha256>`, the fingerprint the folder had when the run ended. Folders
 signed by Rigel before 1.0 have no history and print `run fingerprint: unknown`.
 `evidence.json`, `report.html` and `log.jsonl` must be listed, and so must every capture and
@@ -310,8 +312,9 @@ with the `run fingerprint` that `rigel protocol verify` prints (the plain `finge
 step has been signed). If it does not match, the folder was changed between the run and the first
 signature, or its history was rewritten. The history does not stop someone with write access from
 rewriting the run's own results before anyone records the fingerprint, or from changing the
-manual records they themselves signed; for that, record the latest fingerprint after each
-signature too, or keep the folder in write-once storage.
+latest manual record together with its log line and `SHA256SUMS` (nothing later in the folder
+covers it); for that, record the latest fingerprint after each signature too, or keep the folder
+in write-once storage.
 
 ## Library API (`rigel_assure::protocol`)
 

@@ -2004,7 +2004,9 @@ fn check_report(dir: &Path, report: &mut VerifyReport) {
 /// `history/NNN-evidence.json` hold what the folder was before that signature. Every replaced
 /// manifest must hash to the logged fingerprint and still match the files that never change
 /// (captures, screenshots, the log up to that line, the replaced record), and each signature
-/// may change only its own manual step. Sets `signatures`, `run_fingerprint` and `chain`.
+/// may change only its own manual step. Each sign-step line's `who`, `at` and `detail` must
+/// match the manual record that signature wrote, the latest included (RIGEL-AUDIT-076). Sets
+/// `signatures`, `run_fingerprint` and `chain`.
 fn check_history(dir: &Path, report: &mut VerifyReport) {
     let log = match std::fs::read_to_string(dir.join(LOG_FILE)) {
         Ok(l) => l,
@@ -2012,8 +2014,8 @@ fn check_history(dir: &Path, report: &mut VerifyReport) {
         Err(_) => return,
     };
     let mut prefix = String::new();
-    // (line prefix before the signature, replaced fingerprint, signed step)
-    let mut signs: Vec<(String, Option<String>, Option<String>)> = Vec::new();
+    // (line prefix before the signature, replaced fingerprint, signed step, the line)
+    let mut signs: Vec<(String, Option<String>, Option<String>, Value)> = Vec::new();
     for line in log.lines() {
         let entry: Option<Value> = serde_json::from_str(line).ok();
         if entry.as_ref().and_then(|e| e["what"].as_str()) == Some("sign-step") {
@@ -2022,6 +2024,7 @@ fn check_history(dir: &Path, report: &mut VerifyReport) {
                 prefix.clone(),
                 e["prev_fingerprint"].as_str().map(str::to_owned),
                 e["step"].as_str().map(str::to_owned),
+                e,
             ));
         }
         prefix.push_str(line);
@@ -2034,7 +2037,7 @@ fn check_history(dir: &Path, report: &mut VerifyReport) {
     }
     let legacy = signs
         .iter()
-        .filter(|(_, fp, step)| fp.is_none() || step.is_none())
+        .filter(|(_, fp, step, _)| fp.is_none() || step.is_none())
         .count();
     if legacy > 0 {
         // Signed before the history existed: nothing to replay. A folder that mixes both
@@ -2057,7 +2060,7 @@ fn check_history(dir: &Path, report: &mut VerifyReport) {
     }
     let sha = |b: &[u8]| hex(&Sha256::digest(b));
     let mut records: Vec<Vec<u8>> = Vec::with_capacity(signs.len() + 1);
-    for (n, (log_before, fp, _)) in signs.iter().enumerate() {
+    for (n, (log_before, fp, _, _)) in signs.iter().enumerate() {
         let fp = fp.as_deref().unwrap_or_default();
         let sums_rel = format!("{HISTORY_DIR}/{n:03}-{SUMS_FILE}");
         let ev_rel = format!("{HISTORY_DIR}/{n:03}-{EVIDENCE_FILE}");
@@ -2106,14 +2109,57 @@ fn check_history(dir: &Path, report: &mut VerifyReport) {
         Ok(cur) => records.push(cur),
         Err(_) => return,
     }
-    for (n, (_, _, step)) in signs.iter().enumerate() {
+    for (n, (_, _, step, line)) in signs.iter().enumerate() {
         let step = step.as_deref().unwrap_or_default();
         if let Err(e) = only_signed(&records[n], &records[n + 1], step) {
             report
                 .chain
                 .push(format!("signature {} ({step}): {e}", n + 1));
         }
+        if let Err(e) = line_matches_record(line, &records[n + 1], step) {
+            report
+                .chain
+                .push(format!("signature {} ({step}): {e}", n + 1));
+        }
     }
+}
+
+/// The sign-step log line must say what the record it produced says: `who` is the manual
+/// record's tester, `at` its time, and `detail` the `<step> = <verdict>[, <screenshot>]` that
+/// [`sign_step`] writes (RIGEL-AUDIT-076). The latest line is otherwise covered only by the
+/// current `SHA256SUMS`, which anyone with write access can regenerate; this ties it to the
+/// manual record, which the history and [`only_signed`] already check.
+fn line_matches_record(line: &Value, after: &[u8], step: &str) -> Result<(), String> {
+    let after: Evidence =
+        serde_json::from_slice(after).map_err(|e| format!("the next record: {e}"))?;
+    let m = after
+        .steps
+        .iter()
+        .find(|s| s.path == step)
+        .and_then(|s| s.manual.as_ref())
+        .ok_or("the step has no manual record")?;
+    let verdict = match m.result {
+        ManualResult::Pass => "pass",
+        ManualResult::Fail => "fail",
+    };
+    let detail = format!(
+        "{step} = {verdict}{}",
+        m.screenshot
+            .as_deref()
+            .map_or(String::new(), |s| format!(", {s}"))
+    );
+    for (field, want) in [
+        ("who", m.tester.as_str()),
+        ("at", m.at.as_str()),
+        ("detail", detail.as_str()),
+    ] {
+        if line[field].as_str() != Some(want) {
+            return Err(format!(
+                "the {LOG_FILE} line's `{field}` does not match the signed record"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// `after` must be `before` with only the manual step `step` signed (its result, `actual` and
