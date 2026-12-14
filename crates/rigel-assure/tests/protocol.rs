@@ -597,3 +597,42 @@ async fn edited_latest_sign_step_line_is_detected() {
         assert!(verify(&out).unwrap().ok(), "restored");
     }
 }
+
+/// Review of RIGEL-AUDIT-076: an extra key on the latest sign-step line, or a line appended
+/// after it, was covered only by the regenerable `SHA256SUMS`.
+#[tokio::test]
+async fn added_keys_or_lines_after_the_latest_signature_are_detected() {
+    let s = server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    project(&root, &s.uri());
+    let out = tmp.path().join("evidence");
+    run(&root, &out).await;
+    sign(&out, "Grace").unwrap();
+    assert!(verify(&out).unwrap().ok());
+    let log = std::fs::read_to_string(out.join(LOG_FILE)).unwrap();
+    let sums = std::fs::read(out.join(SUMS_FILE)).unwrap();
+    let mut lines: Vec<String> = log.lines().map(str::to_owned).collect();
+    let mut e: serde_json::Value = serde_json::from_str(lines.last().unwrap()).unwrap();
+    e["comment"] = "reviewed and approved by QA Lead".into();
+    *lines.last_mut().unwrap() = e.to_string();
+    let extra_key = lines.join("\n") + "\n";
+    let appended = format!(
+        "{log}{}\n",
+        serde_json::json!({"what": "approve", "who": "QA Lead", "detail": "release approved"})
+    );
+    for (what, edited) in [("an extra key", extra_key), ("an appended line", appended)] {
+        std::fs::write(out.join(LOG_FILE), &edited).unwrap();
+        reseal(&out);
+        let v = verify(&out).unwrap();
+        assert!(
+            !v.ok(),
+            "{what} after the latest signature verified: {}",
+            v.to_text()
+        );
+        assert!(!v.chain.is_empty(), "{}", v.to_text());
+        std::fs::write(out.join(LOG_FILE), &log).unwrap();
+        std::fs::write(out.join(SUMS_FILE), &sums).unwrap();
+        assert!(verify(&out).unwrap().ok(), "restored");
+    }
+}

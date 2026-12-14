@@ -2031,6 +2031,25 @@ fn check_history(dir: &Path, report: &mut VerifyReport) {
         prefix.push('\n');
     }
     report.signatures = signs.len();
+    // `sign_step` appends its line and re-seals, so a signed folder ends with its latest
+    // signature: anything after it is covered only by the regenerable SHA256SUMS.
+    if !signs.is_empty() {
+        let after_last = log
+            .lines()
+            .rev()
+            .take_while(|l| {
+                serde_json::from_str::<Value>(l)
+                    .map_or(true, |e| e["what"].as_str() != Some("sign-step"))
+            })
+            .filter(|l| !l.trim().is_empty())
+            .count();
+        if after_last > 0 {
+            report.chain.push(format!(
+                "{after_last} line(s) in {LOG_FILE} come after the latest signature; only a \
+                 signature appends to a signed record"
+            ));
+        }
+    }
     if signs.is_empty() {
         report.run_fingerprint = Some(report.fingerprint.clone());
         return;
@@ -2148,6 +2167,17 @@ fn line_matches_record(line: &Value, after: &[u8], step: &str) -> Result<(), Str
             .as_deref()
             .map_or(String::new(), |s| format!(", {s}"))
     );
+    // Exactly the keys `sign_step` writes: an added key would be covered only by the
+    // regenerable SHA256SUMS on the latest line.
+    const KEYS: [&str; 6] = ["at", "who", "what", "step", "prev_fingerprint", "detail"];
+    let keys_ok = line
+        .as_object()
+        .is_some_and(|o| o.len() == KEYS.len() && KEYS.iter().all(|k| o.contains_key(*k)));
+    if !keys_ok {
+        return Err(format!(
+            "the {LOG_FILE} line has keys other than the ones a signature writes"
+        ));
+    }
     for (field, want) in [
         ("who", m.tester.as_str()),
         ("at", m.at.as_str()),
