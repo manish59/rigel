@@ -1,0 +1,96 @@
+//! Regression tests for the 1.0 audit findings on protocol evidence (RIGEL-AUDIT-024..029,
+//! 060). Wiremock only, no network.
+
+use std::path::{Path, PathBuf};
+
+use rigel_assure::protocol::{ProtocolOptions, SUMS_FILE, run_protocol, verify};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+fn write(root: &Path, rel: &str, text: &str) {
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+async fn server() -> MockServer {
+    let s = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/ok"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("{}"))
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/missing"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&s)
+        .await;
+    s
+}
+
+const CHECK_200: &str = "[scripts.tests]\ncode = \"pm.test('status is 200', () => pm.response.to.have.status(200));\"\n";
+
+/// Two requirements; `a/01-ok` verifies REQ-1 with a check, `b/02-ok` verifies REQ-2.
+fn project(root: &Path, base: &str) {
+    write(root, "rigel-project.toml", "name = \"audit\"\n");
+    write(root, "rigel.toml", "name = \"c\"\n");
+    write(
+        root,
+        "environments/qa.toml",
+        &format!("name = \"qa\"\n\n[[variables]]\nkey = \"base_url\"\nvalue = \"{base}\"\n"),
+    );
+    write(
+        root,
+        "requirements.toml",
+        "[[requirement]]\nid = \"REQ-1\"\ntext = \"One.\"\nrisk = \"low\"\n\n\
+         [[requirement]]\nid = \"REQ-2\"\ntext = \"Two.\"\nrisk = \"low\"\n",
+    );
+    write(
+        root,
+        "a/01-ok.req.toml",
+        &format!(
+            "name = \"Ok\"\nmethod = \"GET\"\nurl = \"{{{{base_url}}}}/ok\"\n\n{CHECK_200}\n\
+             [validation]\nverifies = [\"REQ-1\"]\nexpected = \"200\"\n"
+        ),
+    );
+    write(
+        root,
+        "b/02-ok.req.toml",
+        &format!(
+            "name = \"Ok too\"\nmethod = \"GET\"\nurl = \"{{{{base_url}}}}/ok\"\n\n{CHECK_200}\n\
+             [validation]\nverifies = [\"REQ-2\"]\nexpected = \"200\"\n"
+        ),
+    );
+}
+
+fn opts(root: &Path, out: PathBuf) -> ProtocolOptions {
+    let mut o = ProtocolOptions::new(root, "Ada");
+    o.trust = rigel_engine::Trust::Full;
+    o.environment = Some("qa".into());
+    o.out = Some(out);
+    o
+}
+
+/// RIGEL-AUDIT-024: deleting a capture together with its manifest line must not verify.
+#[tokio::test]
+async fn capture_deleted_with_its_manifest_line_is_missing() {
+    let s = server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    project(&root, &s.uri());
+    let out = tmp.path().join("ev");
+    let r = run_protocol(opts(&root, out.clone())).await.unwrap();
+    let cap = r.evidence.steps[0].captures[0].clone();
+    assert!(verify(&out).unwrap().ok());
+    std::fs::remove_file(out.join(&cap)).unwrap();
+    let sums: String = std::fs::read_to_string(out.join(SUMS_FILE))
+        .unwrap()
+        .lines()
+        .filter(|l| !l.ends_with(&format!("  {cap}")))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(out.join(SUMS_FILE), sums).unwrap();
+    let v = verify(&out).unwrap();
+    assert!(!v.ok(), "a deleted capture verified: {}", v.to_text());
+    assert!(v.missing.iter().any(|m| m.starts_with(&cap)), "{v:?}");
+}

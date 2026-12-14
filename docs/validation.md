@@ -251,7 +251,11 @@ the fingerprint the log names and still match the files that never change, and e
 may change only its own manual step (any other change prints `HISTORY ...` and fails). It then
 prints `run fingerprint: <sha256>`, the fingerprint the folder had when the run ended. Folders
 signed by Rigel before 1.0 have no history and print `run fingerprint: unknown`.
-`evidence.json`, `report.html` and `log.jsonl` must be listed. `sha256sum -c SHA256SUMS`
+`evidence.json`, `report.html` and `log.jsonl` must be listed, and so must every capture and
+screenshot that `evidence.json` names: a capture deleted together with its manifest line prints
+`MISSING <file> (named in evidence.json, not listed in SHA256SUMS)`. An `evidence.json` that
+does not read as evidence is an `ERROR`, and a `report.html` written by another Rigel version
+must still carry the SHA-256 of `evidence.json`. `sha256sum -c SHA256SUMS`
 checks the listed files but does not notice extra files; `rigel protocol verify` does.
 
 ## What the hashes do and do not prove

@@ -1563,9 +1563,22 @@ pub fn verify(dir: &Path) -> Result<VerifyReport, String> {
         }
     }
     report.unsafe_entries.extend(bad);
-    let ev = std::fs::read(dir.join(EVIDENCE_FILE))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Evidence>(&b).ok());
+    let ev = match std::fs::read(dir.join(EVIDENCE_FILE)) {
+        Ok(b) => match serde_json::from_slice::<Evidence>(&b) {
+            Ok(e) => Some(e),
+            Err(e) => {
+                report
+                    .errors
+                    .push(format!("{EVIDENCE_FILE}: not readable as evidence: {e}"));
+                None
+            }
+        },
+        // A missing record is already reported as a missing core file.
+        Err(_) => None,
+    };
+    if let Some(e) = &ev {
+        check_referenced(e, &listed, &mut report);
+    }
     report.frozen_tag = ev.as_ref().and_then(|e| e.frozen_tag.clone());
     report.freeze_line = ev.map(|e| e.freeze_line().1);
     check_history(dir, &mut report);
@@ -1573,9 +1586,29 @@ pub fn verify(dir: &Path) -> Result<VerifyReport, String> {
     Ok(report)
 }
 
+/// Every capture and screenshot `evidence.json` names must be listed in `SHA256SUMS` (a listed
+/// file that is gone is already `missing`): deleting a file together with its manifest line
+/// must not verify (RIGEL-AUDIT-024).
+fn check_referenced(ev: &Evidence, listed: &BTreeMap<String, String>, report: &mut VerifyReport) {
+    let named = ev.steps.iter().flat_map(|s| {
+        s.captures
+            .iter()
+            .chain(s.manual.as_ref().and_then(|m| m.screenshot.as_ref()))
+    });
+    let mut seen = BTreeSet::new();
+    for rel in named {
+        if !listed.contains_key(rel) && seen.insert(rel.as_str()) {
+            report.missing.push(format!(
+                "{rel} (named in {EVIDENCE_FILE}, not listed in {SUMS_FILE})"
+            ));
+        }
+    }
+}
+
 /// `report.html` must be what this Rigel renders from `evidence.json`, so the page a reviewer
 /// reads cannot be edited apart from the record (RIGEL-AUDIT-006). Folders written by another
-/// Rigel version are not compared (the page's layout may differ).
+/// Rigel version are not re-rendered (the page's layout may differ), but their report must
+/// still carry the SHA-256 of this `evidence.json` (RIGEL-AUDIT-024).
 fn check_report(dir: &Path, report: &mut VerifyReport) {
     let (Ok(json), Ok(html)) = (
         std::fs::read(dir.join(EVIDENCE_FILE)),
@@ -1586,10 +1619,16 @@ fn check_report(dir: &Path, report: &mut VerifyReport) {
     let Ok(ev) = serde_json::from_slice::<Evidence>(&json) else {
         return;
     };
+    let sha = hex(&Sha256::digest(&json));
     if ev.tool_version != env!("CARGO_PKG_VERSION") {
+        if !String::from_utf8_lossy(&html).contains(&sha) {
+            report.chain.push(format!(
+                "{REPORT_FILE} does not carry the SHA-256 of {EVIDENCE_FILE} (not the report of this record)"
+            ));
+        }
         return;
     }
-    let want = crate::protocol_report::render(&ev, &hex(&Sha256::digest(&json)));
+    let want = crate::protocol_report::render(&ev, &sha);
     if want.as_bytes() != html.as_slice() {
         report.chain.push(format!(
             "{REPORT_FILE} is not the report of {EVIDENCE_FILE} (edited apart from the record)"
