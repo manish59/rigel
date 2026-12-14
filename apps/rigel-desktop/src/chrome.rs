@@ -235,12 +235,14 @@ impl AppView {
                     .flex_1()
                     .min_w(s(8.))
                     .h_full()
-                    // Windows/Linux: drag by the empty bar, double-click to maximize.
-                    .when(!cfg!(target_os = "macos"), |d| {
+                    // Linux (client-side decorations): drag by the empty bar, double-click
+                    // to maximize. Windows does both natively for the title bar's `Drag`
+                    // area; zooming here too undid its own maximize on every double-click.
+                    .when(!cfg!(any(target_os = "macos", windows)), |d| {
                         d.on_mouse_down(MouseButton::Left, |e, window, _| {
                             if e.click_count == 2 {
                                 window.zoom_window();
-                            } else if !cfg!(windows) {
+                            } else {
                                 window.start_window_move();
                             }
                         })
