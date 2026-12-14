@@ -229,7 +229,10 @@ rigel protocol sign-step <evidence-dir> <step-path> --result pass|fail --tester 
 
 Records a manual step (time in UTC), copies the screenshot into the folder, updates
 `evidence.json`, `report.html` and the traceability, appends to `log.jsonl` and rewrites
-`SHA256SUMS` last. A step that already has a result cannot be changed, and a folder that
+`SHA256SUMS` last. Before it changes anything it copies the current `SHA256SUMS` and
+`evidence.json` to `history/NNN-SHA256SUMS` and `history/NNN-evidence.json` and logs the
+fingerprint it replaces, so the fingerprint recorded when the run ended stays provable after
+any number of signatures. A step that already has a result cannot be changed, and a folder that
 fails verification is not modified. The folder is locked (`.lock`) while it changes, so two
 testers never overwrite each other.
 
@@ -242,6 +245,12 @@ rigel protocol verify <evidence-dir>
 Re-hashes every file against `SHA256SUMS` and prints `OK` or each `MISMATCH`, `MISSING`,
 `EXTRA`, `UNSAFE` (symlink or other non-regular entry, never followed) and `ERROR` file, then
 `fingerprint: <sha256 of SHA256SUMS>`. Exit code 1 on any difference.
+
+For a signed folder it also replays the signature history: each replaced manifest must hash to
+the fingerprint the log names and still match the files that never change, and each signature
+may change only its own manual step (any other change prints `HISTORY ...` and fails). It then
+prints `run fingerprint: <sha256>`, the fingerprint the folder had when the run ended. Folders
+signed by Rigel before 1.0 have no history and print `run fingerprint: unknown`.
 `evidence.json`, `report.html` and `log.jsonl` must be listed. `sha256sum -c SHA256SUMS`
 checks the listed files but does not notice extra files; `rigel protocol verify` does.
 
@@ -250,8 +259,13 @@ checks the listed files but does not notice extra files; `rigel protocol verify`
 The hashes detect accidental or naive changes. They do **not** stop someone with write access
 to the folder from changing the files and `SHA256SUMS` together. Record the fingerprint (the
 SHA-256 of `SHA256SUMS`, printed by `run`, `sign-step` and `verify`) outside the folder: in the
-change ticket, in a commit, or in write-once storage. A reviewer compares it with what
-`rigel protocol verify` prints.
+change ticket, in a commit, or in write-once storage, right after the run. A reviewer compares it
+with the `run fingerprint` that `rigel protocol verify` prints (the plain `fingerprint` once no
+step has been signed). If it does not match, the folder was changed between the run and the first
+signature, or its history was rewritten. The history does not stop someone with write access from
+rewriting the run's own results before anyone records the fingerprint, or from changing the
+manual records they themselves signed; for that, record the latest fingerprint after each
+signature too, or keep the folder in write-once storage.
 
 ## Library API (`rigel_assure::protocol`)
 

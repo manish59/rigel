@@ -13,6 +13,12 @@
 //! The hashes detect accidental or naive changes. They do not stop someone with write access
 //! from changing the files and the manifest together: keep the [`fingerprint`] outside the
 //! folder (ticket, commit, WORM storage).
+//!
+//! [`sign_step`] keeps the run-time fingerprint provable (RIGEL-AUDIT-006): before it
+//! changes the folder it copies `SHA256SUMS` and `evidence.json` into `history/` and logs the
+//! fingerprint it replaces. [`verify`] replays that chain back to the run, checks that each
+//! signature changed only its own manual step, and reports the run-time fingerprint
+//! ([`VerifyReport::run_fingerprint`]) to compare with the one recorded when the run ended.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
@@ -41,6 +47,8 @@ pub const REPORT_FILE: &str = "report.html";
 pub const SUMS_FILE: &str = "SHA256SUMS";
 /// Name of the append-only log of writes inside the folder.
 pub const LOG_FILE: &str = "log.jsonl";
+/// Folder of the manifests and records each [`sign_step`] replaced (`history/NNN-...`).
+pub const HISTORY_DIR: &str = "history";
 /// Name of the lock file [`sign_step`] holds while it changes the folder (never in the manifest).
 pub const LOCK_FILE: &str = ".lock";
 /// Largest response body kept in a capture file, in bytes.
@@ -1415,6 +1423,15 @@ pub struct VerifyReport {
     /// One plain line about the freeze of the run (see [`Evidence::freeze_line`]); `None`
     /// when `evidence.json` cannot be read as evidence.
     pub freeze_line: Option<String>,
+    /// The fingerprint the folder had when the run ended, recovered through the signature
+    /// history: compare it with the one recorded then. `None` when a signature predates the
+    /// history (folders signed by Rigel before 1.0).
+    pub run_fingerprint: Option<String>,
+    /// Manual-step signatures recorded in `log.jsonl`.
+    pub signatures: usize,
+    /// Problems in the signature history: a replaced manifest or record that does not match,
+    /// or a signature that changed more than its own manual step.
+    pub chain: Vec<String>,
 }
 
 impl VerifyReport {
@@ -1425,6 +1442,7 @@ impl VerifyReport {
             && self.extra.is_empty()
             && self.unsafe_entries.is_empty()
             && self.errors.is_empty()
+            && self.chain.is_empty()
     }
 
     /// The report as text: `OK ...` or one line per problem file, then the fingerprint.
@@ -1448,7 +1466,27 @@ impl VerifyReport {
         for f in &self.errors {
             let _ = writeln!(out, "ERROR    {f}");
         }
+        for f in &self.chain {
+            let _ = writeln!(out, "HISTORY  {f}");
+        }
         let _ = writeln!(out, "fingerprint: {}", self.fingerprint);
+        if self.signatures > 0 {
+            match &self.run_fingerprint {
+                Some(f) => {
+                    let _ = writeln!(
+                        out,
+                        "run fingerprint: {f} (before {} signature(s); compare with the one recorded when the run ended)",
+                        self.signatures
+                    );
+                }
+                None => {
+                    let _ = writeln!(
+                        out,
+                        "run fingerprint: unknown (signed before Rigel kept a signature history)"
+                    );
+                }
+            }
+        }
         if let Some(l) = &self.freeze_line {
             let _ = writeln!(out, "{}", lower_first(l));
         }
@@ -1529,7 +1567,147 @@ pub fn verify(dir: &Path) -> Result<VerifyReport, String> {
         .and_then(|b| serde_json::from_slice::<Evidence>(&b).ok());
     report.frozen_tag = ev.as_ref().and_then(|e| e.frozen_tag.clone());
     report.freeze_line = ev.map(|e| e.freeze_line().1);
+    check_history(dir, &mut report);
     Ok(report)
+}
+
+/// Replay the signature history (RIGEL-AUDIT-006): each `sign-step` log line names the
+/// fingerprint it replaced and the step it signed, and `history/NNN-SHA256SUMS` and
+/// `history/NNN-evidence.json` hold what the folder was before that signature. Every replaced
+/// manifest must hash to the logged fingerprint and still match the files that never change
+/// (captures, screenshots, the log up to that line, the replaced record), and each signature
+/// may change only its own manual step. Sets `signatures`, `run_fingerprint` and `chain`.
+fn check_history(dir: &Path, report: &mut VerifyReport) {
+    let log = match std::fs::read_to_string(dir.join(LOG_FILE)) {
+        Ok(l) => l,
+        // A missing log is already reported as a missing core file.
+        Err(_) => return,
+    };
+    let mut prefix = String::new();
+    // (line prefix before the signature, replaced fingerprint, signed step)
+    let mut signs: Vec<(String, Option<String>, Option<String>)> = Vec::new();
+    for line in log.lines() {
+        let entry: Option<Value> = serde_json::from_str(line).ok();
+        if entry.as_ref().and_then(|e| e["what"].as_str()) == Some("sign-step") {
+            let e = entry.unwrap_or_default();
+            signs.push((
+                prefix.clone(),
+                e["prev_fingerprint"].as_str().map(str::to_owned),
+                e["step"].as_str().map(str::to_owned),
+            ));
+        }
+        prefix.push_str(line);
+        prefix.push('\n');
+    }
+    report.signatures = signs.len();
+    if signs.is_empty() {
+        report.run_fingerprint = Some(report.fingerprint.clone());
+        return;
+    }
+    if signs
+        .iter()
+        .any(|(_, fp, step)| fp.is_none() || step.is_none())
+    {
+        // Signed before the history existed: nothing to replay.
+        return;
+    }
+    let sha = |b: &[u8]| hex(&Sha256::digest(b));
+    let mut records: Vec<Vec<u8>> = Vec::with_capacity(signs.len() + 1);
+    for (n, (log_before, fp, _)) in signs.iter().enumerate() {
+        let fp = fp.as_deref().unwrap_or_default();
+        let sums_rel = format!("{HISTORY_DIR}/{n:03}-{SUMS_FILE}");
+        let ev_rel = format!("{HISTORY_DIR}/{n:03}-{EVIDENCE_FILE}");
+        let (Ok(sums), Ok(ev)) = (
+            std::fs::read(dir.join(&sums_rel)),
+            std::fs::read(dir.join(&ev_rel)),
+        ) else {
+            report.chain.push(format!(
+                "signature {}: {sums_rel} or {ev_rel} is missing",
+                n + 1
+            ));
+            return;
+        };
+        if sha(&sums) != fp {
+            report.chain.push(format!(
+                "signature {}: {sums_rel} is not the manifest the log says it replaced",
+                n + 1
+            ));
+        }
+        for line in String::from_utf8_lossy(&sums).lines() {
+            let Some((want, rel)) = line.split_once("  ") else {
+                report.chain.push(format!("{sums_rel}: malformed line"));
+                continue;
+            };
+            let have = match rel {
+                EVIDENCE_FILE => Some(sha(&ev)),
+                LOG_FILE => Some(sha(log_before.as_bytes())),
+                // Re-rendered from evidence.json by every signature.
+                REPORT_FILE => continue,
+                _ if rel.split('/').any(|c| c == ".." || c.is_empty()) => None,
+                _ => std::fs::read(dir.join(rel)).ok().map(|b| sha(&b)),
+            };
+            if have.as_deref() != Some(want) {
+                report.chain.push(format!(
+                    "signature {}: {rel} differs from the {sums_rel} it replaced",
+                    n + 1
+                ));
+            }
+        }
+        if n == 0 {
+            report.run_fingerprint = Some(fp.to_owned());
+        }
+        records.push(ev);
+    }
+    match std::fs::read(dir.join(EVIDENCE_FILE)) {
+        Ok(cur) => records.push(cur),
+        Err(_) => return,
+    }
+    for (n, (_, _, step)) in signs.iter().enumerate() {
+        let step = step.as_deref().unwrap_or_default();
+        if let Err(e) = only_signed(&records[n], &records[n + 1], step) {
+            report
+                .chain
+                .push(format!("signature {} ({step}): {e}", n + 1));
+        }
+    }
+}
+
+/// `after` must be `before` with only the manual step `step` signed (its result, `actual` and
+/// manual record set) and the derived deviations and traceability recomputed.
+fn only_signed(before: &[u8], after: &[u8], step: &str) -> Result<(), String> {
+    let before: Evidence =
+        serde_json::from_slice(before).map_err(|e| format!("the replaced record: {e}"))?;
+    let after_ev: Evidence =
+        serde_json::from_slice(after).map_err(|e| format!("the next record: {e}"))?;
+    let idx = before
+        .steps
+        .iter()
+        .position(|s| s.path == step)
+        .ok_or("the step is not in the replaced record")?;
+    let (old, new) = (&before.steps[idx], after_ev.steps.get(idx));
+    let Some(new) = new.filter(|n| n.path == step) else {
+        return Err("the steps were reordered".to_owned());
+    };
+    let Some(m) = new.manual.as_ref() else {
+        return Err("the step has no manual record".to_owned());
+    };
+    if !old.is_manual() || old.manual.is_some() {
+        return Err("the step was not an unsigned manual step".to_owned());
+    }
+    let mut expected = before.clone();
+    let s = &mut expected.steps[idx];
+    s.result = match m.result {
+        ManualResult::Pass => StepResult::Pass,
+        ManualResult::Fail => StepResult::Fail,
+    };
+    s.actual = new.actual.clone();
+    s.manual = Some(m.clone());
+    expected.refresh();
+    let after_v: Value = serde_json::from_slice(after).map_err(|e| e.to_string())?;
+    if serde_json::to_value(&expected).map_err(|e| e.to_string())? != after_v {
+        return Err("the signature changed more than this manual step".to_owned());
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1687,6 +1865,43 @@ pub fn sign_step(dir: &Path, o: SignOptions) -> Result<Evidence, String> {
         ManualResult::Pass => "pass",
         ManualResult::Fail => "fail",
     };
+    // Keep what this signature replaces, so the run-time fingerprint stays provable.
+    let prev_sums_path = dir.join(SUMS_FILE);
+    let prev_sums = std::fs::read(&prev_sums_path).map_err(|e| io_err(&prev_sums_path, e))?;
+    let prev_fingerprint = hex(&Sha256::digest(&prev_sums));
+    let signed_before = std::fs::read_to_string(dir.join(LOG_FILE))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| {
+            serde_json::from_str::<Value>(l).is_ok_and(|e| e["what"].as_str() == Some("sign-step"))
+        })
+        .count();
+    let history = dir.join(HISTORY_DIR);
+    match std::fs::symlink_metadata(&history) {
+        Ok(m) if m.file_type().is_symlink() || !m.is_dir() => {
+            return Err(format!(
+                "{HISTORY_DIR}/ in the evidence folder is not a plain folder"
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir(&history).map_err(|e| io_err(&history, e))?;
+        }
+        Err(e) => return Err(io_err(&history, e)),
+    }
+    for (name, bytes) in [
+        (SUMS_FILE, prev_sums.as_slice()),
+        (EVIDENCE_FILE, text.as_bytes()),
+    ] {
+        let p = history.join(format!("{signed_before:03}-{name}"));
+        if p.exists() {
+            return Err(format!(
+                "{} already exists in the evidence folder",
+                p.display()
+            ));
+        }
+        write_atomic(&p, bytes)?;
+    }
     let step = &mut ev.steps[idx];
     step.result = match o.result {
         ManualResult::Pass => StepResult::Pass,
@@ -1717,6 +1932,8 @@ pub fn sign_step(dir: &Path, o: SignOptions) -> Result<Evidence, String> {
             "at": at,
             "who": tester,
             "what": "sign-step",
+            "step": o.step,
+            "prev_fingerprint": prev_fingerprint,
             "detail": format!(
                 "{} = {verdict}{}",
                 o.step,
