@@ -98,7 +98,7 @@ async fn form_addresses(form: &Form) -> Result<Vec<(String, u16)>, String> {
 }
 
 /// The policy's host rules before a connection opens, as for a send (RIGEL-AUDIT-080).
-async fn check_form(form: &Form) -> Result<(), String> {
+pub(crate) async fn check_form(form: &Form) -> Result<(), String> {
     let addrs = form_addresses(form).await?;
     crate::panels::safety::connect::check(form.source.name(), &addrs)
 }

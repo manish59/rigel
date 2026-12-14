@@ -1069,6 +1069,8 @@ pub(crate) async fn test_table(
                 .and_then(toml::Value::as_integer)
                 .and_then(|p| u16::try_from(p).ok())
                 .unwrap_or(default_port);
+            // The policy's host rules before a login is tried (RIGEL-AUDIT-080).
+            crate::panels::safety::connect::check("smtp", &[(host.clone(), port)])?;
             let mut cfg = rigel_messaging::smtp::SmtpConfig::new(host, port);
             cfg.security = security;
             cfg.username = st("username").filter(|u| !u.is_empty());
@@ -1094,6 +1096,11 @@ pub(crate) async fn test_table(
             } else {
                 format!("{host}:443")
             };
+            let target = addr
+                .rsplit_once(':')
+                .and_then(|(h, p)| Some((h.trim_matches(['[', ']']).to_owned(), p.parse().ok()?)))
+                .ok_or_else(|| format!("cannot read the host and port of `{url}`"))?;
+            crate::panels::safety::connect::check(&kind, &[target])?;
             tokio::time::timeout(
                 std::time::Duration::from_secs(5),
                 tokio::net::TcpStream::connect(&addr),
@@ -1123,5 +1130,32 @@ fn example_name(kind: &str) -> &'static str {
         "loki" | "elasticsearch" | "opensearch" => "orders-logs",
         "jaeger" | "tempo" => "orders-traces",
         _ => "orders",
+    }
+}
+
+#[cfg(test)]
+mod connect_policy_tests {
+    /// RIGEL-AUDIT-080: the connection window's Test asks the policy before it dials,
+    /// for every kind of connection.
+    #[tokio::test]
+    async fn connection_tests_follow_the_policy() {
+        let _ws = crate::panels::safety::connect::tests::deny_evil();
+        let table = |s: &str| s.parse::<toml::Table>().unwrap();
+        let cases = [
+            ("smtp", "host = \"evil.example\"\nport = 25\n"),
+            ("s3", "endpoint = \"http://evil.example:9000\"\n"),
+            ("redis", "url = \"redis://evil.example:6379\"\n"),
+            ("mqtt", "host = \"evil.example\"\nport = 1883\n"),
+            ("kafka", "brokers = \"evil.example:9092\"\n"),
+        ];
+        for (kind, t) in cases {
+            let e = super::test_table(kind.into(), table(t), true)
+                .await
+                .unwrap_err();
+            assert!(
+                e.contains("refused by policy") && e.contains("evil.example"),
+                "{kind}: {e}"
+            );
+        }
     }
 }

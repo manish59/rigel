@@ -14,8 +14,19 @@ pub fn set_active(roots: Option<(PathBuf, PathBuf)>) {
     *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = roots;
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A test's workspace (root, trusted) in place of the app's, for this thread only.
+    pub(crate) static TEST_ACTIVE: std::cell::RefCell<Option<(PathBuf, bool)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// The open workspace's collection root and whether its project is trusted.
 pub fn active() -> Option<(PathBuf, bool)> {
+    #[cfg(test)]
+    if let Some(a) = TEST_ACTIVE.with(|t| t.borrow().clone()) {
+        return Some(a);
+    }
     let roots = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).clone();
     roots.map(|(root, project)| {
         let trusted =
@@ -51,7 +62,7 @@ pub fn check_in(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -75,5 +86,18 @@ mod tests {
         // A broken policy stops the connection.
         std::fs::write(d.path().join(".rigel/policy.toml"), "nope [").unwrap();
         assert!(check_in(d.path(), true, "orders-db", &evil).is_err());
+    }
+
+    /// A workspace whose policy denies `evil.example`, active on this thread.
+    pub(crate) fn deny_evil() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join(".rigel")).unwrap();
+        std::fs::write(
+            d.path().join(".rigel/policy.toml"),
+            "version = 1\n[[rule]]\nid = \"h\"\ndeny_hosts = [\"evil.example\"]\n",
+        )
+        .unwrap();
+        TEST_ACTIVE.with(|t| *t.borrow_mut() = Some((d.path().to_owned(), true)));
+        d
     }
 }
