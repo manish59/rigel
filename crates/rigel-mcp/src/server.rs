@@ -1051,6 +1051,28 @@ fn baseline_origins(root: &Path) -> Vec<Origin> {
             if let Some(u) = resolved.network_url() {
                 add(Origin::of_url(&endpoint_url(&u)));
             }
+            // Brokers and addresses saved on the item itself (`[kafka] brokers`,
+            // `[message] address`), which `network_url` does not cover.
+            let inline = match (&r.kafka, &r.message) {
+                (Some(k), _) => Some(("kafka", serde_json::to_value(k).ok())),
+                (_, Some(m)) => Some((
+                    m.source.split(':').next().unwrap_or_default(),
+                    serde_json::to_value(m).ok(),
+                )),
+                _ => None,
+            };
+            if let Some((kind, Some(serde_json::Value::Object(mut m)))) = inline {
+                for v in m.values_mut() {
+                    if let serde_json::Value::String(s) = v {
+                        *s = interpolate(s, sc);
+                    }
+                }
+                for (h, port) in rigel_hubs::messages::inline_addresses(kind, &m) {
+                    add(Origin::of_url(&rigel_hubs::endpoints::connect_url(
+                        &h, port,
+                    )));
+                }
+            }
         }
     }
     let (conns, _) = rigel_hubs::project_of(root);

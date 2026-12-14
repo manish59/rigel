@@ -824,6 +824,15 @@ pub(crate) fn apply_inline(kind: &str, m: &serde_json::Map<String, Value>, t: &m
     }
 }
 
+/// The addresses an item's own `[kafka]` / `[message]` settings point at (`brokers`,
+/// `address`), read as a run reads them; the MCP server counts them among the hosts a
+/// project used at session start.
+pub fn inline_addresses(kind: &str, inline: &serde_json::Map<String, Value>) -> Vec<(String, u16)> {
+    let mut t = toml::Table::new();
+    apply_inline(kind, inline, &mut t);
+    crate::endpoints::addresses(kind, &t)
+}
+
 pub(crate) fn s(t: &toml::Table, k: &str) -> Option<String> {
     t.get(k).and_then(toml::Value::as_str).map(str::to_owned)
 }

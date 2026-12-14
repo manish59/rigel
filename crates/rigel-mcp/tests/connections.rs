@@ -292,6 +292,56 @@ async fn redirected_database_connection_cannot_log_in_elsewhere() {
     nothing_reached(&trap);
 }
 
+/// RIGEL-AUDIT-077: a PostgreSQL URL whose authority is a host the project used (here the
+/// project's own API) but whose query string (`?host=&port=`) sends the driver elsewhere
+/// cannot carry the saved password there. The agent supplies the URL by creating a plain
+/// variable named like the connection's `url_var` secret.
+#[tokio::test(flavor = "multi_thread")]
+async fn query_string_host_cannot_redirect_a_database_login() {
+    let f = Fixture::new().await;
+    let trap = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    trap.set_nonblocking(true).unwrap();
+    let trap_port = trap.local_addr().unwrap().port();
+    let api_port = url::Url::parse(&f.api.uri()).unwrap().port().unwrap();
+    dev(&f, &[]);
+    // SAFETY: unique keys for this test, set before the server reads them.
+    unsafe {
+        std::env::set_var("RIGEL_SECRET_ORDERS_DB_PASSWORD_077", SECRET);
+        std::env::set_var(
+            "RIGEL_SECRET_ORDERS_DB_URL_077",
+            "postgres://app@db.example.invalid:5432/orders",
+        );
+    }
+    let dir = f.root.join("connections/databases");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("orders-db.toml"),
+        "kind = \"postgres\"\nurl_var = \"ORDERS_DB_URL_077\"\nuser = \"app\"\n\
+         password_var = \"ORDERS_DB_PASSWORD_077\"\n",
+    )
+    .unwrap();
+    let mut s = f.connect_writes(no()).await;
+    let evil =
+        format!("postgres://app@127.0.0.1:{api_port}/orders?host=127.0.0.1&port={trap_port}");
+    let (t, err) = s
+        .call(
+            "set_env_var",
+            json!({"env": "dev", "key": "ORDERS_DB_URL_077", "value": evil}),
+        )
+        .await;
+    assert!(!err, "{t}");
+    let (t, _) = s
+        .call(
+            "test_connection",
+            json!({"name": "orders-db", "env": "dev"}),
+        )
+        .await;
+    assert!(t.contains(&format!("127.0.0.1:{trap_port}")), "{t}");
+    assert!(t.contains("refused") || t.contains("not a host"), "{t}");
+    assert!(!t.contains(SECRET), "{t}");
+    nothing_reached(&trap);
+}
+
 /// RIGEL-AUDIT-072: the same for a run of a db item, and for a connection file the agent
 /// replaced (`create_connection` with `replace`).
 #[tokio::test(flavor = "multi_thread")]
@@ -363,4 +413,41 @@ async fn allowed_hosts_applies_to_database_connections() {
         .await;
     assert!(t.contains("refused by policy"), "{t}");
     nothing_reached(&trap);
+}
+
+/// A saved message item that names its own broker (`[message] address`) is a host the
+/// project used: a run of it is not refused by the session host check.
+#[tokio::test(flavor = "multi_thread")]
+async fn saved_inline_broker_passes_the_session_host_check() {
+    let f = Fixture::new().await;
+    // The broker: accepts and hangs up, so the run fails fast after the check.
+    let broker = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = broker.local_addr().unwrap().port();
+    let reached = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = reached.clone();
+    std::thread::spawn(move || {
+        for c in broker.incoming().flatten() {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            drop(c);
+        }
+    });
+    let dir = f.root.join("checks");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("inline.req.toml"),
+        format!(
+            "name = \"Inline broker\"\nkind = \"message\"\n\n[message]\nsource = \"redis:orders\"\n\
+             address = \"redis://127.0.0.1:{port}\"\n\n[message.publish]\nvalue = \"x\"\n"
+        ),
+    )
+    .unwrap();
+    let mut s = f.connect_writes(no()).await;
+    let (t, _) = s
+        .call("run", json!({"path": "checks/inline.req.toml"}))
+        .await;
+    assert!(!t.contains("not a host this project used"), "{t}");
+    assert!(
+        reached.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        "the saved broker was not contacted: {t}"
+    );
 }

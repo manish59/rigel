@@ -77,6 +77,16 @@ impl Registry {
         {
             let _ = url.set_host(Some("127.0.0.1"));
             let _ = url.set_port(Some(tunnel.local_port()));
+            // A query-string host or port would take the driver around the tunnel.
+            let kept: Vec<(String, String)> = url
+                .query_pairs()
+                .filter(|(k, _)| !matches!(k.as_ref(), "host" | "hostaddr" | "port"))
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+            url.set_query(None);
+            if !kept.is_empty() {
+                url.query_pairs_mut().extend_pairs(kept);
+            }
             local.url = Some(url.to_string());
         }
         let inner = driver.connect(&local).await?;
@@ -96,8 +106,78 @@ fn default_port(kind: &str) -> Option<u16> {
     }
 }
 
+/// The `host:port` pairs a built-in SQL driver dials for `spec`, read from the same
+/// options it connects with, so a connection string cannot name one host and reach
+/// another (RIGEL-AUDIT-077). `None` for kinds the built-in drivers do not handle; empty
+/// for SQLite and Unix sockets. An SSH tunnel's own host is not included.
+pub fn driver_targets(spec: &ConnectionSpec) -> Option<DbResult<Vec<(String, u16)>>> {
+    let targets = match spec.kind.as_str() {
+        "postgres" | "postgresql" => crate::postgres::build_options(spec).map(|o| {
+            if o.get_socket().is_some() || o.get_host().starts_with('/') {
+                return Vec::new();
+            }
+            let port = o.get_port();
+            let mut out = vec![(o.get_host().to_owned(), port)];
+            // `hostaddr` replaces the host for the TCP connection; sqlx keeps it private.
+            for addr in pg_hostaddrs(spec) {
+                if !out.iter().any(|(h, _)| *h == addr) {
+                    out.push((addr, port));
+                }
+            }
+            out
+        }),
+        "mysql" | "mariadb" => crate::mysql::build_options(spec).map(|o| {
+            if o.get_socket().is_some() {
+                Vec::new()
+            } else {
+                vec![(o.get_host().to_owned(), o.get_port())]
+            }
+        }),
+        "mssql" | "sqlserver" => crate::mssql::build_config(spec).map(|c| {
+            let addr = c.get_addr();
+            addr.rsplit_once(':')
+                .and_then(|(h, p)| Some((h.trim_matches(['[', ']']).to_owned(), p.parse().ok()?)))
+                .into_iter()
+                .collect()
+        }),
+        "sqlite" => Ok(Vec::new()),
+        _ => return None,
+    };
+    Some(targets)
+}
+
+/// `hostaddr` values sqlx would use for `spec`: the connection string's, else `PGHOSTADDR`.
+fn pg_hostaddrs(spec: &ConnectionSpec) -> Vec<String> {
+    let from_url: Vec<String> = spec
+        .url
+        .as_deref()
+        .and_then(|u| url::Url::parse(u).ok())
+        .map(|u| {
+            u.query_pairs()
+                .filter(|(k, _)| k == "hostaddr")
+                .map(|(_, v)| v.into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    if !from_url.is_empty() {
+        return from_url;
+    }
+    std::env::var("PGHOSTADDR")
+        .ok()
+        .filter(|v| v.parse::<std::net::IpAddr>().is_ok())
+        .into_iter()
+        .collect()
+}
+
 /// Remote host and port a tunnel must reach.
 fn endpoint(spec: &ConnectionSpec) -> DbResult<(String, u16)> {
+    // The driver's own view first: a query-string `host=` would otherwise send the
+    // connection around the tunnel.
+    if let Some(Ok(t)) = driver_targets(spec)
+        && let Some(last) = t.last()
+    {
+        return Ok(last.clone());
+    }
     if let Some(u) = &spec.url
         && let Ok(url) = url::Url::parse(u)
         && let Some(h) = url.host_str()
@@ -179,5 +259,38 @@ mod tests {
         assert_eq!(endpoint(&s).unwrap(), ("h".into(), 5432));
         s.url = Some("postgres://u:p@dbhost:6000/x".into());
         assert_eq!(endpoint(&s).unwrap(), ("dbhost".into(), 6000));
+        s.url = Some("postgres://u:p@dbhost:6000/x?host=other&port=7000".into());
+        assert_eq!(endpoint(&s).unwrap(), ("other".into(), 7000));
+    }
+
+    /// RIGEL-AUDIT-077: the hosts a driver dials come from its parsed options, so a
+    /// query string or an ADO string cannot hide the real host.
+    #[test]
+    fn driver_targets_follow_what_the_driver_dials() {
+        let t = |kind: &str, url: &str| {
+            let mut s = ConnectionSpec::new(kind);
+            s.url = Some(url.into());
+            driver_targets(&s).unwrap().unwrap()
+        };
+        assert_eq!(
+            t("postgres", "postgres://u:p@good:5432/d?host=evil&port=6543"),
+            vec![("evil".into(), 6543)]
+        );
+        assert_eq!(
+            t("postgres", "postgres://u:p@good/d?hostaddr=10.9.8.7"),
+            vec![("good".into(), 5432), ("10.9.8.7".into(), 5432)]
+        );
+        assert!(t("postgres", "postgres://u@x/d?host=/var/run/postgresql").is_empty());
+        assert_eq!(
+            t("mysql", "mysql://u:p@db.example:3307/d"),
+            vec![("db.example".into(), 3307)]
+        );
+        assert_eq!(
+            t("mssql", "server=tcp:evil.example,1500;user=sa;password=x"),
+            vec![("evil.example".into(), 1500)]
+        );
+        let mut s = ConnectionSpec::new("mongodb");
+        s.url = Some("mongodb://a".into());
+        assert!(driver_targets(&s).is_none());
     }
 }

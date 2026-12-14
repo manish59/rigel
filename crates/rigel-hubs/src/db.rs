@@ -706,12 +706,21 @@ impl DbHub {
             .resolve(&ctx)
             .map_err(|e| format!("database connection `{name}`: {e}"))?;
         // The policy sees every host the connection reaches, as configured (before
-        // `[hosts]` aliases), before credentials go there.
-        crate::endpoints::check_connect(
-            self.guard.get().map(|g| g.as_ref()),
-            name,
-            &spec_addresses(&spec),
-        )?;
+        // `[hosts]` aliases), before credentials go there: what the file names, and what
+        // the driver will actually dial from it (RIGEL-AUDIT-077).
+        let mut addrs = spec_addresses(&spec);
+        match rigel_db::registry::driver_targets(&spec) {
+            Some(Ok(dialed)) => {
+                for a in dialed {
+                    if !addrs.contains(&a) {
+                        addrs.push(a);
+                    }
+                }
+            }
+            Some(Err(e)) => return Err(format!("database connection `{name}`: {e}")),
+            None => {}
+        }
+        crate::endpoints::check_connect(self.guard.get().map(|g| g.as_ref()), name, &addrs)?;
         apply_spec_aliases(&mut spec, &aliases);
         // The key: the project, the environment and rules, and a hash of the effective
         // settings with the values of what they name.
@@ -1194,6 +1203,11 @@ fn spec_addresses(spec: &rigel_db::config::ConnectionSpec) -> Vec<(String, u16)>
     }
     if let Some(p) = spec.port {
         t.insert("port".into(), i64::from(p).into());
+    }
+    if let Some(e) = spec.options.get("endpoint") {
+        let mut o = toml::Table::new();
+        o.insert("endpoint".into(), e.clone().into());
+        t.insert("options".into(), o.into());
     }
     if let Some(ssh) = &spec.ssh {
         let mut s = toml::Table::new();

@@ -57,6 +57,14 @@ that is set matches; empty scope fields match everything.
 | `no_private_networks = true` | Refuse loopback, RFC 1918, link-local (cloud metadata), CGNAT, unique-local IPv6, IPv4-mapped IPv6 of those, `localhost`, `*.local`, `*.internal` and single-label names. |
 | `allow_methods = [..]`, `deny_methods = [..]` | Allowed or refused methods. |
 | `read_only = true` | Shorthand for `allow_methods = ["GET", "HEAD", "OPTIONS"]`. |
+| `require_tls = true` | Only `https`/`wss`. |
+| `max_timeout_ms`, `max_response_bytes` | Ceilings. The CLI clamps its default timeout and response cap to them, and refuses requests whose own timeout is higher. |
+| `forbid_insecure_tls = true` | Refuse `verify_tls = false`. |
+| `forbid_request_proxy = true` | Refuse requests (or collections) that set their own proxy. |
+| `forbid_secret_export = true` | Secrets may not be exported or printed (`evaluate_export`). |
+| `confirm = true` | Matching sends need a human's confirmation. |
+| `require_auth = true` | Matching requests must have authentication (own or inherited). |
+| `require_openapi_validation`, `require_breaking_change_gate` | Obligations: recorded here, enforced by the lanes that run those checks (`Policy::obligations`). |
 
 OAuth 2.0 token requests (token, refresh and device endpoints) are checked too, before the
 client secret is sent: host, address and TLS rules apply to them; method rules such as
@@ -67,15 +75,11 @@ Opening a database or message-broker connection is checked the same way, before 
 password is used: each host the connection reaches (`host`/`port`, `url`, `brokers`, an `[ssh]`
 tunnel host) is checked as `tcp://host:port/` against host and address rules, not method
 rules. The audit log shows it as `CONNECT`. Hosts are checked as the connection file names
-them, before an environment's `[hosts]` aliases are applied.
-| `require_tls = true` | Only `https`/`wss`. |
-| `max_timeout_ms`, `max_response_bytes` | Ceilings. The CLI clamps its default timeout and response cap to them, and refuses requests whose own timeout is higher. |
-| `forbid_insecure_tls = true` | Refuse `verify_tls = false`. |
-| `forbid_request_proxy = true` | Refuse requests (or collections) that set their own proxy. |
-| `forbid_secret_export = true` | Secrets may not be exported or printed (`evaluate_export`). |
-| `confirm = true` | Matching sends need a human's confirmation. |
-| `require_auth = true` | Matching requests must have authentication (own or inherited). |
-| `require_openapi_validation`, `require_breaking_change_gate` | Obligations: recorded here, enforced by the lanes that run those checks (`Policy::obligations`). |
+them, before an environment's `[hosts]` aliases are applied. Connection strings are read the
+way the drivers read them: every host of a multi-host URL, a PostgreSQL query `host=` /
+`hostaddr=` / `port=`, an ADO.NET `Server=`, and for PostgreSQL, MySQL and SQL Server the host
+and port the driver will dial. A string with no readable host is checked as a placeholder
+host under `.invalid`, so it is refused wherever `allow_hosts` restricts hosts.
 
 Host patterns are `[scheme://]host-glob[:port]`: `api.example.com`, `*.example.com`
 (`*` matches any run of characters, dots included), `https://api.example.com`
