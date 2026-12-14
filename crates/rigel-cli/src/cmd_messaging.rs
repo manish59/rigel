@@ -900,20 +900,21 @@ mod tests {
 
     #[tokio::test]
     async fn password_comes_from_env_not_argv() {
-        // SAFETY: no other test reads or writes this variable.
-        unsafe { std::env::set_var("RIGEL_TEST_MQ_PW", "pw-from-env") };
+        // A variable the test process already has: tests never write the environment, since
+        // another test thread may be reading it (RIGEL-AUDIT-064).
+        let want = std::env::var("PATH").unwrap();
         let m = M::try_parse_from([
             "t",
             "--username",
             "bob",
             "--password-env",
-            "RIGEL_TEST_MQ_PW",
+            "PATH",
             "sub",
             "a/#",
         ])
         .unwrap();
         let r = mqtt_request(&m.a).await.unwrap();
-        assert_eq!(r.password.as_deref(), Some("pw-from-env"));
+        assert_eq!(r.password.as_deref(), Some(want.as_str()));
         let m =
             M::try_parse_from(["t", "--password-env", "RIGEL_NOPE_NOT_SET", "sub", "a"]).unwrap();
         let e = mqtt_request(&m.a).await.unwrap_err().to_string();

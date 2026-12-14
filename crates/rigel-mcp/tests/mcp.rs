@@ -345,7 +345,8 @@ async fn secret_from_env_var_is_masked_too() {
         name: "ci".into(),
         variables: vec![rigel_model::Variable {
             description: Default::default(),
-            key: "api_token".into(),
+            // Its own variable: `api_token` holds the fixture's secret for the other tests.
+            key: "ci_token".into(),
             value: String::new(),
             secret: true,
             enabled: true,
@@ -353,13 +354,17 @@ async fn secret_from_env_var_is_masked_too() {
         hosts: Default::default(),
     };
     f.add_env(env);
-    // SAFETY: set before any other thread in this test reads it.
-    unsafe { std::env::set_var("RIGEL_SECRET_API_TOKEN", "from-env-VALUE-424242") };
+    common::expect_env("RIGEL_SECRET_CI_TOKEN", "from-env-VALUE-424242");
+    let mut me = rigel_model::Request::new("Ci", "GET", "{{base_url}}/me");
+    me.auth = rigel_model::Auth::Bearer {
+        token: "{{ci_token}}".into(),
+    };
+    rigel_model::fs::save_request(&f.root.join("auth/ci.req.toml"), &me).unwrap();
     let mut s = f.connect(no()).await;
     let v = s
         .call_json(
             "run_request",
-            json!({"path": "auth/me.req.toml", "env": "ci"}),
+            json!({"path": "auth/ci.req.toml", "env": "ci"}),
         )
         .await;
     let id = v["response_id"].as_str().unwrap();
@@ -667,8 +672,7 @@ fn ref_env(f: &Fixture) {
 async fn resolved_secret_reference_is_sent_but_masked_in_output() {
     let f = Fixture::new().await;
     ref_env(&f);
-    // SAFETY: set before any other thread in this test reads it.
-    unsafe { std::env::set_var("RIGEL_MCP_REF_VALUE", "from-ref-VALUE-737373") };
+    common::expect_env("RIGEL_MCP_REF_VALUE", "from-ref-VALUE-737373");
     let mut s = f.connect(no()).await;
     let v = s
         .call_json(
@@ -696,7 +700,7 @@ async fn resolved_secret_reference_is_sent_but_masked_in_output() {
 async fn untrusted_collection_refuses_secret_references() {
     let f = Fixture::new().await;
     ref_env(&f);
-    unsafe { std::env::set_var("RIGEL_MCP_REF_VALUE", "from-ref-VALUE-737373") };
+    common::expect_env("RIGEL_MCP_REF_VALUE", "from-ref-VALUE-737373");
     let mut s = f.connect_untrusted(no()).await;
     let (text, err) = s
         .call(

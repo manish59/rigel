@@ -91,15 +91,60 @@ pub fn big_items() -> Value {
     json!({"items": items, "next": null, "total": 200})
 }
 
+/// Every process variable the tests in this crate read, set once before the first fixture
+/// starts. Tests never call `set_var` themselves: another test thread may be reading the
+/// environment at that moment (RIGEL-AUDIT-064). Every value is distinct per key.
+const PRESET_ENV: &[(&str, &str)] = &[
+    ("RIGEL_SECRET_API_TOKEN", SECRET),
+    ("RIGEL_SECRET_CI_TOKEN", "from-env-VALUE-424242"),
+    ("RIGEL_MCP_REF_VALUE", "from-ref-VALUE-737373"),
+    ("RIGEL_SECRET_REDIR_KEY", "REDIR-SECRET-abcdef"),
+    ("RIGEL_SECRET_REDIR2_KEY", "REDIR2-SECRET-abcdef"),
+    ("RIGEL_SECRET_NESTED_KEY", "NESTED-SECRET-zz9"),
+    ("RIGEL_SECRET_PHP_KEY", "abc/def/ghi/SLASHSECRET"),
+    ("RIGEL_SECRET_MINTED", "ORIGINAL-VALUE-0001"),
+    ("RIGEL_SECRET_ORDERS_DB_PASSWORD_072A", SECRET),
+    ("RIGEL_SECRET_ORDERS_DB_PASSWORD_072B", SECRET),
+    ("RIGEL_SECRET_ORDERS_DB_PASSWORD_072C", SECRET),
+    ("RIGEL_SECRET_ORDERS_DB_PASSWORD_018", SECRET),
+    ("RIGEL_SECRET_ORDERS_DB_PASSWORD_077", SECRET),
+    (
+        "RIGEL_SECRET_ORDERS_DB_URL_077",
+        "postgres://app@db.example.invalid:5432/orders",
+    ),
+];
+
+/// Set [`PRESET_ENV`] once. Every test reaches this through [`Fixture::new`] before it
+/// starts servers or threads of its own; the `Once` holds the other test threads at the
+/// same point until it is done.
+pub fn preset_env() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        for (k, v) in PRESET_ENV {
+            // SAFETY: the only write to the environment in these tests, made while every
+            // other test thread waits on this `Once` before touching servers or clients.
+            unsafe { std::env::set_var(k, v) };
+        }
+    });
+}
+
+/// Check that `key` holds `val` from [`PRESET_ENV`] (a test that needs a new variable adds
+/// it there instead of calling `set_var`).
+#[allow(dead_code)]
+pub fn expect_env(key: &str, val: &str) {
+    preset_env();
+    assert_eq!(
+        std::env::var(key).as_deref(),
+        Ok(val),
+        "add {key} to PRESET_ENV in tests/common/mod.rs"
+    );
+}
+
 impl Fixture {
     pub async fn new() -> Self {
         // The fixture's secret variable is blanked on disk; supply the value
         // the way real users do, so environment auth really carries it.
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| {
-            // SAFETY: runs once, before any fixture reads the environment.
-            unsafe { std::env::set_var("RIGEL_SECRET_API_TOKEN", SECRET) };
-        });
+        preset_env();
         let api = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/items"))

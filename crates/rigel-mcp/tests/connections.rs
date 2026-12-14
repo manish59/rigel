@@ -241,8 +241,7 @@ fn saved_postgres(f: &Fixture, secret: &str) -> std::net::TcpListener {
             ("orders_db_port", "5432", false),
         ],
     );
-    // SAFETY: unique key per test, set before the server reads it.
-    unsafe { std::env::set_var(format!("RIGEL_SECRET_{secret}"), SECRET) };
+    common::expect_env(&format!("RIGEL_SECRET_{secret}"), SECRET);
     let dir = f.root.join("connections/databases");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
@@ -304,14 +303,11 @@ async fn query_string_host_cannot_redirect_a_database_login() {
     let trap_port = trap.local_addr().unwrap().port();
     let api_port = url::Url::parse(&f.api.uri()).unwrap().port().unwrap();
     dev(&f, &[]);
-    // SAFETY: unique keys for this test, set before the server reads them.
-    unsafe {
-        std::env::set_var("RIGEL_SECRET_ORDERS_DB_PASSWORD_077", SECRET);
-        std::env::set_var(
-            "RIGEL_SECRET_ORDERS_DB_URL_077",
-            "postgres://app@db.example.invalid:5432/orders",
-        );
-    }
+    common::expect_env("RIGEL_SECRET_ORDERS_DB_PASSWORD_077", SECRET);
+    common::expect_env(
+        "RIGEL_SECRET_ORDERS_DB_URL_077",
+        "postgres://app@db.example.invalid:5432/orders",
+    );
     let dir = f.root.join("connections/databases");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(

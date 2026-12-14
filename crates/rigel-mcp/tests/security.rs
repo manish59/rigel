@@ -30,8 +30,7 @@ fn secret_env(f: &Fixture, envname: &str, key: &str, val: &str) {
     };
     f.add_env(env);
     let k = format!("RIGEL_SECRET_{}", key.to_ascii_uppercase());
-    // SAFETY: unique key per test, set before the server reads it.
-    unsafe { std::env::set_var(k, val) };
+    common::expect_env(&k, val);
 }
 
 async fn hits(s: &MockServer) -> usize {
