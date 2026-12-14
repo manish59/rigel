@@ -67,6 +67,42 @@ fn aws(form: &Form) -> Result<(AwsCredentials, String), String> {
     Ok((AwsCredentials::resolve(profile).map_err(err)?, region))
 }
 
+/// Every `host:port` the client for `form` dials (Kafka checks in its own client).
+async fn form_addresses(form: &Form) -> Result<Vec<(String, u16)>, String> {
+    let one = |kind: &str, key: &str, v: String| {
+        let mut t = toml::Table::new();
+        t.insert(key.to_owned(), v.into());
+        rigel_hubs::endpoints::addresses(kind, &t)
+    };
+    Ok(match form.source {
+        Source::Redis => one("redis", "url", form.redis_config()?.url),
+        Source::Mqtt => {
+            let r = form.mqtt_request()?;
+            vec![(r.host.clone(), r.port)]
+        }
+        Source::Amqp => {
+            let r = form.amqp_request()?;
+            vec![(r.host.clone(), r.port)]
+        }
+        Source::Nats => form
+            .nats_request()?
+            .servers
+            .into_iter()
+            .flat_map(|s| one("nats", "url", s))
+            .collect(),
+        Source::Kafka => Vec::new(),
+        _ => endpoint(form)
+            .map(|e| one("sqs", "endpoint", e))
+            .unwrap_or_default(),
+    })
+}
+
+/// The policy's host rules before a connection opens, as for a send (RIGEL-AUDIT-080).
+async fn check_form(form: &Form) -> Result<(), String> {
+    let addrs = form_addresses(form).await?;
+    crate::panels::safety::connect::check(form.source.name(), &addrs)
+}
+
 fn endpoint(form: &Form) -> Option<String> {
     Some(form.addr.trim().to_owned()).filter(|a| !a.is_empty())
 }
@@ -111,6 +147,7 @@ fn servicebus(form: &Form) -> Result<ServiceBusClient, String> {
 
 /// Publish the form's payload once. Returns a one-line result.
 pub async fn publish(form: Form) -> Result<String, String> {
+    check_form(&form).await?;
     let bytes = payload::encode(&form.payload, form.format).map_err(err)?;
     let pairs = form.pairs()?;
     let n = bytes.len();
@@ -260,6 +297,7 @@ pub async fn publish(form: Form) -> Result<String, String> {
 
 /// Connect with the form's settings and close again ("Test connection"). Sends nothing.
 pub async fn test_connect(form: Form) -> Result<String, String> {
+    check_form(&form).await?;
     let ok = |what: &str| Ok(format!("Connected to {what}"));
     match form.source {
         Source::Redis => {
@@ -304,6 +342,7 @@ pub async fn test_connect(form: Form) -> Result<String, String> {
 
 /// Run one Redis command and return its reply as JSON.
 pub async fn redis_command(form: Form, args: Vec<String>) -> Result<Value, String> {
+    check_form(&form).await?;
     let c = RedisClient::connect(&form.redis_config()?)
         .await
         .map_err(err)?;
@@ -539,6 +578,7 @@ const RECEIVE_WAIT: Duration = Duration::from_secs(2);
 /// "Receive N" on a cloud queue: read up to `n` messages, then release them all at once
 /// (SQS visibility 0, Service Bus abandon, Pub/Sub ack deadline 0). Never deletes.
 pub async fn receive_n(form: Form, n: u32) -> Result<Browsed, String> {
+    check_form(&form).await?;
     let sub = form.sub.trim().to_owned();
     if sub.is_empty() {
         return Err(format!(
@@ -635,7 +675,11 @@ pub fn start_subscribe(form: Form, ev: UnboundedSender<Ev>) -> Subscription {
     let s2 = stop.clone();
     let task = runtime()
         .spawn(async move {
-            if let Err(e) = subscribe_inner(form, &ev, &s2).await {
+            let checked = check_form(&form).await;
+            if let Err(e) = match checked {
+                Ok(()) => subscribe_inner(form, &ev, &s2).await,
+                Err(e) => Err(e),
+            } {
                 let _ = ev.send(Ev::State(ConnState::Failed(e)));
             }
         })

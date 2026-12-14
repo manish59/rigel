@@ -7,6 +7,7 @@
 //! policy can leave its prompt here for the Policy tab to show.
 
 mod app;
+pub(crate) mod connect;
 mod demo;
 pub(crate) mod policy;
 pub mod scan;

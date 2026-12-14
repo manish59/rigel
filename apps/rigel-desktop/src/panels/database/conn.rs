@@ -249,6 +249,11 @@ pub async fn open(
     let spec = tokio::task::spawn_blocking(move || resolve(&ctx2, &cfg2, allow_writes))
         .await
         .map_err(|e| DbError::Io(e.to_string()))??;
+    // The policy's host rules, as for a send: every host the connection reaches
+    // (RIGEL-AUDIT-080).
+    let addrs = rigel_hubs::db::connection_addresses(&spec).map_err(DbError::Config)?;
+    crate::panels::safety::connect::check_in(&ctx.root, ctx.trusted, &spec.kind, &addrs)
+        .map_err(DbError::Config)?;
     let hook: ConfirmHook = Arc::new(move |_| confirmed.load(Ordering::SeqCst));
     let policy = WritePolicy {
         allow_writes,

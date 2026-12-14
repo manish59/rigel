@@ -708,18 +708,8 @@ impl DbHub {
         // The policy sees every host the connection reaches, as configured (before
         // `[hosts]` aliases), before credentials go there: what the file names, and what
         // the driver will actually dial from it (RIGEL-AUDIT-077).
-        let mut addrs = spec_addresses(&spec);
-        match rigel_db::registry::driver_targets(&spec) {
-            Some(Ok(dialed)) => {
-                for a in dialed {
-                    if !addrs.contains(&a) {
-                        addrs.push(a);
-                    }
-                }
-            }
-            Some(Err(e)) => return Err(format!("database connection `{name}`: {e}")),
-            None => {}
-        }
+        let addrs = connection_addresses(&spec)
+            .map_err(|e| format!("database connection `{name}`: {e}"))?;
         crate::endpoints::check_connect(self.guard.get().map(|g| g.as_ref()), name, &addrs)?;
         apply_spec_aliases(&mut spec, &aliases);
         // The key: the project, the environment and rules, and a hash of the effective
@@ -1190,6 +1180,27 @@ fn rows_json(r: &QueryResult) -> Vec<Value> {
             Value::Object(m)
         })
         .collect()
+}
+
+/// Every `host:port` a resolved database connection reaches: what it names (see
+/// [`crate::endpoints::addresses`]) and what the built-in driver will dial from it
+/// (RIGEL-AUDIT-077). Check these before opening it.
+pub fn connection_addresses(
+    spec: &rigel_db::config::ConnectionSpec,
+) -> Result<Vec<(String, u16)>, String> {
+    let mut addrs = spec_addresses(spec);
+    match rigel_db::registry::driver_targets(spec) {
+        Some(Ok(dialed)) => {
+            for a in dialed {
+                if !addrs.contains(&a) {
+                    addrs.push(a);
+                }
+            }
+        }
+        Some(Err(e)) => return Err(e.to_string()),
+        None => {}
+    }
+    Ok(addrs)
 }
 
 /// The hosts a resolved connection reaches (see [`crate::endpoints::addresses`]).

@@ -19,6 +19,10 @@ use crate::panels::protocols::model::{ConnState, Ev};
 /// Build a client. Nothing connects until the first call. `trusted` allows a
 /// profile's token command and weakened TLS settings (workspace trust).
 pub fn client(profile: &KafkaProfile, trusted: bool) -> Result<Arc<KafkaClient>, String> {
+    // The policy's host rules apply to the brokers, as to a send (RIGEL-AUDIT-080).
+    let mut t = toml::Table::new();
+    t.insert("brokers".into(), profile.brokers.clone().into());
+    crate::panels::safety::connect::check("kafka", &rigel_hubs::endpoints::addresses("kafka", &t))?;
     let trust = ProfileTrust {
         allow_token_command: trusted,
         allow_insecure_properties: false,

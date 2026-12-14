@@ -76,7 +76,7 @@ impl AppView {
         self.close_all_protos(cx);
         // Close idle pooled database connections of the project being closed.
         crate::exec::evict_hubs();
-        cx.set_global(crate::panels::request::body::graphql::ActiveWorkspace::default());
+        crate::panels::safety::connect::set_active(None);
         self.ws = None;
         self.tools.conns.update(cx, |c, cx| c.close(cx));
         self.welcome.scratch_saved = None;

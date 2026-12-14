@@ -5,7 +5,7 @@
 //! Params panel. Switching modes keeps every mode's content
 //! (`rigel_app_core::state::body`).
 
-pub(crate) mod graphql;
+mod graphql;
 mod graphql_plan;
 #[cfg(test)]
 mod panel_tests;
