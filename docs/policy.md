@@ -86,7 +86,13 @@ dial are checked as well: after `[hosts]` aliases, with each host name resolved 
 IP as it is). An alias or a DNS answer that points at a refused address is refused, and a
 name that cannot be resolved is refused too. Without such a rule nothing extra is looked up.
 Through an SSH tunnel only the tunnel host is resolved here; the database behind it is
-reached by the tunnel host.
+reached by the tunnel host. This applies to `rigel run`, `rigel test`, scripts and MCP
+`run_protocol`, which load the governance policy; other MCP tools follow the agent policy,
+which has no address rules. A `mongodb+srv://` string is checked by its SRV name's ordinary
+address; most SRV names have none, so under these rules use the standard `mongodb://` string
+with the members' hosts. Hosts a cluster announces later (Kafka brokers, replica-set
+members, Redis Cluster nodes) are not checked, and the driver resolves the name again when
+it dials.
 
 Host patterns are `[scheme://]host-glob[:port]`: `api.example.com`, `*.example.com`
 (`*` matches any run of characters, dots included), `https://api.example.com`
