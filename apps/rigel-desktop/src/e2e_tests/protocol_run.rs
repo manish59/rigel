@@ -219,6 +219,35 @@ fn an_untrusted_project_does_not_run(cx: &mut TestAppContext) {
     });
 }
 
+fn have_git() -> bool {
+    let found = std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .is_ok();
+    tool_present(found, "git")
+}
+
+/// Whether `tool` can run (`found`). A missing tool fails the test when `RIGEL_REQUIRE_TOOLS`
+/// names it (CI lists the tools its runners have); otherwise it prints a skip note that
+/// `cargo test` shows, so a missing tool is never a silent pass (RIGEL-AUDIT-056).
+fn tool_present(found: bool, tool: &str) -> bool {
+    if found {
+        return true;
+    }
+    let required = std::env::var("RIGEL_REQUIRE_TOOLS").unwrap_or_default();
+    assert!(
+        !required.split([' ', ',']).any(|t| t == tool),
+        "{tool} is not installed, but RIGEL_REQUIRE_TOOLS lists it"
+    );
+    // Straight to the stderr handle: libtest hides `eprintln!` output of passing tests.
+    use std::io::Write as _;
+    let _ = writeln!(
+        std::io::stderr(),
+        "SKIPPED, not run: {tool} is not installed"
+    );
+    false
+}
+
 fn run_git(root: &Path, args: &[&str]) -> bool {
     std::process::Command::new("git")
         .arg("-C")
@@ -258,10 +287,11 @@ fn a_protocol_is_frozen_from_the_screen(cx: &mut TestAppContext) {
     assert!(view.read_with(cx, |r, _| r.freeze_reasons()[0].contains("git")));
     cx.update(|_, a| view.update(a, |r, cx| r.close_freeze_form(cx)));
 
-    // Commit it (skip quietly when git is missing), then freeze.
-    if !run_git(&root, &["init", "-q"]) {
+    // Commit it (skip visibly when git is missing), then freeze.
+    if !have_git() {
         return;
     }
+    assert!(run_git(&root, &["init", "-q"]));
     for (k, v) in [
         ("user.name", "T"),
         ("user.email", "t@example.com"),
@@ -317,9 +347,10 @@ fn an_untrusted_project_never_runs_git(cx: &mut TestAppContext) {
     let b = tmp.path().join("b");
     project(&a, "http://127.0.0.1:9");
     project(&b, "http://127.0.0.1:9");
-    if !run_git(&b, &["init", "-q"]) {
+    if !have_git() {
         return;
     }
+    assert!(run_git(&b, &["init", "-q"]));
     let mark = tmp.path().join("fsmonitor-ran");
     let hook = tmp.path().join("hook.sh");
     std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", mark.display())).unwrap();

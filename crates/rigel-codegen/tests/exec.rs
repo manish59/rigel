@@ -202,6 +202,27 @@ fn have(cmd: &str, arg: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether `tool` can run (`found`). A missing tool fails the test when `RIGEL_REQUIRE_TOOLS`
+/// names it (CI lists the tools its runners have); otherwise it prints a skip note that
+/// `cargo test` shows, so a missing tool is never a silent pass (RIGEL-AUDIT-056).
+fn tool_present(found: bool, tool: &str) -> bool {
+    if found {
+        return true;
+    }
+    let required = std::env::var("RIGEL_REQUIRE_TOOLS").unwrap_or_default();
+    assert!(
+        !required.split([' ', ',']).any(|t| t == tool),
+        "{tool} is not installed, but RIGEL_REQUIRE_TOOLS lists it"
+    );
+    // Straight to the stderr handle: libtest hides `eprintln!` output of passing tests.
+    use std::io::Write as _;
+    let _ = writeln!(
+        std::io::stderr(),
+        "SKIPPED, not run: {tool} is not installed"
+    );
+    false
+}
+
 fn python_has_requests() -> bool {
     Command::new("python3")
         .args(["-c", "import requests"])
@@ -274,17 +295,16 @@ fn run_case(target: Target, how: &dyn Fn(&std::path::Path, &str) -> Command) {
     }
 }
 
+// Windows: Git Bash hands curl.exe its arguments through the ANSI code page, so
+// non-ASCII bodies arrive as `?` whatever the snippet says. The PowerShell and cmd
+// targets cover Windows.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "bash snippets are not run on Windows (Git Bash mangles non-ASCII arguments)"
+)]
 fn curl_bash_executes_identically() {
-    // Windows: Git Bash hands curl.exe its arguments through the ANSI code page, so
-    // non-ASCII bodies arrive as `?` whatever the snippet says. The PowerShell and cmd
-    // targets cover Windows.
-    if cfg!(windows) {
-        eprintln!("skipping: bash snippets are not run on Windows");
-        return;
-    }
-    if !have("curl", "--version") {
-        eprintln!("skipping: curl not installed");
+    if !tool_present(have("curl", "--version"), "curl") {
         return;
     }
     // From a file, not `sh -c <snippet>`: Windows re-encodes command-line arguments
@@ -308,8 +328,7 @@ fn script_runner(
 
 #[test]
 fn python_http_client_executes_identically() {
-    if !have("python3", "--version") {
-        eprintln!("skipping: python3 not installed");
+    if !tool_present(have("python3", "--version"), "python3") {
         return;
     }
     run_case(
@@ -320,8 +339,7 @@ fn python_http_client_executes_identically() {
 
 #[test]
 fn python_requests_executes_identically() {
-    if !python_has_requests() {
-        eprintln!("skipping: python3 `requests` not installed");
+    if !tool_present(python_has_requests(), "python3-requests") {
         return;
     }
     run_case(
@@ -332,8 +350,7 @@ fn python_requests_executes_identically() {
 
 #[test]
 fn node_https_executes_identically() {
-    if !have("node", "--version") {
-        eprintln!("skipping: node not installed");
+    if !tool_present(have("node", "--version"), "node") {
         return;
     }
     run_case(Target::NodeHttps, &script_runner("node", "snippet.js", &[]));
@@ -341,8 +358,7 @@ fn node_https_executes_identically() {
 
 #[test]
 fn node_fetch_executes_identically() {
-    if !have("node", "--version") {
-        eprintln!("skipping: node not installed");
+    if !tool_present(have("node", "--version"), "node") {
         return;
     }
     run_case(
@@ -353,8 +369,7 @@ fn node_fetch_executes_identically() {
 
 #[test]
 fn ruby_net_http_executes_identically() {
-    if !have("ruby", "--version") {
-        eprintln!("skipping: ruby not installed");
+    if !tool_present(have("ruby", "--version"), "ruby") {
         return;
     }
     run_case(
@@ -368,8 +383,10 @@ fn java_http_executes_identically() {
     // `java Main.java` runs a single source file (JDK 11+), no build step.
     // `java --version` (two dashes) exists from JDK 9; the Windows runner's default is JDK 8,
     // which treats `Main.java` as a class name.
-    if !have("javac", "-version") || !have("java", "--version") {
-        eprintln!("skipping: a JDK 11+ is not installed");
+    if !tool_present(
+        have("javac", "-version") && have("java", "--version"),
+        "java",
+    ) {
         return;
     }
     run_case(Target::JavaHttp, &script_runner("java", "Main.java", &[]));
@@ -377,8 +394,7 @@ fn java_http_executes_identically() {
 
 #[test]
 fn swift_urlsession_executes_identically() {
-    if !have("swift", "--version") {
-        eprintln!("skipping: swift not installed");
+    if !tool_present(have("swift", "--version"), "swift") {
         return;
     }
     run_case(

@@ -54,7 +54,12 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked --no-fail-fast
+      - name: cargo test
+        env:
+          # Tests that run git or a language toolchain fail, instead of skipping, when a
+          # tool listed here is missing (RIGEL-AUDIT-056). These runner images have them.
+          RIGEL_REQUIRE_TOOLS: ${{ runner.os == 'macOS' && 'git python3 node ruby java curl swift' || 'git python3 node ruby java curl' }}
+        run: cargo test --workspace --locked --no-fail-fast
       - name: Third-party notices are complete (RIGEL-AUDIT-002)
         if: runner.os == 'Linux'
         run: python3 -I scripts/third_party_notices.py --out target/notices --check
@@ -117,6 +122,10 @@ jobs:
       # and names it; plain `cargo test` sat until the 6-hour job limit on this runner.
       - name: cargo nextest run
         timeout-minutes: 90
+        env:
+          # A missing git or node fails the tests that need it (RIGEL-AUDIT-056). The image's
+          # default JDK is 8 (too old for the Java snippet) and bash snippets are not run here.
+          RIGEL_REQUIRE_TOOLS: git node
         run: cargo nextest run --workspace --locked --profile ci
       - name: doctests
         timeout-minutes: 30

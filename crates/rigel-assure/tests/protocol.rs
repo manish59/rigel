@@ -79,10 +79,32 @@ fn project(root: &Path, base: &str) {
 }
 
 fn git_available() -> bool {
-    std::process::Command::new("git")
+    let found = std::process::Command::new("git")
         .arg("--version")
         .output()
-        .is_ok_and(|o| o.status.success())
+        .is_ok_and(|o| o.status.success());
+    tool_present(found, "git")
+}
+
+/// Whether `tool` can run (`found`). A missing tool fails the test when `RIGEL_REQUIRE_TOOLS`
+/// names it (CI lists the tools its runners have); otherwise it prints a skip note that
+/// `cargo test` shows, so a missing tool is never a silent pass (RIGEL-AUDIT-056).
+fn tool_present(found: bool, tool: &str) -> bool {
+    if found {
+        return true;
+    }
+    let required = std::env::var("RIGEL_REQUIRE_TOOLS").unwrap_or_default();
+    assert!(
+        !required.split([' ', ',']).any(|t| t == tool),
+        "{tool} is not installed, but RIGEL_REQUIRE_TOOLS lists it"
+    );
+    // Straight to the stderr handle: libtest hides `eprintln!` output of passing tests.
+    use std::io::Write as _;
+    let _ = writeln!(
+        std::io::stderr(),
+        "SKIPPED, not run: {tool} is not installed"
+    );
+    false
 }
 
 fn git(root: &Path, args: &[&str]) {
