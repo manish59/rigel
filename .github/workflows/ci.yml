@@ -107,7 +107,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             cmake libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libvulkan-dev libx11-xcb-dev libfontconfig-dev libasound2-dev libdbus-1-dev pkg-config \
-            xvfb mesa-vulkan-drivers imagemagick
+            xvfb mesa-vulkan-drivers imagemagick openbox
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -126,7 +126,12 @@ jobs:
         run: scripts/ci/desktop-smoke.sh target/debug/rigel-desktop smoke-out
       - name: Smoke test (Linux, Xvfb)
         if: runner.os == 'Linux'
-        run: xvfb-run -a -s "-screen 0 1600x1000x24" scripts/ci/desktop-smoke.sh target/debug/rigel-desktop smoke-out
+        # Under a window manager, like a real desktop. On a bare Xvfb gpui mapped the window,
+        # then sat idle in its event loop and never drew: the first frame came only with the
+        # next X event (a mouse move 5 s in drew it at once). With openbox it draws in ~1 s.
+        run: >-
+          xvfb-run -a -s "-screen 0 1600x1000x24"
+          sh -c 'openbox & sleep 1; scripts/ci/desktop-smoke.sh target/debug/rigel-desktop smoke-out'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
