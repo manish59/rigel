@@ -137,6 +137,21 @@ fn merge_min<T: Ord + Copy>(a: Option<T>, b: Option<T>) -> Option<T> {
     }
 }
 
+/// The agent policy files for collection `root`, in load order: the collection's
+/// `.rigel/agent-policy.toml`, the project's (next to its governance `policy.toml`,
+/// RIGEL-AUDIT-048) and the user-level file. They combine restrictively.
+pub fn policy_paths(root: &Path, user: Option<&Path>) -> Vec<std::path::PathBuf> {
+    let mut paths = vec![root.join(".rigel/agent-policy.toml")];
+    if let Some(project) = rigel_model::project::find_project(root) {
+        let p = project.join(".rigel/agent-policy.toml");
+        if !paths.contains(&p) {
+            paths.push(p);
+        }
+    }
+    paths.extend(user.map(Path::to_path_buf));
+    paths
+}
+
 impl EffectivePolicy {
     /// Load and combine the given policy files. A missing file is fine; an
     /// unreadable or invalid one is an error (callers fail closed).
@@ -353,6 +368,41 @@ mod tests {
         let mut e = EffectivePolicy::default();
         e.add(toml::from_str(text).unwrap()).unwrap();
         e
+    }
+
+    /// RIGEL-AUDIT-048: a policy next to the project's governance file applies to every
+    /// collection in the project, combined with the collection's own.
+    #[test]
+    fn project_level_agent_policy_applies() {
+        let d = tempfile::tempdir().unwrap();
+        rigel_model::project::create_project(d.path(), "P").unwrap();
+        let coll = d.path().join("collections/orders");
+        std::fs::create_dir_all(coll.join(".rigel")).unwrap();
+        std::fs::create_dir_all(d.path().join(".rigel")).unwrap();
+        std::fs::write(
+            d.path().join(".rigel/agent-policy.toml"),
+            "[denied_methods]\n\"*\" = [\"POST\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            coll.join(".rigel/agent-policy.toml"),
+            "[denied_methods]\n\"*\" = [\"DELETE\"]\n",
+        )
+        .unwrap();
+        let paths = policy_paths(&coll, None);
+        let refs: Vec<&Path> = paths.iter().map(std::path::PathBuf::as_path).collect();
+        let p = EffectivePolicy::load(&refs).unwrap();
+        assert_eq!(p.sources.len(), 2, "{:?}", p.sources);
+        for m in ["POST", "DELETE"] {
+            assert!(
+                !matches!(p.decide(None, m, Some("api.example")), Decision::Allow),
+                "{m}"
+            );
+        }
+        assert!(matches!(
+            p.decide(None, "GET", Some("api.example")),
+            Decision::Allow
+        ));
     }
 
     #[test]
