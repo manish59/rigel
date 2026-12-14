@@ -172,7 +172,13 @@ says `"dry_run": true` and the report shows **DRY RUN - NOT EVIDENCE (reason)** 
 
 * there are uncommitted changes (`uncommitted changes`),
 * the folder is not a git repository (`not a git repository`) or git is missing (`git not installed`),
-* a personal environment overlay (`environments/.local`) was applied (`personal environment overlay applied`).
+* a personal environment overlay (`environments/.local`) was applied (`personal environment overlay applied`),
+* git ignores a file the run loads (`protocol files ignored by git: <files>`): `git status` does
+  not list ignored files, so an ignored item, script, data or environment file in a collection,
+  in `environments/` (personal overlays aside), `requirements.toml` or `rigel-project.toml`
+  would run on a tree that looks clean but is not what the commit holds. `.rigel/` folders and
+  OS clutter (`.DS_Store`, `Thumbs.db`, `desktop.ini`) do not count. `clean_tree` is then
+  false, and `freeze` and `--require-frozen` refuse for the same reason.
 
 The evidence also records whether `.rigel/policy.toml` exists and its SHA-256. Commit first,
 use a clean checkout without personal overlays, then run, to produce evidence.

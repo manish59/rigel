@@ -549,11 +549,15 @@ pub fn freeze(
     };
     let mut reasons = Vec::new();
     if !state.clean_tree {
-        reasons.push(
-            "the project has uncommitted changes: commit (or discard) them, so the tag freezes \
-             exactly what was reviewed"
+        reasons.push(match state.reason.as_deref() {
+            Some(r) if r != "uncommitted changes" => format!(
+                "the tree is not clean ({r}): commit them or remove them from .gitignore, so \
+                 the tag freezes exactly what was reviewed"
+            ),
+            _ => "the project has uncommitted changes: commit (or discard) them, so the tag \
+                  freezes exactly what was reviewed"
                 .to_owned(),
-        );
+        });
     }
     if git(
         root,

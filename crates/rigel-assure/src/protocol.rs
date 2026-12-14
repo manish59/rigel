@@ -492,10 +492,11 @@ pub struct GitState {
     /// `git rev-parse HEAD`, `None` when git is missing or the folder is not a repository.
     pub commit: Option<String>,
     /// `git status --porcelain --untracked-files=all` is empty (`.rigel/` is ignored: it
-    /// holds local state and the evidence of earlier runs). Always false without a commit.
+    /// holds local state and the evidence of earlier runs) and git ignores no protocol file
+    /// (see [`ignored_protocol_files`]). Always false without a commit.
     pub clean_tree: bool,
-    /// Why the tree does not count as clean: `git not installed`, `not a git repository`
-    /// or `uncommitted changes`.
+    /// Why the tree does not count as clean: `git not installed`, `not a git repository`,
+    /// `uncommitted changes` or `protocol files ignored by git: ...`.
     pub reason: Option<String>,
 }
 
@@ -535,11 +536,99 @@ pub fn git_state(root: &Path) -> GitState {
         ":(exclude).rigel",
     ])
     .is_ok_and(|o| o.status.success() && o.stdout.is_empty());
+    if !clean {
+        return GitState {
+            commit: (!head.is_empty()).then_some(head),
+            clean_tree: false,
+            reason: Some("uncommitted changes".to_owned()),
+        };
+    }
+    // `git status` does not list ignored files, but the run loads them from disk
+    // (RIGEL-AUDIT-027).
+    let ignored = ignored_protocol_files(root);
     GitState {
         commit: (!head.is_empty()).then_some(head),
-        clean_tree: clean,
-        reason: (!clean).then(|| "uncommitted changes".to_owned()),
+        clean_tree: ignored.is_empty(),
+        reason: (!ignored.is_empty()).then(|| {
+            let shown: Vec<&str> = ignored.iter().take(5).map(String::as_str).collect();
+            let more = ignored.len() - shown.len();
+            format!(
+                "protocol files ignored by git: {}{}",
+                shown.join(", "),
+                if more > 0 {
+                    format!(" and {more} more")
+                } else {
+                    String::new()
+                }
+            )
+        }),
     }
+}
+
+/// Files that git ignores among what a protocol run loads: the collections (items, folder
+/// files, scripts, data), `environments/` (personal overlays in `environments/.local` aside:
+/// they are reported on their own), `requirements.toml` and `rigel-project.toml`. A run that
+/// uses them is not reproducible from its commit (RIGEL-AUDIT-027). `.rigel/` folders and OS
+/// clutter (`.DS_Store`, `Thumbs.db`, `desktop.ini`) are left out; an ignored folder is one
+/// entry ending in `/`. Empty when git is missing. Blocking.
+pub fn ignored_protocol_files(root: &Path) -> Vec<String> {
+    const JUNK: [&str; 3] = [".DS_Store", "Thumbs.db", "desktop.ini"];
+    let env_dir = rigel_model::fs::ENV_DIR;
+    let local = format!("{env_dir}/{}", rigel_model::project::LOCAL_ENV_DIR);
+    let mut specs: Vec<String> = vec![
+        rigel_model::validation::REQUIREMENTS_FILE.to_owned(),
+        rigel_model::project::PROJECT_FILE.to_owned(),
+        env_dir.to_owned(),
+    ];
+    for dir in rigel_model::project::find_collections(root) {
+        let rel = dir
+            .strip_prefix(root)
+            .map(|p| {
+                p.components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+            .unwrap_or_default();
+        specs.push(if rel.is_empty() { ".".to_owned() } else { rel });
+    }
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args([
+            "-c",
+            "core.quotePath=false",
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "--",
+        ])
+        .args(&specs)
+        .output();
+    let Ok(out) = out else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let mut files: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .filter(|p| {
+            let t = p.trim_end_matches('/');
+            !t.split('/').any(|c| c == ".rigel")
+                && t != local
+                && !t.starts_with(&format!("{local}/"))
+                && !JUNK.contains(&t.rsplit('/').next().unwrap_or(t))
+        })
+        .map(str::to_owned)
+        .collect();
+    files.sort();
+    files.dedup();
+    files
 }
 
 /// Governance hooks of a protocol run (the CLI implements them with its policy engine).
@@ -952,7 +1041,10 @@ fn plan(o: &ProtocolOptions) -> Result<Plan, String> {
             });
         }
         if !git.clean_tree && freeze.git_error.is_none() {
-            why.push("the tree has uncommitted changes".to_owned());
+            why.push(format!(
+                "the tree is not clean ({})",
+                git.reason.as_deref().unwrap_or("uncommitted changes")
+            ));
         }
         if freeze.frozen_tag.is_some() && !freeze.changed.is_empty() {
             why.push(format!(

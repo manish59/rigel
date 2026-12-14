@@ -78,6 +78,31 @@ fn json(dir: &Path) -> Value {
     serde_json::from_str(&std::fs::read_to_string(dir.join(EVIDENCE_FILE)).unwrap()).unwrap()
 }
 
+fn git_available() -> bool {
+    std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+fn git(root: &Path, args: &[&str]) {
+    let o = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "git {args:?}: {o:?}");
+}
+
 /// RIGEL-AUDIT-024: deleting a capture together with its manifest line must not verify.
 #[tokio::test]
 async fn capture_deleted_with_its_manifest_line_is_missing() {
@@ -181,4 +206,60 @@ async fn untested_requirement_is_incomplete() {
     let html = std::fs::read_to_string(out.join(REPORT_FILE)).unwrap();
     assert!(!html.contains("NO DEVIATIONS"));
     assert!(html.contains("INCOMPLETE"));
+}
+
+/// RIGEL-AUDIT-027: a protocol file ignored by git makes the run a dry run, and freeze refuses.
+#[tokio::test]
+async fn gitignored_protocol_file_is_a_dry_run() {
+    if !git_available() {
+        return;
+    }
+    let s = server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    project(&root, &s.uri());
+    write(&root, ".gitignore", ".rigel/\nb/03-*.req.toml\n.DS_Store\n");
+    git(&root, &["init", "-q"]);
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "p"]);
+    // A committed, clean tree is evidence; ordinary OS junk does not change that.
+    write(&root, "a/.DS_Store", "junk");
+    let r = run_protocol(opts(&root, tmp.path().join("e1")))
+        .await
+        .unwrap();
+    assert!(!r.evidence.dry_run, "{:?}", r.evidence.dry_run_reason);
+    // A hidden step that git does not see.
+    write(
+        &root,
+        "b/03-hidden.req.toml",
+        &format!(
+            "name = \"Hidden\"\nmethod = \"GET\"\nurl = \"{{{{base_url}}}}/ok\"\n\n{CHECK_200}\n\
+             [validation]\nverifies = [\"REQ-2\"]\n"
+        ),
+    );
+    let r = run_protocol(opts(&root, tmp.path().join("e2")))
+        .await
+        .unwrap();
+    assert!(
+        r.evidence
+            .steps
+            .iter()
+            .any(|s| s.path == "b/03-hidden.req.toml"),
+        "the ignored step ran"
+    );
+    assert!(r.evidence.dry_run, "an ignored step ran on a 'clean' tree");
+    let reason = r.evidence.dry_run_reason.clone().unwrap_or_default();
+    assert!(reason.contains("b/03-hidden.req.toml"), "{reason}");
+    let html = std::fs::read_to_string(tmp.path().join("e2").join(REPORT_FILE)).unwrap();
+    assert!(html.contains("DRY RUN"));
+    // Freezing that tree is refused.
+    let r2 = root.clone();
+    let f = tokio::task::spawn_blocking(move || rigel_assure::freeze::freeze(&r2, "v1", None))
+        .await
+        .unwrap();
+    let reasons = f.err().expect("freeze accepted an ignored test").reasons;
+    assert!(
+        reasons.iter().any(|x| x.contains("b/03-hidden.req.toml")),
+        "{reasons:?}"
+    );
 }
