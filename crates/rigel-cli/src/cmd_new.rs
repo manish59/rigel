@@ -177,7 +177,16 @@ fn create(
     if new_project && fresh {
         cmd_trust::trust_new(path);
     } else if new_project {
-        cmd_trust::trust_new(&root);
+        // The folder held files before: they become the project's environments and
+        // connections, which the new collection would use under its trust. Trust nothing.
+        if !json {
+            eprintln!(
+                "note: {} already held files, so the new project is not trusted; review them, \
+                 then run `rigel trust {}`",
+                path.display(),
+                path.display()
+            );
+        }
     } else if cmd_trust::decide(&root, false) == rigel_engine::Trust::Restricted && !json {
         eprintln!(
             "note: the project is not trusted, so neither is the new collection; review it, \

@@ -192,16 +192,11 @@ async fn rigel_new_does_not_trust_an_existing_project() {
     )
     .await;
     assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("already held files"), "{}", text(&o));
     let listed = text(&rigel(&store, &["trust", "--list"], false).await);
-    // Only the new collection folder is trusted, not the folder that held other files.
-    assert!(listed.contains("collections/mine"), "{listed}");
-    assert!(
-        listed
-            .lines()
-            .filter(|l| l.contains("repo"))
-            .all(|l| l.contains("collections/mine")),
-        "{listed}"
-    );
+    // Nothing is trusted: the folder's own files (environments, connections) would
+    // otherwise be used under the new collection's trust.
+    assert!(!listed.contains("repo"), "{listed}");
 }
 
 /// An ad-hoc `rigel send URL` inside an untrusted collection does not use that collection's
