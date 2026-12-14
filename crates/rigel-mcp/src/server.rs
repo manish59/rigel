@@ -161,9 +161,30 @@ struct Inner {
     audit: Audit,
     /// Random id of this MCP session (one `RigelMcp` per session).
     session: String,
-    /// Origins each served collection used when the session started (saved request URLs and
-    /// environment URL values), the hosts a one-off request may go to besides `allowed_hosts`.
-    baseline: BTreeMap<PathBuf, Vec<Origin>>,
+    /// Places each served collection used when the session started: HTTP origins (the hosts a
+    /// send may go to besides `allowed_hosts`) and connection endpoints, kept apart.
+    baseline: BTreeMap<PathBuf, SessionHosts>,
+}
+
+/// The places a collection used when the session started, kept apart by kind so a database
+/// or broker cannot borrow an API's host:port, nor an HTTP send a database's (RIGEL-AUDIT-082).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SessionHosts {
+    /// HTTP origins: saved HTTP/GraphQL request URLs, their OAuth 2.0 endpoints and
+    /// environment values that are `http`/`https` URLs.
+    pub(crate) http: Vec<Origin>,
+    /// Connection endpoints: saved connections, non-HTTP items' addresses, brokers saved on
+    /// items, and environment values that are URLs of any other scheme.
+    pub(crate) endpoints: Vec<Origin>,
+}
+
+/// Add `o` to `set` unless an origin equal to it is already there.
+fn add_origin(set: &mut Vec<Origin>, o: Option<Origin>) {
+    if let Some(o) = o
+        && !set.iter().any(|x| x.same_origin(&o))
+    {
+        set.push(o);
+    }
 }
 
 /// The Rigel MCP server (cheap to clone; one per session).
@@ -987,20 +1008,15 @@ fn env_for(root: &Path, named: Option<&str>) -> Option<String> {
     })
 }
 
-/// The origins a collection uses on disk now: every saved HTTP request's URL resolved in each
-/// environment (secrets excluded), and every environment value that is an absolute URL.
-fn baseline_origins(root: &Path) -> Vec<Origin> {
+/// The places a collection uses on disk now. HTTP origins: every saved HTTP request's URL
+/// resolved in each environment and its OAuth 2.0 endpoints, and every environment value that
+/// is an `http`/`https` URL. Connection endpoints: saved connections' hosts, non-HTTP items'
+/// addresses, and every other environment value that is an absolute URL.
+fn baseline_origins(root: &Path) -> SessionHosts {
     let Ok(c) = load_collection(root) else {
-        return Vec::new();
+        return SessionHosts::default();
     };
-    let mut out: Vec<Origin> = Vec::new();
-    let mut add = |o: Option<Origin>| {
-        if let Some(o) = o
-            && !out.iter().any(|x| x.same_origin(&o))
-        {
-            out.push(o);
-        }
-    };
+    let mut out = SessionHosts::default();
     let ctx = rigel_model::project::context_for(root).ok();
     let mut scopes: Vec<VariableScopes> = vec![VariableScopes::default()];
     for shared in &c.environments {
@@ -1012,7 +1028,18 @@ fn baseline_origins(root: &Path) -> Vec<Origin> {
         let mut v = VariableScopes::default();
         for var in e.variables.iter().filter(|v| v.enabled) {
             v.environment.insert(var.key.clone(), var.value.clone());
-            add(Origin::of_url(&var.value));
+            let o = Origin::of_url(&var.value);
+            let http = o
+                .as_ref()
+                .is_some_and(|o| matches!(o.scheme.as_deref(), Some("http" | "https")));
+            add_origin(
+                if http {
+                    &mut out.http
+                } else {
+                    &mut out.endpoints
+                },
+                o,
+            );
         }
         scopes.push(v);
     }
@@ -1022,13 +1049,13 @@ fn baseline_origins(root: &Path) -> Vec<Origin> {
         }
         let eff_auth = Collection::effective_auth(&anc, &item.request);
         for sc in &scopes {
-            add(Origin::of_url(&resolve_url(
-                &script_view(&item.request).url,
-                sc,
-            )));
+            add_origin(
+                &mut out.http,
+                Origin::of_url(&resolve_url(&script_view(&item.request).url, sc)),
+            );
             // The saved OAuth endpoints (token, authorize, device) are hosts the project uses.
             for u in auth_urls(&auth::resolve(eff_auth, sc)) {
-                add(Origin::of_url(&u));
+                add_origin(&mut out.http, Origin::of_url(&u));
             }
         }
     }
@@ -1049,7 +1076,7 @@ fn baseline_origins(root: &Path) -> Vec<Origin> {
                 g.target = resolve_url(&g.target, sc);
             }
             if let Some(u) = resolved.network_url() {
-                add(Origin::of_url(&endpoint_url(&u)));
+                add_origin(&mut out.endpoints, Origin::of_url(&endpoint_url(&u)));
             }
             // Brokers and addresses saved on the item itself (`[kafka] brokers`,
             // `[message] address`), which `network_url` does not cover.
@@ -1068,9 +1095,10 @@ fn baseline_origins(root: &Path) -> Vec<Origin> {
                     }
                 }
                 for (h, port) in rigel_hubs::messages::inline_addresses(kind, &m) {
-                    add(Origin::of_url(&rigel_hubs::endpoints::connect_url(
-                        &h, port,
-                    )));
+                    add_origin(
+                        &mut out.endpoints,
+                        Origin::of_url(&rigel_hubs::endpoints::connect_url(&h, port)),
+                    );
                 }
             }
         }
@@ -1095,9 +1123,10 @@ fn baseline_origins(root: &Path) -> Vec<Origin> {
                 let mut t = t.clone();
                 rigel_model::connection::interpolate_table(&mut t, &|s| interpolate(s, sc));
                 for (h, port) in rigel_hubs::endpoints::addresses(kind, &t) {
-                    add(Origin::of_url(&rigel_hubs::endpoints::connect_url(
-                        &h, port,
-                    )));
+                    add_origin(
+                        &mut out.endpoints,
+                        Origin::of_url(&rigel_hubs::endpoints::connect_url(&h, port)),
+                    );
                 }
             }
         }
@@ -2799,8 +2828,8 @@ impl RigelMcp {
     }
 
     /// Like [`Self::origin_known`] for a connection or non-HTTP item address: the host and
-    /// port must match a session-start host (the scheme is not compared: `tcp://db:5432/`
-    /// and `postgres://db:5432` are the same place).
+    /// port must match a session-start connection endpoint (the scheme is not compared:
+    /// `tcp://db:5432/` and `postgres://db:5432` are the same place).
     fn endpoint_known(
         baseline: &[Origin],
         policy: &EffectivePolicy,
@@ -2972,7 +3001,7 @@ impl RigelMcp {
         // named): policy, the prompt and the advisory all see this one.
         // Hosts the project used when the session started (see `check_origin` below).
         let session_baseline = self.inner.baseline.get(root);
-        let baseline: Vec<Origin> = session_baseline.cloned().unwrap_or_default();
+        let baseline: Vec<Origin> = session_baseline.map(|h| h.http.clone()).unwrap_or_default();
         let env_owned = env_for(root, env_arg);
         let env_arg = env_owned.as_deref();
         call.env = env_owned.clone();
@@ -4008,7 +4037,7 @@ impl RigelMcp {
                 if !policy.restricts_hosts()
                     && let Some(hosts) = self.inner.baseline.get(&root)
                 {
-                    Self::origin_known(hosts, &policy, &u).map_err(|e| {
+                    Self::origin_known(&hosts.http, &policy, &u).map_err(|e| {
                         call.decision = format!("deny: {e}");
                         format!("blocked by agent policy: {e}")
                     })?;
@@ -4402,9 +4431,10 @@ pub(crate) struct McpGuard {
     /// What the person approved this run to write; every write send takes from it.
     pub(crate) scope: Mutex<WriteScope>,
     pub(crate) denials: Mutex<Vec<String>>,
-    /// Session-start hosts every HTTP send must stay on (`None`: no such check, e.g. an
-    /// `allowed_hosts` policy decides hosts, or the project was created this session).
-    pub(crate) hosts: Option<Vec<Origin>>,
+    /// Session-start places sends must stay on: HTTP sends on `http`, connections and
+    /// non-HTTP items on `endpoints` (`None`: no such check, e.g. an `allowed_hosts` policy
+    /// decides hosts, or the project was created this session).
+    pub(crate) hosts: Option<SessionHosts>,
 }
 
 impl McpGuard {
@@ -4439,7 +4469,7 @@ impl SendGuard for McpGuard {
         let probe = matches!(method, "DNS" | "TCP" | "TLS");
         // A real HTTP send stays on the session-start hosts (RIGEL-AUDIT-003).
         if !probe && let Some(hosts) = &self.hosts {
-            RigelMcp::origin_known(hosts, &self.policy, url)
+            RigelMcp::origin_known(&hosts.http, &self.policy, url)
                 .map_err(|e| self.deny(method, url, e))?;
         }
         // A real HTTP send: a data-changing one must be inside what was approved.
@@ -4485,6 +4515,15 @@ impl SendGuard for McpGuard {
                 self.known_endpoint("CONNECT", target)?;
                 self.policy_check("TCP", target)
             }
+            // A GraphQL schema fetch is an HTTP send: it stays on the session-start HTTP
+            // origins, like `check`.
+            "introspect" => {
+                if let Some(hosts) = &self.hosts {
+                    RigelMcp::origin_known(&hosts.http, &self.policy, target)
+                        .map_err(|e| self.deny("INTROSPECT", target, e))?;
+                }
+                self.policy_check("INTROSPECT", target)
+            }
             // A non-HTTP item: classified and approved up front; its address (WebSocket URL,
             // gRPC target) stays on the session-start hosts too.
             other => {
@@ -4498,12 +4537,13 @@ impl SendGuard for McpGuard {
 
 impl McpGuard {
     /// With session-start hosts, refuse a non-HTTP `target` whose host and port are not
-    /// among them (nor allowed by an `allowed_hosts` policy).
+    /// among the connection endpoints (nor allowed by an `allowed_hosts` policy); an HTTP
+    /// origin alone does not count (RIGEL-AUDIT-082).
     fn known_endpoint(&self, label: &str, target: &str) -> Result<(), String> {
         let Some(hosts) = &self.hosts else {
             return Ok(());
         };
-        RigelMcp::endpoint_known(hosts, &self.policy, target)
+        RigelMcp::endpoint_known(&hosts.endpoints, &self.policy, target)
             .map_err(|e| self.deny(label, target, e))
     }
 }

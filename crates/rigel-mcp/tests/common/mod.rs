@@ -108,6 +108,7 @@ const PRESET_ENV: &[(&str, &str)] = &[
     ("RIGEL_SECRET_ORDERS_DB_PASSWORD_072C", SECRET),
     ("RIGEL_SECRET_ORDERS_DB_PASSWORD_018", SECRET),
     ("RIGEL_SECRET_ORDERS_DB_PASSWORD_077", SECRET),
+    ("RIGEL_SECRET_ORDERS_DB_PASSWORD_082", SECRET),
     (
         "RIGEL_SECRET_ORDERS_DB_URL_077",
         "postgres://app@db.example.invalid:5432/orders",
