@@ -280,8 +280,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: shogo82148/actions-setup-perl@v1
+      # The vendored OpenSSL needs a Windows-native Perl: the windows-11-arm image ships
+      # Strawberry Perl (actions-setup-perl has no ARM64 build).
       - run: cargo build --locked -p rigel-cli -p rigel-desktop
+      - name: The built binaries start
+        shell: pwsh
+        run: |
+          target\debug\rigel.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "rigel --version exited with $LASTEXITCODE" }
 
   msrv:
     name: MSRV (1.97)
