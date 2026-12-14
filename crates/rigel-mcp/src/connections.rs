@@ -278,77 +278,8 @@ pub fn find(
 }
 
 /// Default port of a broker or backend when the address has none.
-fn default_port(kind: &str) -> Option<u16> {
-    Some(match kind {
-        "kafka" => 9092,
-        "amqp" => 5672,
-        "mqtt" => 1883,
-        "nats" => 4222,
-        "redis" => 6379,
-        "smtp" => 25,
-        "loki" => 3100,
-        "elasticsearch" | "opensearch" => 9200,
-        "jaeger" => 16686,
-        "tempo" => 3200,
-        _ => return None,
-    })
-}
-
-/// `host:port` pairs a (resolved) non-database connection points at: `url`, `brokers`,
-/// `servers`, `endpoint`, `address`, or `host` + `port`. Empty for cloud services that use
-/// their default endpoint (SQS, SNS, Pub/Sub, Service Bus, S3 without `endpoint`).
-pub fn addresses(kind: &str, t: &toml::Table) -> Vec<(String, u16)> {
-    fn add(kind: &str, raw: &str, out: &mut Vec<(String, u16)>) {
-        let raw = raw.trim();
-        if raw.is_empty() || raw.contains("{{") {
-            return;
-        }
-        let with_scheme = if raw.contains("://") {
-            raw.to_owned()
-        } else {
-            format!("tcp://{raw}")
-        };
-        if let Ok(u) = url::Url::parse(&with_scheme)
-            && let Some(h) = u.host_str()
-        {
-            let port = u
-                .port_or_known_default()
-                .or_else(|| default_port(kind))
-                .unwrap_or(0);
-            let h = h.trim_start_matches('[').trim_end_matches(']').to_owned();
-            if port != 0 && !out.iter().any(|(a, p)| *a == h && *p == port) {
-                out.push((h, port));
-            }
-        }
-    }
-    let mut out: Vec<(String, u16)> = Vec::new();
-    for key in ["url", "brokers", "servers", "endpoint", "address"] {
-        match t.get(key) {
-            Some(toml::Value::String(s)) => s.split(',').for_each(|x| add(kind, x, &mut out)),
-            Some(toml::Value::Array(a)) => a
-                .iter()
-                .filter_map(toml::Value::as_str)
-                .for_each(|x| add(kind, x, &mut out)),
-            _ => {}
-        }
-    }
-    if out.is_empty()
-        && let Some(h) = t.get("host").and_then(toml::Value::as_str)
-    {
-        let port = t
-            .get("port")
-            .and_then(|p| {
-                p.as_integer()
-                    .or_else(|| p.as_str().and_then(|s| s.parse().ok()))
-            })
-            .and_then(|p| u16::try_from(p).ok())
-            .or_else(|| default_port(kind));
-        if let Some(p) = port {
-            add(kind, &format!("{h}:{p}"), &mut out);
-        }
-    }
-    out
-}
+/// `host:port` pairs a (resolved) connection points at (shared with the hubs' policy check).
+pub use rigel_hubs::endpoints::addresses;
 
 #[cfg(test)]
 mod tests {

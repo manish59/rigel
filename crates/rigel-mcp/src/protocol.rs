@@ -176,7 +176,15 @@ impl SendGuard for Both {
             return Ok(());
         }
         match &self.gov {
-            Some(g) => g.check(&rigel_engine::single::legacy_op_name(op), target),
+            Some(g) => g.check_op(op, target),
+            None => Ok(()),
+        }
+    }
+
+    fn check_token(&self, url: &str) -> Result<(), String> {
+        self.mcp.check_token(url)?;
+        match &self.gov {
+            Some(g) => g.check_token(url),
             None => Ok(()),
         }
     }

@@ -195,6 +195,13 @@ impl MessageHub {
         resolve_named_secrets(&mut t, &conn.info.name, ctx.env_name.as_deref(), &|n| {
             ctx.lookup(n)
         })?;
+        // Hosts as configured (before `[hosts]` aliases) go through the policy first.
+        crate::endpoints::check_connect(
+            self.guard.get().map(|g| g.as_ref()),
+            &conn.info.name,
+            &crate::endpoints::addresses(kind, &t),
+        )
+        .map_err(|e| anyhow!("{e}"))?;
         apply_aliases(kind, &mut t, &ctx.aliases);
         Ok((conn, t))
     }
@@ -1523,6 +1530,52 @@ mod connection_tests {
         assert_eq!(cfg.host, "mq.dev.internal");
         assert_eq!(cfg.username, "app");
         assert_eq!(cfg.password.as_deref(), Some("from-keychain"));
+    }
+
+    /// Refuses connections to one host.
+    #[derive(Debug)]
+    struct DenyHost(&'static str);
+    impl SendGuard for DenyHost {
+        fn check(&self, _: &str, url: &str) -> Result<(), String> {
+            if url.contains(self.0) {
+                Err(format!("{} is denied", self.0))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    /// RIGEL-AUDIT-018/072: the broker host goes through the run's guard before the
+    /// connection (and its stored password) is used, for subscribing as well as publishing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn broker_hosts_go_through_the_guard_before_connecting() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "connections/messaging/orders-rabbit.toml",
+            ORDERS,
+        );
+        let store: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
+        store
+            .set(
+                &SecretKey::new("scope", Some("dev"), "ORDERS_RABBIT_PASSWORD"),
+                "pw",
+            )
+            .unwrap();
+        let hub = MessageHub::new(dir.path().to_path_buf());
+        hub.set_context(ctx("dev", store));
+        hub.set_guard(Arc::new(DenyHost("mq.dev.internal")));
+        let e = hub
+            .settings("amqp", "orders-rabbit", &json!({}))
+            .err()
+            .unwrap();
+        let e = format!("{e:#}");
+        assert!(
+            e.contains("orders-rabbit")
+                && e.contains("mq.dev.internal:5672")
+                && e.contains("denied"),
+            "{e}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

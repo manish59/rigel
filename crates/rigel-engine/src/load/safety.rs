@@ -106,8 +106,9 @@ impl HostGate {
     }
 }
 
-impl SendGuard for HostGate {
-    fn check(&self, method: &str, url: &str) -> Result<(), String> {
+impl HostGate {
+    /// Refuse `url` when it is not local, not listed and not confirmed.
+    fn gate(&self, url: &str) -> Result<(), String> {
         if !self.confirmed
             && let Some((host, port)) = host_port(url)
             && !is_local_host(&host)
@@ -117,8 +118,31 @@ impl SendGuard for HostGate {
                 "load test refused: {host} is not a local host (confirm with --yes or add it to allow_hosts)"
             ));
         }
+        Ok(())
+    }
+}
+
+impl SendGuard for HostGate {
+    fn check(&self, method: &str, url: &str) -> Result<(), String> {
+        self.gate(url)?;
         match &self.inner {
             Some(g) => g.check(method, url),
+            None => Ok(()),
+        }
+    }
+
+    fn check_op(&self, op: &str, target: &str) -> Result<(), String> {
+        self.gate(target)?;
+        match &self.inner {
+            Some(g) => g.check_op(op, target),
+            None => Ok(()),
+        }
+    }
+
+    fn check_token(&self, url: &str) -> Result<(), String> {
+        self.gate(url)?;
+        match &self.inner {
+            Some(g) => g.check_token(url),
             None => Ok(()),
         }
     }

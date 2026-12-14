@@ -62,6 +62,12 @@ OAuth 2.0 token requests (token, refresh and device endpoints) are checked too, 
 client secret is sent: host, address and TLS rules apply to them; method rules such as
 `read_only` do not, because a token request is not a write to the API. The audit log shows
 them as `POST (OAUTH TOKEN)`.
+
+Opening a database or message-broker connection is checked the same way, before the stored
+password is used: each host the connection reaches (`host`/`port`, `url`, `brokers`, an `[ssh]`
+tunnel host) is checked as `tcp://host:port/` against host and address rules, not method
+rules. The audit log shows it as `CONNECT`. Hosts are checked as the connection file names
+them, before an environment's `[hosts]` aliases are applied.
 | `require_tls = true` | Only `https`/`wss`. |
 | `max_timeout_ms`, `max_response_bytes` | Ceilings. The CLI clamps its default timeout and response cap to them, and refuses requests whose own timeout is higher. |
 | `forbid_insecure_tls = true` | Refuse `verify_tls = false`. |

@@ -275,7 +275,8 @@ struct DenyHost(&'static str);
 
 impl rigel_engine::single::SendGuard for DenyHost {
     fn check(&self, method: &str, url: &str) -> Result<(), String> {
-        assert_eq!(method, "PUBLISH");
+        // The broker connection is checked (CONNECT), then the publish itself (PUBLISH).
+        assert!(matches!(method, "CONNECT" | "PUBLISH"), "{method}");
         if url.contains(self.0) {
             Err(format!("host {} is on the deny list", self.0))
         } else {

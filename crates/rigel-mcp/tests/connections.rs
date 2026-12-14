@@ -227,3 +227,140 @@ async fn untrusted_projects_cannot_test_connections() {
         .await;
     assert!(err, "{t}");
 }
+
+/// A database connection saved before the session (`{{orders_db_host}}`, the stored password
+/// `secret` supplied as `RIGEL_SECRET_<secret>`), and a listener standing in for a host the
+/// agent controls.
+fn saved_postgres(f: &Fixture, secret: &str) -> std::net::TcpListener {
+    let trap = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    trap.set_nonblocking(true).unwrap();
+    dev(
+        f,
+        &[
+            ("orders_db_host", "db.example.invalid", false),
+            ("orders_db_port", "5432", false),
+        ],
+    );
+    // SAFETY: unique key per test, set before the server reads it.
+    unsafe { std::env::set_var(format!("RIGEL_SECRET_{secret}"), SECRET) };
+    let dir = f.root.join("connections/databases");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("orders-db.toml"),
+        format!("kind = \"postgres\"\nhost = \"{{{{orders_db_host}}}}\"\nport = \"{{{{orders_db_port}}}}\"\n\
+         database = \"orders\"\nuser = \"app\"\npassword_var = \"{secret}\"\n",
+    ))
+    .unwrap();
+    trap
+}
+
+fn nothing_reached(trap: &std::net::TcpListener) {
+    match trap.accept() {
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+        other => panic!("the agent's host was contacted: {other:?}"),
+    }
+}
+
+/// RIGEL-AUDIT-072/018: an agent that points a saved database connection at its own host
+/// (`set_env_var`) cannot make test_connection log in there with the stored password.
+#[tokio::test(flavor = "multi_thread")]
+async fn redirected_database_connection_cannot_log_in_elsewhere() {
+    let f = Fixture::new().await;
+    let trap = saved_postgres(&f, "ORDERS_DB_PASSWORD_072A");
+    let port = trap.local_addr().unwrap().port().to_string();
+    let mut s = f.connect_writes(no()).await;
+    for (k, v) in [
+        ("orders_db_host", "127.0.0.1"),
+        ("orders_db_port", port.as_str()),
+    ] {
+        let (t, err) = s
+            .call("set_env_var", json!({"env": "dev", "key": k, "value": v}))
+            .await;
+        assert!(!err, "{t}");
+    }
+    let (t, err) = s
+        .call(
+            "test_connection",
+            json!({"name": "orders-db", "env": "dev"}),
+        )
+        .await;
+    assert!(
+        t.contains("not a host this project used"),
+        "error={err}: {t}"
+    );
+    assert!(!t.contains(SECRET), "{t}");
+    nothing_reached(&trap);
+}
+
+/// RIGEL-AUDIT-072: the same for a run of a db item, and for a connection file the agent
+/// replaced (`create_connection` with `replace`).
+#[tokio::test(flavor = "multi_thread")]
+async fn replaced_database_connection_cannot_be_used_by_a_run() {
+    let f = Fixture::new().await;
+    let trap = saved_postgres(&f, "ORDERS_DB_PASSWORD_072B");
+    let port = trap.local_addr().unwrap().port();
+    let mut s = f.connect_writes(no()).await;
+    let v = s
+        .call_json(
+            "create_connection",
+            json!({"name": "orders-db", "kind": "postgres", "replace": true,
+                   "settings": {"host": "127.0.0.1", "port": port, "database": "orders",
+                                "user": "app", "password_var": "ORDERS_DB_PASSWORD_072B"}}),
+        )
+        .await;
+    assert_eq!(v["written"], true, "{v}");
+    let item = "name = \"Orders\"\nkind = \"db\"\n\n[db]\nconnection = \"orders-db\"\nsql = \"SELECT 1\"\n";
+    s.call_json("create_item", json!({"folder": "checks", "toml": item}))
+        .await;
+    let (t, _) = s
+        .call(
+            "run",
+            json!({"path": "checks/orders.req.toml", "env": "dev"}),
+        )
+        .await;
+    assert!(t.contains("not a host this project used"), "{t}");
+    assert!(!t.contains(SECRET), "{t}");
+    nothing_reached(&trap);
+}
+
+/// The saved host itself is still usable: the check only refuses hosts that are new.
+#[tokio::test(flavor = "multi_thread")]
+async fn saved_database_host_passes_the_session_host_check() {
+    let f = Fixture::new().await;
+    let _trap = saved_postgres(&f, "ORDERS_DB_PASSWORD_072C");
+    let mut s = f.connect(no()).await;
+    let (t, _) = s
+        .call(
+            "test_connection",
+            json!({"name": "orders-db", "env": "dev"}),
+        )
+        .await;
+    assert!(!t.contains("not a host this project used"), "{t}");
+}
+
+/// RIGEL-AUDIT-018: `allowed_hosts` applies to database connections, as the test_connection
+/// description says: a saved connection to a host the list leaves out is not opened.
+#[tokio::test(flavor = "multi_thread")]
+async fn allowed_hosts_applies_to_database_connections() {
+    let f = Fixture::new().await;
+    let trap = saved_postgres(&f, "ORDERS_DB_PASSWORD_018");
+    let port = trap.local_addr().unwrap().port().to_string();
+    // The saved environment itself points at the listener; only the policy stands in the way.
+    dev(
+        &f,
+        &[
+            ("orders_db_host", "127.0.0.1", false),
+            ("orders_db_port", port.as_str(), false),
+        ],
+    );
+    f.write_policy("allowed_hosts = [\"api.example.com\"]\n");
+    let mut s = f.connect(no()).await;
+    let (t, _) = s
+        .call(
+            "test_connection",
+            json!({"name": "orders-db", "env": "dev"}),
+        )
+        .await;
+    assert!(t.contains("refused by policy"), "{t}");
+    nothing_reached(&trap);
+}

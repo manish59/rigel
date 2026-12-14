@@ -146,6 +146,16 @@ impl SendGuard for PolicyGuard {
         // Method rules are about writes to the API; a token request is not one.
         self.decide("GET", "POST (oauth token)", url)
     }
+
+    fn check_op(&self, op: &str, target: &str) -> Result<(), String> {
+        if op == "connect" {
+            // Opening a database or broker connection: host rules apply, method rules
+            // (`read_only`) do not; writes are governed by the connection's own settings.
+            return self.decide("GET", "CONNECT", target);
+        }
+        let legacy = rigel_engine::single::legacy_op_name(op);
+        self.decide(&legacy, &legacy, target)
+    }
 }
 
 impl PolicyGuard {
@@ -210,6 +220,23 @@ mod tests {
         let log = g.audit();
         assert_eq!(log[1].method, "POST (OAUTH TOKEN)");
         assert!(log[2].decision.starts_with("deny"), "{:?}", log[2]);
+    }
+
+    /// RIGEL-AUDIT-018: opening a database or broker connection is held to host rules, and a
+    /// read-only environment does not refuse it (writes have their own rule).
+    #[test]
+    fn connections_follow_host_rules_not_method_rules() {
+        let g = guard(
+            "[[rule]]\nid=\"ro\"\nenvs=[\"prod\"]\nread_only=true\n\
+             [[rule]]\nid=\"h\"\ndeny_hosts=[\"evil.com\"]",
+            Some("prod"),
+        );
+        assert!(g.check_op("connect", "tcp://db.internal:5432/").is_ok());
+        let e = g.check_op("connect", "tcp://evil.com:5432/").unwrap_err();
+        assert!(e.contains("[rule org/h]"), "{e}");
+        assert_eq!(g.audit()[0].method, "CONNECT");
+        // Other operations keep their legacy names and method rules.
+        assert!(g.check_op("publish", "kafka://ok:9092/").is_err());
     }
 
     #[test]

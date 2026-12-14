@@ -1032,6 +1032,54 @@ fn baseline_origins(root: &Path) -> Vec<Origin> {
             }
         }
     }
+    // Non-HTTP items (WebSocket URL, gRPC target) and the saved connections' hosts: the
+    // places a run may open a connection to with saved credentials (RIGEL-AUDIT-072).
+    for (_, item) in c.flatten() {
+        let r = &item.request;
+        if r.kind.is_http_like() {
+            continue;
+        }
+        for sc in &scopes {
+            let mut resolved = r.clone();
+            resolved.url = resolve_url(&r.url, sc);
+            if let Some(w) = resolved.websocket.as_mut() {
+                w.url = resolve_url(&w.url, sc);
+            }
+            if let Some(g) = resolved.grpc.as_mut() {
+                g.target = resolve_url(&g.target, sc);
+            }
+            if let Some(u) = resolved.network_url() {
+                add(Origin::of_url(&endpoint_url(&u)));
+            }
+        }
+    }
+    let (conns, _) = rigel_hubs::project_of(root);
+    let mut dirs = vec![conns.join(rigel_db::config::DATABASES_DIR)];
+    dirs.extend(rigel_model::connection::Family::ALL.map(|f| conns.join(f.dir())));
+    for dir in dirs {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let p = entry.path();
+            if p.extension().is_none_or(|x| x != "toml") {
+                continue;
+            }
+            let Some(t) = std::fs::read_to_string(&p)
+                .ok()
+                .and_then(|s| s.parse::<toml::Table>().ok())
+            else {
+                continue;
+            };
+            let kind = t.get("kind").and_then(toml::Value::as_str).unwrap_or("");
+            for sc in &scopes {
+                let mut t = t.clone();
+                rigel_model::connection::interpolate_table(&mut t, &|s| interpolate(s, sc));
+                for (h, port) in rigel_hubs::endpoints::addresses(kind, &t) {
+                    add(Origin::of_url(&rigel_hubs::endpoints::connect_url(
+                        &h, port,
+                    )));
+                }
+            }
+        }
+    }
     out
 }
 
@@ -2725,6 +2773,39 @@ impl RigelMcp {
         ))
     }
 
+    /// Like [`Self::origin_known`] for a connection or non-HTTP item address: the host and
+    /// port must match a session-start host (the scheme is not compared: `tcp://db:5432/`
+    /// and `postgres://db:5432` are the same place).
+    fn endpoint_known(
+        baseline: &[Origin],
+        policy: &EffectivePolicy,
+        target: &str,
+    ) -> Result<(), String> {
+        let Some(t) = Origin::of_url(&endpoint_url(target)) else {
+            return Err(format!(
+                "`{}` is not an address this server can check",
+                redact_url(target)
+            ));
+        };
+        if policy.restricts_hosts() && policy.origin_allowed(&t) {
+            return Ok(());
+        }
+        if baseline
+            .iter()
+            .any(|o| o.host.eq_ignore_ascii_case(&t.host) && o.port == t.port)
+        {
+            return Ok(());
+        }
+        Err(format!(
+            "{}:{} is not a host this project used when the session started (no saved \
+             connection, item or environment value pointed there; files written during the \
+             session do not count). Ask the user to list it in an `allowed_hosts` agent \
+             policy; this stops saved credentials from going to a host the agent just chose",
+            t.host,
+            t.port.unwrap_or(0)
+        ))
+    }
+
     /// Send, following redirects by hand so every hop passes the policy and
     /// credentials never cross an origin boundary.
     #[allow(clippy::too_many_arguments)]
@@ -3538,13 +3619,20 @@ impl RigelMcp {
         let _resolver = resolve_refs(&mut scopes, Trust::Full).await?;
         call.redactor = scopes.redactor.clone();
         let policy = self.policy(&root).await?;
+        // A connection the agent wrote or redirected this session must not log in with the
+        // user's stored secret somewhere new: same session-start hosts as runs (RIGEL-AUDIT-072).
+        let hosts = if policy.restricts_hosts() {
+            None
+        } else {
+            self.inner.baseline.get(&root).cloned()
+        };
         let guard = Arc::new(McpGuard {
             policy,
             env: env_name.clone(),
             approved: BTreeSet::new(),
             scope: Mutex::new(WriteScope::default()),
             denials: Mutex::new(Vec::new()),
-            hosts: None,
+            hosts,
         });
         let t0 = Instant::now();
         let mut out = match place {
@@ -3605,7 +3693,11 @@ impl RigelMcp {
                     let mut results = Vec::new();
                     let mut all_open = true;
                     for (h, p) in addrs {
-                        if let Err(e) = guard.check("TCP", &format!("tcp://{h}:{p}/")) {
+                        // A TCP probe sends no credentials: only the policy's host rules
+                        // apply (the database branch logs in, so it is held to the
+                        // session-start hosts).
+                        let url = rigel_hubs::endpoints::connect_url(&h, p);
+                        if let Err(e) = guard.check("TCP", &url) {
                             call.decision = format!("deny: {e}");
                             return Err(e);
                         }
@@ -4361,9 +4453,43 @@ impl SendGuard for McpGuard {
                     ))
                 }
             }
-            // A non-HTTP item: classified and approved up front.
-            other => self.policy_check(&rigel_engine::single::legacy_op_name(other), target),
+            // Opening a database or broker connection: it stays on the session-start hosts
+            // (a rewritten connection file or `{{db_host}}` cannot carry the saved password
+            // elsewhere), and the policy's host rules apply (RIGEL-AUDIT-018/072).
+            "connect" => {
+                self.known_endpoint("CONNECT", target)?;
+                self.policy_check("TCP", target)
+            }
+            // A non-HTTP item: classified and approved up front; its address (WebSocket URL,
+            // gRPC target) stays on the session-start hosts too.
+            other => {
+                let label = rigel_engine::single::legacy_op_name(other);
+                self.known_endpoint(&label, target)?;
+                self.policy_check(&label, target)
+            }
         }
+    }
+}
+
+impl McpGuard {
+    /// With session-start hosts, refuse a non-HTTP `target` whose host and port are not
+    /// among them (nor allowed by an `allowed_hosts` policy).
+    fn known_endpoint(&self, label: &str, target: &str) -> Result<(), String> {
+        let Some(hosts) = &self.hosts else {
+            return Ok(());
+        };
+        RigelMcp::endpoint_known(hosts, &self.policy, target)
+            .map_err(|e| self.deny(label, target, e))
+    }
+}
+
+/// `target` as a URL: a bare `host:port` (gRPC targets) becomes `tcp://host:port/`.
+pub(crate) fn endpoint_url(target: &str) -> String {
+    let t = target.trim();
+    if t.contains("://") {
+        t.to_owned()
+    } else {
+        format!("tcp://{t}/")
     }
 }
 

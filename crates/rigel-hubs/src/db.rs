@@ -705,6 +705,13 @@ impl DbHub {
         let mut spec = config
             .resolve(&ctx)
             .map_err(|e| format!("database connection `{name}`: {e}"))?;
+        // The policy sees every host the connection reaches, as configured (before
+        // `[hosts]` aliases), before credentials go there.
+        crate::endpoints::check_connect(
+            self.guard.get().map(|g| g.as_ref()),
+            name,
+            &spec_addresses(&spec),
+        )?;
         apply_spec_aliases(&mut spec, &aliases);
         // The key: the project, the environment and rules, and a hash of the effective
         // settings with the values of what they name.
@@ -1174,6 +1181,27 @@ fn rows_json(r: &QueryResult) -> Vec<Value> {
             Value::Object(m)
         })
         .collect()
+}
+
+/// The hosts a resolved connection reaches (see [`crate::endpoints::addresses`]).
+fn spec_addresses(spec: &rigel_db::config::ConnectionSpec) -> Vec<(String, u16)> {
+    let mut t = toml::Table::new();
+    if let Some(u) = &spec.url {
+        t.insert("url".into(), u.clone().into());
+    }
+    if let Some(h) = &spec.host {
+        t.insert("host".into(), h.clone().into());
+    }
+    if let Some(p) = spec.port {
+        t.insert("port".into(), i64::from(p).into());
+    }
+    if let Some(ssh) = &spec.ssh {
+        let mut s = toml::Table::new();
+        s.insert("host".into(), ssh.host.clone().into());
+        s.insert("port".into(), i64::from(ssh.port).into());
+        t.insert("ssh".into(), s.into());
+    }
+    crate::endpoints::addresses(&spec.kind, &t)
 }
 
 #[cfg(test)]
