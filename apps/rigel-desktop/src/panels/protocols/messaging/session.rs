@@ -702,7 +702,17 @@ pub fn start_subscribe(form: Form, ev: UnboundedSender<Ev>) -> Subscription {
     let s2 = stop.clone();
     let task = runtime()
         .spawn(async move {
-            let checked = check_form(&form).await;
+            // Cloud queues are never watched (`subscribe_inner` refuses them without
+            // connecting), so only sources that connect need the host check first.
+            let cloud = matches!(
+                form.source,
+                Source::Sqs | Source::Sns | Source::PubSub | Source::ServiceBus
+            );
+            let checked = if cloud {
+                Ok(())
+            } else {
+                check_form(&form).await
+            };
             if let Err(e) = match checked {
                 Ok(()) => subscribe_inner(form, &ev, &s2).await,
                 Err(e) => Err(e),
