@@ -1638,11 +1638,11 @@ esac"#;
         let d = tempfile::tempdir().unwrap();
         let home = d.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
-        // The child inherits stderr and outlives a plain kill of the script.
-        let slow = fake_claude(
-            &d.path().join("slow"),
-            "sleep 30 &\necho $! > \"$HOME/child.pid\"\nwait",
-        );
+        // The child inherits stderr and outlives a plain kill of the script. Its unique
+        // argument finds it afterwards even if, under load, the script is stopped before it
+        // could write anything down.
+        let marker = format!("30.{}", std::process::id());
+        let slow = fake_claude(&d.path().join("slow"), &format!("sleep {marker} &\nwait"));
         let t = std::time::Instant::now();
         let e = run_program(
             &slow,
@@ -1656,11 +1656,10 @@ esac"#;
             t.elapsed() < Duration::from_secs(5),
             "waited for the reader"
         );
-        let pid = std::fs::read_to_string(home.join("child.pid")).unwrap();
         std::thread::sleep(Duration::from_millis(300));
-        let alive = std::process::Command::new("kill")
-            .args(["-0", pid.trim()])
-            .stderr(std::process::Stdio::null())
+        let alive = std::process::Command::new("pgrep")
+            .args(["-f", &format!("sleep {marker}")])
+            .stdout(std::process::Stdio::null())
             .status()
             .unwrap()
             .success();
