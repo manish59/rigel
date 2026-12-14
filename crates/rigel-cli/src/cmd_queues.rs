@@ -35,6 +35,19 @@ fn env_secret(name: &Option<String>, what: &str) -> Result<Option<String>> {
         .transpose()
 }
 
+/// Refuse a connection of `kind` when the governance policy refuses a host it reaches, as
+/// `rigel run` does (RIGEL-AUDIT-093). `values` are the client's address settings (`url`,
+/// `address`, `endpoint`); the connection is named after `kind`, and a trusted
+/// `.rigel/policy.toml` is looked for in the current directory.
+async fn check_policy(
+    policy: &crate::cmd_policy::PolicyOpts,
+    kind: &str,
+    values: &[(&str, Vec<String>)],
+) -> Result<()> {
+    crate::cmd_policy::check_direct_connect(policy, std::path::Path::new("."), kind, kind, values)
+        .await
+}
+
 /// Print `data` as the `--json` envelope or as pretty JSON.
 fn out<T: Serialize>(command: &str, json: bool, ok: bool, data: &T) -> Result<bool> {
     if json {
@@ -140,6 +153,8 @@ async fn collect(source: &mut dyn MessageSource, recv: &RecvArgs) -> Result<Rece
 pub struct RedisArgs {
     #[command(subcommand)]
     pub command: RedisCommand,
+    #[command(flatten)]
+    pub policy: crate::cmd_policy::PolicyOpts,
     /// Server URL, redis:// or rediss:// (default: REDIS_URL, else redis://127.0.0.1:6379).
     #[arg(long, global = true)]
     pub url: Option<String>,
@@ -272,6 +287,10 @@ pub async fn redis(args: RedisArgs, json: bool) -> Result<bool> {
         sentinel,
         ..Default::default()
     };
+    let sentinels = cfg.sentinel.as_ref().map(|s| s.addrs.clone());
+    let mut values = vec![("url", vec![cfg.url.clone()])];
+    values.extend(sentinels.map(|a| ("address", a)));
+    check_policy(&args.policy, "redis", &values).await?;
     let c = RedisClient::connect(&cfg).await?;
     match args.command {
         RedisCommand::Cmd { args } => out(
@@ -385,6 +404,8 @@ pub struct SqsArgs {
     #[command(subcommand)]
     pub command: SqsCommand,
     #[command(flatten)]
+    pub policy: crate::cmd_policy::PolicyOpts,
+    #[command(flatten)]
     pub aws: AwsArgs,
 }
 
@@ -428,6 +449,8 @@ pub async fn sqs(args: SqsArgs, json: bool) -> Result<bool> {
     if let Some(e) = &args.aws.endpoint {
         c = c.endpoint(e.clone());
     }
+    let endpoint = vec![c.endpoint_url().to_owned()];
+    check_policy(&args.policy, "sqs", &[("endpoint", endpoint)]).await?;
     match args.command {
         SqsCommand::Send {
             queue_url,
@@ -480,6 +503,8 @@ pub struct SnsArgs {
     #[command(subcommand)]
     pub command: SnsCommand,
     #[command(flatten)]
+    pub policy: crate::cmd_policy::PolicyOpts,
+    #[command(flatten)]
     pub aws: AwsArgs,
 }
 
@@ -510,6 +535,8 @@ pub async fn sns(args: SnsArgs, json: bool) -> Result<bool> {
     if let Some(e) = &args.aws.endpoint {
         c = c.endpoint(e.clone());
     }
+    let endpoint = vec![c.endpoint_url().to_owned()];
+    check_policy(&args.policy, "sns", &[("endpoint", endpoint)]).await?;
     let SnsCommand::Publish {
         topic_arn,
         message,
@@ -542,6 +569,8 @@ pub async fn sns(args: SnsArgs, json: bool) -> Result<bool> {
 pub struct PubsubArgs {
     #[command(subcommand)]
     pub command: PubsubCommand,
+    #[command(flatten)]
+    pub policy: crate::cmd_policy::PolicyOpts,
     /// Project id (default: the key file's project_id, or GOOGLE_CLOUD_PROJECT).
     #[arg(long, global = true)]
     pub project: Option<String>,
@@ -619,6 +648,8 @@ pub async fn pubsub(args: PubsubArgs, json: bool) -> Result<bool> {
     } else if let Some(h) = emulator {
         c = c.endpoint(format!("http://{h}"));
     }
+    let endpoint = vec![c.endpoint_url().to_owned()];
+    check_policy(&args.policy, "pubsub", &[("endpoint", endpoint)]).await?;
     match args.command {
         PubsubCommand::Publish {
             topic,
@@ -664,6 +695,8 @@ pub async fn pubsub(args: PubsubArgs, json: bool) -> Result<bool> {
 pub struct ServicebusArgs {
     #[command(subcommand)]
     pub command: ServicebusCommand,
+    #[command(flatten)]
+    pub policy: crate::cmd_policy::PolicyOpts,
     /// Environment variable holding the connection string.
     #[arg(
         long,
@@ -720,6 +753,8 @@ pub async fn servicebus(args: ServicebusArgs, json: bool) -> Result<bool> {
     if let Some(e) = &args.endpoint {
         cfg = cfg.with_endpoint(e);
     }
+    let endpoint = vec![cfg.endpoint.clone()];
+    check_policy(&args.policy, "servicebus", &[("endpoint", endpoint)]).await?;
     let c = ServiceBusClient::new(cfg)?;
     match args.command {
         ServicebusCommand::Send {

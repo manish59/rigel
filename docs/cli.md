@@ -264,6 +264,23 @@ piped, the status line goes to stderr and stdout is the raw body. `--json` print
 the envelope with `data.{status,time_ms,size,headers,body,json,tests,expectations}`. A request
 of a collection also shows `<project> / <env>` on the status line and in `data.scope`.
 
+## Direct broker commands and the policy
+
+`rigel mqtt`, `amqp`, `nats`, `kafka`, `redis`, `sqs`, `sns`, `pubsub` and `servicebus`
+follow the governance policy ([policy.md](policy.md)) the way `rigel run` does for a
+connection: `--policy FILE` (anywhere on the line), `RIGEL_POLICY`, and the project's own
+`.rigel/policy.toml` when trusted (`--trust-policy-files`, `RIGEL_TRUST_POLICY_FILES=1`).
+Before connecting, each host the client will dial (the broker, every `--server` / broker,
+Redis sentinels, the Schema Registry, the cloud endpoint, default ones included) is
+checked against the host rules, and against `no_private_networks` / `deny_cidrs` after
+resolving it. A refusal reads ``connection `orders` to k1.example:9092 refused by policy: ...``
+and exits 4; nothing is dialed. The name is the saved connection or request
+(`kafka --profile`, `mqtt|amqp|nats --file`), else the command (`mqtt`, `sqs`, ...). There
+is no environment or collection, so a rule scoped by `envs` or `collections` applies only
+when its globs match everything. The trusted policy file is looked for in `--dir` (`kafka`),
+the saved request's collection (`--file`), else the current directory. With no policy
+nothing changes.
+
 ## Code-first tests: `rigel test <path>`
 
 `rigel test tests/` runs every `*.test.js` below the path (default `tests/`)
