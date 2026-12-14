@@ -268,6 +268,27 @@ pub struct Evidence {
     pub ended: String,
     /// Rigel version.
     pub tool_version: String,
+    /// The git commit Rigel was built from (`unknown` for a build without git), so two builds
+    /// of the same version can be told apart (RIGEL-AUDIT-029).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_build: Option<String>,
+    /// SHA-256 of the running Rigel executable, to compare with the binary that was qualified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable_sha256: Option<String>,
+    /// The origins (`scheme://host:port`) every request of the run went to, setup included,
+    /// secrets masked: shows when an environment named `qa` pointed somewhere else.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<String>,
+    /// SHA-256 over the environments as applied (names, variable names, non-secret values,
+    /// which variables were secret or came from the process): secret values never enter it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_sha256: Option<String>,
+    /// The operating-system account that ran Rigel (next to the typed `tester` name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os_user: Option<String>,
+    /// The machine's host name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
     /// The requirements at that commit.
     pub requirements: Vec<Requirement>,
     /// Every step, in run order.
@@ -919,6 +940,10 @@ struct Plan {
     policy_file: Option<PolicyFile>,
     dir: PathBuf,
     started: String,
+    executable_sha256: Option<String>,
+    environment_sha256: Option<String>,
+    os_user: Option<String>,
+    host: Option<String>,
 }
 
 fn prefixed(prefix: &str, path: &str) -> String {
@@ -998,6 +1023,8 @@ fn plan(o: &ProtocolOptions) -> Result<Plan, String> {
     // Environments, personal overlay, secrets and policy: all before the first send.
     let mut env_name = o.environment.clone();
     let mut overlay = false;
+    let mut env_hash = Sha256::new();
+    let mut hashed_env = false;
     for c in colls.iter_mut().filter(|c| c.run) {
         let env = pick_environment(&c.dir, &c.coll, o.environment.as_deref())?;
         if let Some(e) = &env {
@@ -1010,6 +1037,8 @@ fn plan(o: &ProtocolOptions) -> Result<Plan, String> {
             }
         }
         c.overrides = secrets_from_process_env(env.as_ref());
+        env_hash.update(env_fingerprint(&c.prefix, env.as_ref(), &c.overrides).as_bytes());
+        hashed_env |= env.is_some();
         c.secrets = c.overrides.values().cloned().collect();
         if let Some(e) = &env {
             c.secrets.extend(
@@ -1079,6 +1108,11 @@ fn plan(o: &ProtocolOptions) -> Result<Plan, String> {
                 .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         })
         .unwrap_or_else(|| "protocol".to_owned());
+    // Hashed once per process: the running image does not change.
+    static EXE_SHA: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let executable_sha256 = EXE_SHA
+        .get_or_init(|| std::env::current_exe().ok().and_then(|p| file_sha256(&p)))
+        .clone();
     let started_at = SystemTime::now();
     let dir = create_evidence_dir(o, &git, started_at)?;
     Ok(Plan {
@@ -1094,7 +1128,106 @@ fn plan(o: &ProtocolOptions) -> Result<Plan, String> {
         policy_file,
         dir,
         started: utc_rfc3339(started_at),
+        executable_sha256,
+        environment_sha256: hashed_env.then(|| hex(&env_hash.finalize())),
+        os_user: os_user(),
+        host: host_name(),
     })
+}
+
+/// One environment as applied, without secret values: the collection, the name, then each
+/// variable (`name=value`, `name=<secret>`, `name=<process>` for values from the process).
+fn env_fingerprint(prefix: &str, env: Option<&Environment>, overrides: &VarMap) -> String {
+    let mut out = format!("collection {prefix}\n");
+    let Some(e) = env else {
+        out.push_str("no environment\n");
+        return out;
+    };
+    let _ = writeln!(out, "environment {}", e.name);
+    let mut vars: Vec<String> = e
+        .variables
+        .iter()
+        .filter(|v| v.enabled)
+        .map(|v| {
+            if overrides.contains_key(&v.key) {
+                format!("{}=<process>", v.key)
+            } else if v.secret {
+                format!("{}=<secret>", v.key)
+            } else {
+                format!("{}={}", v.key, v.value)
+            }
+        })
+        .collect();
+    vars.sort();
+    for v in vars {
+        let _ = writeln!(out, "{v}");
+    }
+    out
+}
+
+/// SHA-256 of a file, read in pieces.
+fn file_sha256(path: &Path) -> Option<String> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Some(hex(&h.finalize()))
+}
+
+/// The OS account name (`USER`, `USERNAME` or `LOGNAME`).
+fn os_user() -> Option<String> {
+    ["USER", "USERNAME", "LOGNAME"]
+        .iter()
+        .find_map(|k| std::env::var(k).ok())
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+/// The machine's host name (`hostname`, else `COMPUTERNAME` / `HOSTNAME`).
+fn host_name() -> Option<String> {
+    std::process::Command::new("hostname")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .filter(|h| !h.is_empty())
+        .or_else(|| {
+            ["COMPUTERNAME", "HOSTNAME"]
+                .iter()
+                .find_map(|k| std::env::var(k).ok())
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        })
+}
+
+/// `scheme://host[:port]` of a URL (user info dropped); a URL without an authority (a file
+/// path, `sqlite:...`) up to its query.
+fn origin(url: &str) -> Option<String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return None;
+    }
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return Some(url.split(['?', '#']).next().unwrap_or(url).to_owned());
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    if host.is_empty() {
+        return Some(
+            format!("{scheme}://{rest}")
+                .split(['?', '#'])
+                .next()
+                .unwrap_or("")
+                .to_owned(),
+        );
+    }
+    Some(format!("{}://{host}", scheme.to_ascii_lowercase()))
 }
 
 /// Create the (new) evidence folder: `--out`, or a fresh name under `.rigel/evidence`.
@@ -1170,6 +1303,7 @@ pub async fn run_protocol(o: ProtocolOptions) -> Result<ProtocolRun, String> {
     let mut results: BTreeMap<String, RequestResult> = BTreeMap::new();
     let mut order: Vec<String> = Vec::new();
     let mut captures: BTreeMap<String, Vec<Captured>> = BTreeMap::new();
+    let mut targets: BTreeSet<String> = BTreeSet::new();
     for c in std::mem::take(&mut p.colls).into_iter().filter(|c| c.run) {
         secrets.extend(c.secrets.iter().cloned());
         let sink = Arc::new(CaptureSink {
@@ -1195,6 +1329,7 @@ pub async fn run_protocol(o: ProtocolOptions) -> Result<ProtocolRun, String> {
         }
         if let Ok(mut caps) = sink.caps.lock() {
             for cap in caps.drain(..) {
+                targets.extend(origin(&cap.url));
                 captures
                     .entry(prefixed(&c.prefix, &cap.path))
                     .or_default()
@@ -1320,6 +1455,12 @@ pub async fn run_protocol(o: ProtocolOptions) -> Result<ProtocolRun, String> {
         started: p.started.clone(),
         ended: ended.clone(),
         tool_version: env!("CARGO_PKG_VERSION").to_owned(),
+        tool_build: Some(env!("RIGEL_GIT_COMMIT").to_owned()),
+        executable_sha256: p.executable_sha256.clone(),
+        targets: targets.iter().map(|t| mask_text(t, &secrets)).collect(),
+        environment_sha256: p.environment_sha256.clone(),
+        os_user: p.os_user.clone(),
+        host: p.host.clone(),
         requirements: std::mem::take(&mut p.requirements),
         steps,
         setup,
@@ -2364,6 +2505,23 @@ mod tests {
     fn slugs_are_file_safe() {
         assert_eq!(slug("a/B c.req.toml"), "a-b-c-req-toml");
         assert_eq!(slug("///"), "step");
+    }
+
+    #[test]
+    fn origins_drop_paths_and_user_info() {
+        assert_eq!(
+            origin("HTTPS://u:p@api.example.com:8443/x?y=1").as_deref(),
+            Some("https://api.example.com:8443")
+        );
+        assert_eq!(
+            origin("http://127.0.0.1:4010").as_deref(),
+            Some("http://127.0.0.1:4010")
+        );
+        assert_eq!(
+            origin("sqlite:///tmp/a.db?mode=ro").as_deref(),
+            Some("sqlite:///tmp/a.db")
+        );
+        assert_eq!(origin("").as_deref(), None);
     }
 
     #[test]

@@ -164,6 +164,22 @@ The evidence folder defaults to `<project>/.rigel/evidence/<UTC time>-<short com
 Secrets are masked with the same rules as stored runs: known secret values (including ones the
 run learned later), credential headers and detected credentials.
 
+What ran, and where, is recorded next to the free-text `tester` name (these fields are
+additive: evidence written before them simply lacks them and still reads and verifies):
+
+* `tool_build`: the git commit Rigel was built from (`unknown` for a build without git; a
+  release pipeline sets `RIGEL_GIT_COMMIT`), and `executable_sha256`: the SHA-256 of the
+  running Rigel executable, to compare with the binary you qualified.
+* `targets`: the origins (`scheme://host:port`, user info dropped, secrets masked) every request
+  of the run went to, setup included, so a `qa` environment that pointed somewhere else shows.
+* `environment_sha256`: SHA-256 over the environments as applied (collection, environment name,
+  variable names and non-secret values; secret and process-supplied values only as
+  `<secret>` / `<process>`, so no secret enters the hash).
+* `os_user` and `host`: the operating-system account and machine that ran Rigel. They are
+  what the OS reports, not a verified identity.
+
+The report shows them in its header.
+
 ### Dry runs
 
 The commit is `git rev-parse HEAD` and the tree is clean when

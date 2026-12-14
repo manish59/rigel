@@ -7,6 +7,7 @@ use rigel_assure::protocol::{
     EVIDENCE_FILE, ProtocolOptions, REPORT_FILE, SUMS_FILE, StepResult, run_protocol, verify,
 };
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -262,4 +263,43 @@ async fn gitignored_protocol_file_is_a_dry_run() {
         reasons.iter().any(|x| x.contains("b/03-hidden.req.toml")),
         "{reasons:?}"
     );
+}
+
+/// RIGEL-AUDIT-029: the evidence names the build, the executable and the hosts the run used.
+#[tokio::test]
+async fn evidence_records_build_executable_and_targets() {
+    let s = server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    project(&root, &s.uri());
+    let out = tmp.path().join("ev");
+    run_protocol(opts(&root, out.clone())).await.unwrap();
+    let v = json(&out);
+    assert!(
+        v["tool_build"].as_str().is_some_and(|b| !b.is_empty()),
+        "{v}"
+    );
+    let exe = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+    let want: String = Sha256::digest(&exe)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(v["executable_sha256"], want.as_str());
+    let host = s.uri();
+    assert!(
+        v["targets"]
+            .as_array()
+            .is_some_and(|t| t.iter().any(|h| h == host.as_str())),
+        "{v}"
+    );
+    assert!(
+        v["environment_sha256"]
+            .as_str()
+            .is_some_and(|h| h.len() == 64),
+        "{v}"
+    );
+    assert!(v.get("os_user").is_some() && v.get("host").is_some(), "{v}");
+    let html = std::fs::read_to_string(out.join(REPORT_FILE)).unwrap();
+    let authority = host.trim_start_matches("http://");
+    assert!(html.contains(&want) && html.contains(authority));
 }

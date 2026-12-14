@@ -211,6 +211,55 @@ pub(crate) fn render(ev: &Evidence, evidence_sha: &str) -> String {
     row(&mut h, "Started (UTC)", &esc(&ev.started));
     row(&mut h, "Ended (UTC)", &esc(&ev.ended));
     row(&mut h, "Rigel version", &esc(&ev.tool_version));
+    if let Some(b) = &ev.tool_build {
+        row(
+            &mut h,
+            "Rigel build",
+            &format!("<span class=\"mono\">{}</span>", esc(b)),
+        );
+    }
+    if let Some(x) = &ev.executable_sha256 {
+        row(
+            &mut h,
+            "Executable SHA-256",
+            &format!("<span class=\"mono\">{}</span>", esc(x)),
+        );
+    }
+    if !ev.targets.is_empty() {
+        row(
+            &mut h,
+            "Targets",
+            &ev.targets
+                .iter()
+                // `host:port (scheme)`: the report holds no URL (nothing to follow).
+                .map(|t| {
+                    let shown = t
+                        .split_once("://")
+                        .map_or(t.clone(), |(sc, rest)| format!("{rest} ({sc})"));
+                    format!("<span class=\"mono\">{}</span>", esc(&shown))
+                })
+                .collect::<Vec<_>>()
+                .join("<br>"),
+        );
+    }
+    if let Some(x) = &ev.environment_sha256 {
+        row(
+            &mut h,
+            "Environment SHA-256",
+            &format!("<span class=\"mono\">{}</span>", esc(x)),
+        );
+    }
+    if ev.os_user.is_some() || ev.host.is_some() {
+        row(
+            &mut h,
+            "OS user @ host",
+            &esc(&format!(
+                "{}@{}",
+                ev.os_user.as_deref().unwrap_or("?"),
+                ev.host.as_deref().unwrap_or("?")
+            )),
+        );
+    }
     row(
         &mut h,
         "Result",
