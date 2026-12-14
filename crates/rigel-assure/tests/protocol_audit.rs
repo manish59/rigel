@@ -3,7 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
-use rigel_assure::protocol::{ProtocolOptions, SUMS_FILE, run_protocol, verify};
+use rigel_assure::protocol::{
+    ProtocolOptions, REPORT_FILE, SUMS_FILE, StepResult, run_protocol, verify,
+};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -93,4 +95,40 @@ async fn capture_deleted_with_its_manifest_line_is_missing() {
     let v = verify(&out).unwrap();
     assert!(!v.ok(), "a deleted capture verified: {}", v.to_text());
     assert!(v.missing.iter().any(|m| m.starts_with(&cap)), "{v:?}");
+}
+
+/// RIGEL-AUDIT-025: a validation step with no executable check never passes.
+#[tokio::test]
+async fn step_without_a_check_is_a_deviation() {
+    let s = server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    project(&root, &s.uri());
+    // The expected text says 200, the server answers 404, and nothing compares them.
+    write(
+        &root,
+        "b/02-ok.req.toml",
+        "name = \"No check\"\nmethod = \"GET\"\nurl = \"{{base_url}}/missing\"\n\n\
+         [validation]\nverifies = [\"REQ-2\"]\nexpected = \"HTTP 200 with the order list.\"\n",
+    );
+    let out = tmp.path().join("ev");
+    let r = run_protocol(opts(&root, out.clone())).await.unwrap();
+    let step = r
+        .evidence
+        .steps
+        .iter()
+        .find(|s| s.path == "b/02-ok.req.toml")
+        .unwrap();
+    assert_ne!(step.result, StepResult::Pass, "{}", step.actual);
+    assert!(
+        r.evidence
+            .deviations
+            .iter()
+            .any(|d| d.step == "b/02-ok.req.toml" && d.kind == "no-check"),
+        "{:?}",
+        r.evidence.deviations
+    );
+    assert!(!r.evidence.ok());
+    let html = std::fs::read_to_string(out.join(REPORT_FILE)).unwrap();
+    assert!(!html.contains("NO DEVIATIONS"));
 }

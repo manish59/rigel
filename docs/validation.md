@@ -128,11 +128,17 @@ and manual items are **steps** in the evidence. Everything else that ran is list
 of kind `setup-failed`. Manual steps are recorded as `pending` and completed with `sign-step`
 or in the desktop app.
 
+An automated step passes only when a check ran: a test of its own test script or of an
+inherited (folder or collection) one passed and none failed. `expected` is plain text that
+nothing compares with the response, so a step that ran without any check (no test script, or
+only skipped tests) is recorded as `fail` with a deviation of kind `no-check`, and
+`evidence.json` marks it `"no_check": true`.
+
 Everything that can fail without losing results is done before the first request: loading
 the project, resolving the environments, the policy preflight and creating the evidence
 folder. An existing `--out` folder is refused before anything is sent.
 
-Exit code: 0 when no step deviated (failed, errored, not run, manual failed, setup failed),
+Exit code: 0 when no step deviated (failed, errored, no check, not run, manual failed, setup failed),
 1 on any deviation or policy refusal, 2 on a setup error. A clean run with manual steps
 still pending exits 0 but prints `INCOMPLETE: N manual step(s) pending`, and the report's
 verdict says INCOMPLETE. The evidence path and the fingerprint are printed.

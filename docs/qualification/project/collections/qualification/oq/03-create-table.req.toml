@@ -7,6 +7,14 @@ connection = "scratch"
 sql = "CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY, item TEXT NOT NULL)"
 params = []
 
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("the statement ran")
+def _():
+    assert pm.response.json()["kind"] == "db", pm.response.json()
+'''
+
 [validation]
 verifies = ["QR-004"]
 risk = "high"

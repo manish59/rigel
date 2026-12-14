@@ -223,6 +223,7 @@ mod tests {
             instructions: None,
             result,
             errored: false,
+            no_check: false,
             actual: String::new(),
             captures: vec![],
             manual: None,

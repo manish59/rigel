@@ -140,6 +140,11 @@ pub struct Step {
     /// The run errored (no response, script error) rather than failing a check.
     #[serde(default)]
     pub errored: bool,
+    /// An automated step that ran but no check (own or inherited test script) passed or
+    /// failed, so nothing compared the response with the expected result: recorded as a
+    /// failure with a `no-check` deviation (RIGEL-AUDIT-025).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_check: bool,
     /// What actually happened, in one line.
     pub actual: String,
     /// Capture files (`captures/...`) of this step.
@@ -168,12 +173,12 @@ pub struct SetupStep {
     pub detail: String,
 }
 
-/// A failed, errored, not-run or setup-failed step.
+/// A failed, errored, unchecked, not-run or setup-failed step.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Deviation {
     /// Step path.
     pub step: String,
-    /// `failed`, `error`, `manual-failed`, `not-run` or `setup-failed`.
+    /// `failed`, `error`, `no-check`, `manual-failed`, `not-run` or `setup-failed`.
     pub kind: String,
     /// What was seen.
     pub detail: String,
@@ -323,6 +328,7 @@ impl Evidence {
                 let kind = match s.result {
                     StepResult::Fail if s.is_manual() => "manual-failed",
                     StepResult::Fail if s.errored => "error",
+                    StepResult::Fail if s.no_check => "no-check",
                     StepResult::Fail => "failed",
                     StepResult::Skipped if !s.is_manual() => "not-run",
                     _ => return None,
@@ -1058,6 +1064,7 @@ pub async fn run_protocol(o: ProtocolOptions) -> Result<ProtocolRun, String> {
             instructions: pl.instructions.clone().filter(|i| !i.trim().is_empty()),
             result: StepResult::Pending,
             errored: false,
+            no_check: false,
             actual: "manual step: waiting for a tester".to_owned(),
             captures: Vec::new(),
             manual: None,
@@ -1074,12 +1081,21 @@ pub async fn run_protocol(o: ProtocolOptions) -> Result<ProtocolRun, String> {
                 }
                 Some(r) => {
                     step.errored = r.error.is_some();
-                    step.result = if r.failed() {
+                    // A step that nothing checked never passes (RIGEL-AUDIT-025).
+                    step.no_check = !r.failed() && !checked(r);
+                    step.result = if r.failed() || step.no_check {
                         StepResult::Fail
                     } else {
                         StepResult::Pass
                     };
-                    step.actual = mask_text(&actual_summary(r), &secrets);
+                    let mut actual = actual_summary(r);
+                    if step.no_check {
+                        actual.push_str(
+                            "; no check ran: nothing compared the response with the expected \
+                             result (add a test script)",
+                        );
+                    }
+                    step.actual = mask_text(&actual, &secrets);
                 }
             }
             for c in captures.remove(&it.path).unwrap_or_default() {
@@ -1223,6 +1239,13 @@ async fn run_collection(
         m.close_all().await;
     }
     Ok(summary)
+}
+
+/// At least one check (a test of the item's own or an inherited script) passed or failed.
+fn checked(r: &RequestResult) -> bool {
+    r.tests
+        .iter()
+        .any(|t| t.status != rigel_script::TestStatus::Skipped)
 }
 
 /// One line on what a request did.
@@ -2031,6 +2054,10 @@ pub fn sign_step(dir: &Path, o: SignOptions) -> Result<Evidence, String> {
 
 // ---------------------------------------------------------------------------------------
 // Small helpers
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
 
 fn hex(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
