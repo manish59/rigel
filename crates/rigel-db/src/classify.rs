@@ -190,7 +190,15 @@ fn lex(sql: &str, d: Dialect) -> Option<Vec<Tok>> {
         let next = c.get(i + 1).copied();
         if ch.is_whitespace() {
             i += 1;
-        } else if (ch == '-' && next == Some('-')) || (ch == '#' && my) {
+        } else if (ch == '-'
+            && next == Some('-')
+            // MySQL/MariaDB start a comment only at `--` followed by whitespace, a control
+            // character or the end: `a--1` is `a - -1` (RIGEL-AUDIT-063). `Generic` reads it
+            // the same way, so it sees more code.
+            && (!(my || d == Dialect::Generic)
+                || c.get(i + 2).is_none_or(|n| n.is_whitespace() || n.is_control())))
+            || (ch == '#' && my)
+        {
             while i < c.len() && c[i] != '\n' {
                 i += 1;
             }
@@ -545,6 +553,27 @@ mod tests {
         assert!(classify("SELECT 1 /* unterminated DROP", Dialect::Generic).is_write());
         // `#` is not a comment outside MySQL
         assert!(classify("SELECT 1 # x\n; DROP TABLE t", Dialect::Postgres).is_write());
+    }
+
+    #[test]
+    fn mysql_double_dash_needs_whitespace_to_start_a_comment() {
+        // RIGEL-AUDIT-063: `a--1` is arithmetic in MySQL, so what follows is code.
+        assert!(classify("SELECT a--1 INTO OUTFILE '/tmp/x' FROM t", Dialect::MySql).is_write());
+        assert!(classify("SELECT a--1 INTO OUTFILE '/tmp/x' FROM t", Dialect::Generic).is_write());
+        assert_eq!(
+            classify("SELECT 1-- note\n", Dialect::MySql),
+            SqlClass::ReadOnly
+        );
+        assert_eq!(
+            classify("SELECT 1 --\n", Dialect::MySql),
+            SqlClass::ReadOnly
+        );
+        assert_eq!(classify("SELECT 1 --", Dialect::MySql), SqlClass::ReadOnly);
+        // Postgres keeps `--x` as a comment.
+        assert_eq!(
+            classify("SELECT 1 --x DELETE\n", Dialect::Postgres),
+            SqlClass::ReadOnly
+        );
     }
 
     #[test]
