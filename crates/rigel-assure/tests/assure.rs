@@ -260,6 +260,8 @@ async fn prove_flags_tautologies_and_passes_a_real_test() {
         trust: rigel_engine::Trust::Full,
         http: rigel_engine::HttpClient::new(Some(Duration::from_secs(10))),
         store: None,
+        guard: None,
+        secret_resolver: None,
     };
     let prove = |scope: &'static str| {
         let local = local.clone();
@@ -356,4 +358,47 @@ fn coverage_against_an_openapi_file() {
     assert_eq!(cov.tables[0].name, "orders");
     assert_eq!(cov.tables[0].status, Status::Checked);
     assert!(text.contains("2 never touched"), "{text}");
+}
+
+/// Refuses every send.
+#[derive(Debug)]
+struct DenyAll;
+
+impl rigel_engine::single::SendGuard for DenyAll {
+    fn check(&self, _method: &str, _url: &str) -> Result<(), String> {
+        Err("denied by policy".into())
+    }
+}
+
+/// RIGEL-AUDIT-001 follow-up: prove's runs pass the policy guard like any other run.
+#[tokio::test]
+async fn local_run_applies_the_policy_guard() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let (_d, root) = project(&server.uri());
+    item(
+        &root,
+        "guarded/01-ping.req.toml",
+        "Ping",
+        "{{base_url}}/ping",
+        "@pm.test(\"ok\")\ndef _():\n    assert pm.response.code == 200",
+    );
+    let c = rigel_model::fs::load_collection(&root).unwrap();
+    let env = pick_environment(&root, &c, Some("dev")).unwrap();
+    let local = LocalRun {
+        root: root.clone(),
+        environment: env,
+        overrides: Default::default(),
+        trust: rigel_engine::Trust::Full,
+        http: rigel_engine::HttpClient::new(Some(Duration::from_secs(10))),
+        store: None,
+        guard: Some(std::sync::Arc::new(DenyAll)),
+        secret_resolver: None,
+    };
+    local.run(c, "guarded", None).await.unwrap();
+    let hits = server.received_requests().await.unwrap().len();
+    assert_eq!(hits, 0, "a policy-denied send went out");
 }

@@ -24,6 +24,10 @@ pub struct LocalRun {
     pub http: HttpClient,
     /// Secret store for named connection secrets (`None`: the OS keychain).
     pub store: Option<Arc<dyn rigel_secrets::SecretStore>>,
+    /// The policy guard every send passes (the project's or org's policy), `None`: no policy.
+    pub guard: Option<Arc<dyn rigel_engine::single::SendGuard>>,
+    /// Resolver for secret references (`vault://`, ...), `None`: they are sent as written.
+    pub secret_resolver: Option<Arc<dyn rigel_engine::secret_refs::SecretResolver>>,
 }
 
 impl LocalRun {
@@ -44,7 +48,7 @@ impl LocalRun {
             production: false,
             allow_prod_writes: false,
             allow_prod_publish: false,
-            guard: None,
+            guard: self.guard.clone(),
             store: self.store.clone(),
         });
         let opts = RunOptions {
@@ -59,6 +63,8 @@ impl LocalRun {
                 .clone()
                 .map(|h| h as Arc<dyn rigel_script::MessageService>),
             response_fault: fault,
+            guard: self.guard.clone(),
+            secret_resolver: self.secret_resolver.clone(),
             ..Default::default()
         };
         let runner = Runner::new(self.http.clone(), Engines::default());

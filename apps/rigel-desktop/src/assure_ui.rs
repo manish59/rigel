@@ -377,6 +377,10 @@ impl AppView {
             };
             crate::panels::env::host::fill_run_secrets(&root, &mut opts);
             rigel_assure::prove::refuse_production(opts.environment.as_ref())?;
+            // The policy guard and secret references, as Send has them (RIGEL-AUDIT-001).
+            opts.trust = rigel_engine::Trust::Full;
+            crate::panels::safety::apply_run_safety(&root, &c.meta.name, &mut opts)
+                .map_err(|e| format!("The safety policy could not load: {e}"))?;
             let local = rigel_assure::local::LocalRun {
                 root: root.clone(),
                 environment: opts.environment,
@@ -384,6 +388,8 @@ impl AppView {
                 trust: rigel_engine::Trust::Full,
                 http,
                 store: None,
+                guard: opts.guard,
+                secret_resolver: opts.secret_resolver,
             };
             tokio::runtime::Handle::current().block_on(rigel_assure::prove(
                 &c,
