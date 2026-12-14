@@ -265,16 +265,19 @@ fn tests_leave_the_real_trust_store_alone() {
     let before = real.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
     let dir = tempfile::tempdir().unwrap();
     let col = dir.path().join("isolated-new");
+    // Its own config folder: the other tests share the per-process one and rewrite its
+    // trusted.toml concurrently, which could drop this entry.
+    let base = dir.path().join("dirs");
     let o = rigel_isolated()
+        .env("RIGEL_CONFIG_DIR", base.join("config"))
+        .env("RIGEL_DATA_DIR", base.join("data"))
+        .env("RIGEL_CACHE_DIR", base.join("cache"))
         .args(["new", col.to_str().unwrap()])
         .output()
         .unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let after = real.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
     assert_eq!(before, after, "the real trust store changed");
-    let own = std::env::temp_dir()
-        .join(format!("rigel-cli-test-{}", std::process::id()))
-        .join("config/trusted.toml");
-    let own = std::fs::read_to_string(own).unwrap();
+    let own = std::fs::read_to_string(base.join("config/trusted.toml")).unwrap();
     assert!(own.contains("isolated-new"), "{own}");
 }
