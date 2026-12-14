@@ -7,9 +7,9 @@ Consolidated from the independent reviews in [`reviews/`](reviews/) (commit `326
 | ID | Sev | Title | Component | Source | Status |
 |---|---|---|---|---|---|
 | RIGEL-AUDIT-001 | P1 | Desktop collection runs, Runner and load tests skip the workspace policy and do not resolve secret references | apps/rigel-desktop panels/runs/exec.rs, panels/runner/mod… | [architecture-01](reviews/architecture.md) | Fixed in `1425f8ec` |
-| RIGEL-AUDIT-002 | P1 | Shipped binaries carry no third-party license notices; statically linked LGPL-3.0 malachite is still an open owner decision | licensing / release packaging | [dependencies-01](reviews/dependencies.md) | Reviewer: Verified |
+| RIGEL-AUDIT-002 | P1 | Shipped binaries carry no third-party license notices; statically linked LGPL-3.0 malachite is still an open owner decision | licensing / release packaging | [dependencies-01](reviews/dependencies.md) | Fixed in `62bd924f` (deb/rpm/MSI unverified until a release run) |
 | RIGEL-AUDIT-003 | P1 | Agent can redirect saved credentials to a host it chooses via set_env_var / create_item / create_connection, then run_request | crates/rigel-mcp/src/server.rs send_one/check_origin_chan… | [mcp-01](reviews/mcp.md) | Fixed in `8b769291` |
-| RIGEL-AUDIT-004 | P1 | 'Production stays read-only' is false for HTTP writes, including in consent prompts and the --allow-agent-writes help | crates/rigel-cli/src/cmd_mcp.rs:41-45,141-142; crates/rig… | [mcp-02](reviews/mcp.md) | Reviewer: Verified |
+| RIGEL-AUDIT-004 | P1 | 'Production stays read-only' is false for HTTP writes, including in consent prompts and the --allow-agent-writes help | crates/rigel-cli/src/cmd_mcp.rs:41-45,141-142; crates/rig… | [mcp-02](reviews/mcp.md) | Fixed in `6d081cd7` |
 | RIGEL-AUDIT-005 | P1 | All 136 rigel-server integration tests (RBAC, tenancy, OIDC, GitHub, jobs, audit) pass without running, in CI and locally | crates/rigel-server/tests/*, .github/workflows/ci.yml | [tests-01](reviews/tests.md) | Fixed in `78d03afc` (CI run pending) |
 | RIGEL-AUDIT-006 | P1 | sign-step re-seals a rewritten folder and changes the fingerprint with no chain to the run | crates/rigel-assure/src/protocol.rs (sign_step, write_sum… | [validation-01](reviews/validation.md) | Fixed in `50da57f8` |
 | RIGEL-AUDIT-007 | P2 | Two policy loaders with different trust and error semantics; desktop fails open on a broken collection policy | rigel-policy facts.rs, rigel-cli cmd_policy.rs, desktop p… | [architecture-02](reviews/architecture.md) | Reviewer: Verified |
@@ -104,9 +104,13 @@ Consolidated from the independent reviews in [`reviews/`](reviews/) (commit `326
 - **Evidence (reviewer):** deny.toml:66-69 'OWNER DECISION NEEDED: the malachite big-integer crates are LGPL-3.0-only and are linked statically into rigel-cli / rigel-desktop' (python is a default feature). cargo tree -i malachite-nz -> rustpython-vm -> rigel-script. packaging/scripts/build-tarball.sh:12 copies only LICENSE and README.md (no NOTICE, no third-party or LGPL/GPL texts); deb/rpm assets are the same. NOTICE says only 'Rust dependencies are listed in Cargo.lock'. The JS libs embedded via include_str! (crates/rigel-script/src/js.rs:272-317) have license texts in vendor/licenses/, but those texts are in no release artifact.
 - **User impact:** Release artifacts probably do not meet MIT/BSD notice terms or LGPL-3.0 section 4, and do not ship Rigel's own Apache NOTICE. A 1.0 tag would distribute them widely.
 - **Proposed fix:** Owner decides on malachite (comply, or make python non-default or swap the backend). Generate a third-party license bundle at release (cargo-about), including the JS licenses and the LGPL/GPL texts. Ship it with NOTICE in every artifact; optionally add a rigel --licenses command.
-- **Coordinator reproduction:** pending
-- **Regression test:** pending
-- **Status:** Open
+- **Owner decision (2026-12-14):** keep Python and comply (ADR 0043).
+- **Coordinator reproduction:** `packaging/scripts/build-tarball.sh` copied only LICENSE and README; deb/rpm/MSI/app had no notices; `cargo tree` confirms malachite 0.12.0 (4 crates) statically linked through rustpython-vm.
+- **Regression guard:** CI runs `scripts/third_party_notices.py --check` (fails on a crate without license, a missing standard text, an altered FSF text); the packaging scripts fail when the notices were not generated.
+- **Fix:** notices generator; notices in tarballs, Rigel.app, AppImage, .deb, .rpm, MSI; `malachite-sources-<v>.tar.gz` attached to releases; `docs/legal/lgpl.md`; NOTICE, deny.toml, ADR 0012/0043.
+- **Verified here:** `--check` passes (1,217 crates, 4 LGPL, 625 distinct texts); a tarball and a signed Rigel.app built locally contain the files. **Not verified:** .deb, .rpm, MSI and the release-workflow steps (need Linux/Windows runners; first exercised by the next release run).
+- **Residual risk:** not legal advice; 128 crates publish no license file, so only the standard text (without their copyright line) is shipped for them; legal review recommended before 1.0.
+- **Status:** Fixed in `62bd924f` (packaging formats other than tarball/app unverified)
 
 ### RIGEL-AUDIT-003 (mcp-01) — Agent can redirect saved credentials to a host it chooses via set_env_var / create_item / create_connection, then run_request
 
@@ -128,9 +132,12 @@ Consolidated from the independent reviews in [`reviews/`](reviews/) (commit `326
 - **Evidence (reviewer):** The flag help says 'Let the agent send data-changing requests … without asking … Production stays read-only either way.' send_one and McpGuard::check never check whether the environment is production. approve_writes returns Ok straight away when the flag is set (server.rs:1407-1409). run_protocol's guard uses WriteScope::unlimited(). Production refusal exists only in the DB and publish hubs (rigel-hubs/src/lib.rs:102-111). With no policy, only an advisory is attached (policy.rs:327-337).
 - **User impact:** A person who enables --allow-agent-writes or approves a protocol run in production, relying on that text, lets POST, PUT and DELETE reach the production API without another question.
 - **Proposed fix:** Refuse HTTP writes when is_production_env is true in send_one and McpGuard::check unless an explicit --allow-prod-writes flag is set. Otherwise reword every one of these strings.
-- **Coordinator reproduction:** pending
-- **Regression test:** pending
-- **Status:** Open
+- **Owner decision (2026-12-14):** always ask in production.
+- **Coordinator reproduction:** with `--allow-agent-writes` and a client that cannot ask, `send_request` DELETE in `production` returned 204 unasked; a folder run sent the DELETE; a declined prompt was never shown.
+- **Regression tests:** `crates/rigel-mcp/tests/security.rs`: `production_writes_are_never_pre_approved`, `production_folder_run_writes_are_never_pre_approved`, `production_writes_ask_even_with_the_flag` (all failed before). `default_policy_is_permissive_but_advises` now has the person approve the production DELETE (its advisory assertion unchanged). rigel-mcp: 179 passed.
+- **Fix:** `approve_writes` and the run_collection approval ignore `--allow-agent-writes` when `is_production_env`; help text and docs no longer say "read-only".
+- **Residual risk:** production detection is by name (`prod`, not `preprod`/`nonprod`) or `color = "red"`; a production environment named otherwise is treated as non-production. To refuse production writes outright, a `denied_methods` policy rule is still needed.
+- **Status:** Fixed in `6d081cd7`
 
 ### RIGEL-AUDIT-005 (tests-01) — All 136 rigel-server integration tests (RBAC, tenancy, OIDC, GitHub, jobs, audit) pass without running, in CI and locally
 

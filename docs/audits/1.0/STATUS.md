@@ -51,26 +51,23 @@ Gate results: see [`baseline.md`](baseline.md).
 - Next: the remaining P2 findings, starting with RIGEL-AUDIT-071 (OAuth token fetch outside
   the send guard).
 
-## Waiting on the maintainer
+## Maintainer decisions (2026-12-14)
 
-- RIGEL-AUDIT-004 (MCP writes to production): the strict fix changes behaviour three existing
-  tests deliberately assert, so it is a public-behaviour change. Parked on branch
-  `audit/004-prod-read-only-strict` (`0c6124b7`). Options: refuse; always ask in production;
-  or correct the docs only.
-- RIGEL-AUDIT-002 (licensing): keep Python (maintainer, 2026-12-14). Proposed: ship
-  third-party notices + LGPL/GPL texts in every artifact, document relinking malachite,
-  attach its source to releases, recommend legal review. Awaiting confirmation.
+- RIGEL-AUDIT-004: always ask in production. Done `6d081cd7`. Parked strict branch
+  `audit/004-prod-read-only-strict` is superseded (left in place; delete when convenient).
+- RIGEL-AUDIT-002: keep Python with license notices. Done `62bd924f` (ADR 0043); .deb, .rpm
+  and MSI contents first verified by the next release run.
 
 ## Remediation order (P1 first)
 
 | Order | Finding | Plan | Needs owner? |
 |---|---|---|---|
 | 1 | RIGEL-AUDIT-003 MCP credential redirect | Done `8b769291` | no |
-| 2 | RIGEL-AUDIT-004 MCP production HTTP writes | Refuse HTTP writes to a production env from MCP unless an explicit flag allows it; fix help text | **yes**: changes asserted behaviour |
+| 2 | RIGEL-AUDIT-004 MCP production HTTP writes | Refuse HTTP writes to a production env from MCP unless an explicit flag allows it; fix help text | Done `6d081cd7` (always ask) |
 | 3 | RIGEL-AUDIT-001 desktop Run/Runner/Load skip policy and secret refs | Done `1425f8ec` | no |
 | 4 | RIGEL-AUDIT-006 validation sign-step re-seal | Done `50da57f8` | no |
 | 5 | RIGEL-AUDIT-005 server tests no-op in CI | Done `78d03afc` (CI job) | no |
-| 6 | RIGEL-AUDIT-002 licensing | Third-party notices in every artifact | **yes**: malachite (LGPL-3.0, statically linked via the default `python` feature) |
+| 6 | RIGEL-AUDIT-002 licensing | Done `62bd924f` (keep Python, comply) |
 
 Then P2s that are verified and cheap, then claims corrections (perf numbers only after
 re-measuring).
