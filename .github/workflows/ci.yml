@@ -56,6 +56,32 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked --no-fail-fast
 
+  server-postgres:
+    # The rigel-server integration tests (RBAC, tenancy, OIDC, GitHub sign-in, jobs, audit
+    # chain) start Postgres in Docker and return early without RIGEL_DOCKER_TESTS=1, so the
+    # `test` job counts them as passed without running them (RIGEL-AUDIT-005).
+    name: server integration (Postgres in Docker)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake libdbus-1-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: rigel-server tests against a real Postgres
+        env:
+          RIGEL_DOCKER_TESTS: "1"
+        run: cargo test -p rigel-server --locked --no-fail-fast 2>&1 | tee server-tests.log; test "${PIPESTATUS[0]}" -eq 0
+        shell: bash
+      - name: No docker-gated test was skipped
+        shell: bash
+        run: |
+          if grep -q "skipping: set RIGEL_DOCKER_TESTS" server-tests.log; then
+            echo "::error::docker-gated rigel-server tests were skipped"; exit 1
+          fi
+
   windows:
     # Release-blocking: the whole workspace (desktop, Kafka client included) builds, lints
     # and passes every test on Windows, where most beta testers are.
