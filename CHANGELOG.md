@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0-beta.3] - 2026-12-14
+
 ### Added
 - Scripts: a global `rigel`, Rigel's own name for the scripting API. It is the same object as
   `pm` (`rigel === pm` in JavaScript, `rigel is pm` in Python), so `rigel.test`,
@@ -25,14 +27,26 @@ All notable changes to this project are documented here. The format follows
   `rigel.messages`, `rigel.sendRequest` and the code-first `rigel.send` / `rigel.request`;
   summaries, coverage and `prove` read `rigel.test` / `rigel.expect` like the `pm.` forms.
 
-## [0.9.0-beta.3] - 2026-12-11
+### Security (pre-1.0 audit)
+- Policy host rules now apply to desktop Runs/Runner/Load, the Database window, messaging,
+  Kafka and cloud-queue panels, connection tests, GraphQL schema fetches and OAuth token
+  requests; database and messaging checks use the host the driver or client really dials.
+- Trust: `rigel new` and the app trust only what they create; ad-hoc sends and `rigel test
+  auth` in untrusted collections ignore collection network settings.
+- MCP: no credentials on cross-origin redirects; project `agent-policy.toml` is read;
+  `--http` tokens must be at least 32 characters.
+- Validation evidence: verify detects deleted files and reports dry run and verdict; steps
+  without checks fail; incomplete runs exit 1; evidence records build, executable, targets.
+- Secret masking covers encoded forms everywhere; Python import machinery closed; MySQL
+  `--` comment rule fixed; SSH tunnels refuse bypassing connection strings; install script
+  runs only when fully downloaded. Details: `docs/audits/1.0/findings.md`.
 
 ### Changed (breaking)
 - MCP: every data-changing action an agent starts (HTTP methods other than GET/HEAD/OPTIONS,
   database writes, message publishes, e-mail, gRPC and WebSocket sends) asks the user in the
   chat first (MCP elicitation). A client that cannot ask is refused unless the server was
-  started with `--allow-agent-writes`, which a person sets in the MCP config. Production stays
-  read-only either way.
+  started with `--allow-agent-writes`, which a person sets in the MCP config. In a
+  production environment Rigel asks every time, even with that flag.
 - MCP: `rigel mcp --http` listens only on a loopback address; pass `--allow-remote` to listen
   elsewhere.
 
