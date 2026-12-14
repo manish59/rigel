@@ -279,3 +279,44 @@ async fn auth_tests_ignore_an_untrusted_collections_proxy() {
         "the requests go straight to the API"
     );
 }
+
+/// RIGEL-AUDIT-090: `rigel test auth` enforces the policy: a denied host gets no request.
+#[tokio::test(flavor = "multi_thread")]
+async fn auth_tests_follow_the_policy() {
+    let server = api(&["tok-a"]).await;
+    let dir = tempfile::tempdir().unwrap();
+    collection(dir.path(), &server.uri());
+    save_request(
+        &dir.path().join("get.req.toml"),
+        &Request::new("Get order", "GET", "{{base}}/orders/a-1"),
+    )
+    .unwrap();
+    let policy = dir.path().join("deny.toml");
+    std::fs::write(
+        &policy,
+        "version = 1\n[[rule]]\nid = \"no-local\"\ndeny_hosts = [\"127.0.0.1\"]\n",
+    )
+    .unwrap();
+    let (d, p) = (dir.path().to_path_buf(), policy.clone());
+    let o = tokio::task::spawn_blocking(move || {
+        Command::new(env!("CARGO_BIN_EXE_rigel"))
+            .current_dir(&d)
+            .env("RIGEL_TRUST", "1")
+            .env_remove("RIGEL_POLICY")
+            .args([
+                "test", "auth", ".", "--as", "userA", "--other", "userB", "--json",
+            ])
+            .arg("--policy")
+            .arg(&p)
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(
+        server.received_requests().await.unwrap().is_empty(),
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+}

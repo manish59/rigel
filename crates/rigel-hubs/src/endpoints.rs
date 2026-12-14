@@ -68,7 +68,13 @@ pub fn addresses(kind: &str, t: &toml::Table) -> Vec<(String, u16)> {
         let host = t.get("host").and_then(toml::Value::as_str).or(
             // With no host the drivers dial the local machine, under these names.
             match kind {
-                _ if t.contains_key("url") => None,
+                // A URL from a secret or the item names the host instead.
+                _ if ["url", "url_var", "url_env", "url__inline"]
+                    .iter()
+                    .any(|k| t.contains_key(*k)) =>
+                {
+                    None
+                }
                 "mongodb" | "mongo" | "redis" => Some("127.0.0.1"),
                 "postgres" | "postgresql" | "mysql" | "mariadb" | "mssql" | "sqlserver" => {
                     Some("localhost")
@@ -126,6 +132,10 @@ fn url_hosts(kind: &str, raw: &str, out: &mut Vec<(String, u16)>) -> bool {
     if let Ok(u) = url::Url::parse(&format!("{scheme}://{rest}"))
         && let Some(h) = u.host_str()
     {
+        // `postgres://u@%2Ftmp/db`: a Unix socket directory, local.
+        if h.len() > 2 && h[..3].eq_ignore_ascii_case("%2f") {
+            return true;
+        }
         hosts.push((
             h.trim_matches(['[', ']']).to_owned(),
             u.port_or_known_default(),
@@ -249,7 +259,7 @@ fn push(out: &mut Vec<(String, u16)>, host: String, port: u16) {
 }
 
 /// `host`, in brackets when it is an IPv6 address.
-fn bracket(host: &str) -> String {
+pub(crate) fn bracket(host: &str) -> String {
     if host.contains(':') && !host.starts_with('[') {
         format!("[{host}]")
     } else {
@@ -355,6 +365,10 @@ mod tests {
         assert!(odd[0].0.ends_with(".invalid"), "{odd:?}");
         assert_ne!(odd, a("mssql", "User Id=sb;Password=y"));
         assert!(a("redis", "unix:///tmp/redis.sock").is_empty());
+        assert!(a("postgres", "postgres://u@%2Ftmp/d").is_empty());
+        // A URL kept in a secret: no made-up local default.
+        assert!(addresses("postgres", &table("url_var = \"DB_URL\"")).is_empty());
+        assert!(addresses("redis", &table("url_env = \"REDIS_URL\"")).is_empty());
         // Endpoints under `[options]` (DynamoDB Local) and local defaults.
         assert_eq!(
             addresses(

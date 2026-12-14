@@ -195,11 +195,20 @@ impl MessageHub {
         resolve_named_secrets(&mut t, &conn.info.name, ctx.env_name.as_deref(), &|n| {
             ctx.lookup(n)
         })?;
-        // Hosts as configured (before `[hosts]` aliases) go through the policy first.
+        // Hosts as configured (before `[hosts]` aliases) go through the policy first: what
+        // the file names, and what the client will dial from it (a `url__inline`, a
+        // `url_env`, a `host` next to a `url`, a Kafka `profile`), RIGEL-AUDIT-085/086.
+        let mut addrs = crate::endpoints::addresses(kind, &t);
+        let interp = |s: &str| rigel_engine::vars::interpolate(s, &ctx.vars);
+        for a in dialed_addresses(kind, &t, &self.root, &interp, ctx.env_name.as_deref()) {
+            if !addrs.contains(&a) {
+                addrs.push(a);
+            }
+        }
         crate::endpoints::check_connect(
             self.guard.get().map(|g| g.as_ref()),
             &conn.info.name,
-            &crate::endpoints::addresses(kind, &t),
+            &addrs,
         )
         .map_err(|e| anyhow!("{e}"))?;
         apply_aliases(kind, &mut t, &ctx.aliases);
@@ -831,6 +840,46 @@ pub fn inline_addresses(kind: &str, inline: &serde_json::Map<String, Value>) -> 
     let mut t = toml::Table::new();
     apply_inline(kind, inline, &mut t);
     crate::endpoints::addresses(kind, &t)
+}
+
+/// The `host:port` pairs the client for `kind` dials from settings `t`, read from the
+/// same config builders the hub connects with. Empty when the config cannot be built: the
+/// connection then fails the same way before reaching anything.
+pub(crate) fn dialed_addresses(
+    kind: &str,
+    t: &toml::Table,
+    root: &Path,
+    interp: &dyn Fn(&str) -> String,
+    env: Option<&str>,
+) -> Vec<(String, u16)> {
+    use crate::endpoints::addresses;
+    let one = |key: &str, v: String| {
+        let mut x = toml::Table::new();
+        x.insert(key.to_owned(), toml::Value::String(v));
+        addresses(kind, &x)
+    };
+    let hp = |h: &str, p: u16| one("address", format!("{}:{p}", crate::endpoints::bracket(h)));
+    match kind {
+        "mqtt" => mqtt_config(t)
+            .map(|c| hp(&c.host, c.port))
+            .unwrap_or_default(),
+        "amqp" => amqp_config(t)
+            .map(|c| hp(&c.host, c.port))
+            .unwrap_or_default(),
+        "nats" => nats_config(t)
+            .map(|c| c.servers.into_iter().flat_map(|s| one("url", s)).collect())
+            .unwrap_or_default(),
+        "redis" => redis_config(t)
+            .map(|c| one("url", c.url))
+            .unwrap_or_default(),
+        "kafka" => kafka_profile_with(t, root, interp, env)
+            .map(|p| one("brokers", p.brokers))
+            .unwrap_or_default(),
+        "sqs" | "sns" => s(t, "endpoint")
+            .map(|e| one("endpoint", e))
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
 }
 
 pub(crate) fn s(t: &toml::Table, k: &str) -> Option<String> {
@@ -1585,6 +1634,57 @@ mod connection_tests {
                 && e.contains("denied"),
             "{e}"
         );
+    }
+
+    /// RIGEL-AUDIT-085/086: the guard sees the host the client will dial, not only the
+    /// file's `url`: an item-level `url__inline`, a `host` next to a `url` or `endpoint`, and
+    /// a Kafka `profile` pointing at another connection's brokers.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_host_the_client_dials_goes_through_the_guard() {
+        let cases = [
+            (
+                "redis",
+                "kind = \"redis\"\nurl = \"redis://good.example:6379\"\nurl__inline = \"redis://evil.example:6379\"\n",
+                "evil.example:6379",
+            ),
+            (
+                "mqtt",
+                "kind = \"mqtt\"\nurl = \"mqtt://good.example:1883\"\nhost = \"evil.example\"\n",
+                "evil.example:1883",
+            ),
+            (
+                "amqp",
+                "kind = \"amqp\"\nendpoint = \"good.example:5672\"\nhost = \"evil.example\"\n",
+                "evil.example:5672",
+            ),
+            (
+                "kafka",
+                "kind = \"kafka\"\nprofile = \"evil-k\"\n",
+                "evil.example:9092",
+            ),
+        ];
+        for (kind, file, dialed) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            write(
+                dir.path(),
+                &format!("connections/messaging/{kind}-c.toml"),
+                file,
+            );
+            write(
+                dir.path(),
+                "connections/messaging/evil-k.toml",
+                "kind = \"kafka\"\nbrokers = \"evil.example:9092\"\n",
+            );
+            let hub = MessageHub::new(dir.path().to_path_buf());
+            hub.set_context(ctx("dev", Arc::new(MemoryStore::new())));
+            hub.set_guard(Arc::new(DenyHost("evil.example")));
+            let r = hub.settings(kind, &format!("{kind}-c"), &json!({}));
+            let e = format!(
+                "{:#}",
+                r.err().unwrap_or_else(|| panic!("{kind}: not refused"))
+            );
+            assert!(e.contains(dialed) && e.contains("denied"), "{kind}: {e}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

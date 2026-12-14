@@ -675,8 +675,10 @@ pub async fn run(args: SendArgs, json: bool) -> Result<bool> {
         .collection_dir
         .clone()
         .unwrap_or_else(|| PathBuf::from("."));
-    // Only a request file brings the collection's scripts and file reads along.
-    let trust = if built.path.is_empty() {
+    // A request built from flags with no collection around has nothing untrusted in it. Inside
+    // a collection it still takes that collection's environment, `[network]` and `[hosts]`,
+    // so the collection's trust applies (a cloned repo must not proxy the user's token).
+    let trust = if built.path.is_empty() && built.collection_dir.is_none() {
         rigel_engine::Trust::Full
     } else {
         cmd_trust::decide(&trust_dir, args.trust)

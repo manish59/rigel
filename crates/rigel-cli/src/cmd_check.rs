@@ -441,6 +441,8 @@ pub struct AuthArgs {
     /// and file reads.
     #[arg(long)]
     trust: bool,
+    #[command(flatten)]
+    policy: crate::cmd_policy::PolicyOpts,
 }
 
 pub(crate) fn secret_env_name(prefix: Option<&str>, key: &str) -> String {
@@ -526,6 +528,15 @@ pub async fn test(args: TestArgs, json: bool) -> Result<bool> {
     if trust == rigel_engine::Trust::Restricted {
         eprintln!("warning: {}", crate::cmd_trust::notice(&args.collection));
     }
+    // The same policy as `rigel run` (RIGEL-AUDIT-090): host rules apply to every probe.
+    let guard = crate::cmd_policy::load(&args.policy, &args.collection)?.map(|p| {
+        crate::cmd_policy::guard(
+            &std::sync::Arc::new(p),
+            env_a.as_ref().map(|e| e.name.as_str()),
+            &collection.meta.name,
+            args.policy.policy_approve,
+        ) as std::sync::Arc<dyn rigel_engine::single::SendGuard>
+    });
     let base = SendOptions {
         environment: env_a.clone(),
         base_dir: args.collection.clone(),
@@ -533,6 +544,7 @@ pub async fn test(args: TestArgs, json: bool) -> Result<bool> {
         interactive: false,
         run_scripts: false,
         trust,
+        guard,
         ..Default::default()
     };
     let mut opts = AuthTestOptions::new(base);
