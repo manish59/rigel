@@ -46,10 +46,30 @@ Gate results: see [`baseline.md`](baseline.md).
 - Full gate on `779638ce`: fmt and clippy pass; 4,062 tests passed, 0 failed, 12 ignored
   (232 binaries).
 
+- Security and integrity fixes (2026-12-14, second session), each with a regression test shown
+  failing without its fix unless noted in `findings.md`: 019, 020, 007, 077–079, 083, 085–090,
+  080, 063, 062, 048, 049 (docs), 053, 064, 084, 075, 051 (partly: import machinery closed;
+  heap cap documented as soft), 068 (partly), 089, 091 (new, from review). Also fixed:
+  `rigel-runner` did not build on its own (undeclared uuid `serde` feature).
+- Parallel agents (worktrees, cherry-picked): validation evidence 024–029 and 060; masking
+  030 (leaks reproduced in all four maskers, now one shared `secret_forms`).
+- Independent review of the above (separate agent): confirmed gaps fixed in follow-ups
+  (080 Redis keys/SMTP/storage, 063 Generic dialect and Unicode spaces, 091 cloud hosts,
+  062 `http_router`, 048 project anchor, 020 non-empty `rigel new`).
+- Behaviour changes users will notice: `rigel protocol run` exits 1 for INCOMPLETE runs;
+  a validation step with no check fails; `rigel new` in a non-empty folder trusts nothing;
+  MCP `--http` refuses tokens under 32 characters; tunnels refuse connection strings that
+  would bypass them. MCP `verify_evidence` keeps its old `result` field.
+
 ## In progress
 
-- Next: the remaining P2 findings, starting with RIGEL-AUDIT-071 (OAuth token fetch outside
-  the send guard).
+- Desktop bug reported by the maintainer (2026-12-14): zoom sometimes sticks. Cause: a
+  hidden per-editor offset changed by ⌘-scroll (one step per wheel event, never reset by ⌘0).
+  Fix in progress: ⌘-scroll drives the app zoom, one step per notch.
+- Open security items: 074 (confirm rules have no desktop UI; fails closed), 076 (sign-step
+  log line), 081 (hub address filter / `[hosts]`), 082 (needs maintainer decision), 089 done.
+- Then: claims/docs P2s (010–013, 016, 017), 021–023, 031, 008, 015, 009/014 (approval);
+  re-measure performance; feature test pass before any release decision.
 
 - Full gate on `64726f74` (all six P1 fixes): fmt, clippy pass; 4,065 tests passed, 0 failed,
   12 ignored (232 binaries); third-party notices `--check` and `cargo deny check licenses` pass.
