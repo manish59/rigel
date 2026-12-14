@@ -299,6 +299,11 @@ jobs:
       - uses: ilammy/setup-nasm@v1
         if: runner.os == 'Windows'
       - run: cargo build --locked -p rigel-cli --no-default-features
+      - name: Third-party notices (the fake release packs them, like a real one)
+        shell: bash
+        run: |
+          py=python3; command -v python3 >/dev/null 2>&1 || py=python
+          "$py" -I scripts/third_party_notices.py --out target/notices
       - name: install.sh
         if: runner.os != 'Windows'
         run: scripts/ci/test-install.sh target/debug/rigel
