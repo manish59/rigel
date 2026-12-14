@@ -295,7 +295,7 @@ pub fn redact_text(text: &str) -> String {
             })
             .into_owned();
     }
-    auth_re()
+    let s = auth_re()
         .replace_all(&s, |c: &regex::Captures| {
             let whole = c.get(0).map_or("", |m| m.as_str());
             c.get(1).map_or_else(
@@ -303,7 +303,27 @@ pub fn redact_text(text: &str) -> String {
                 |g| redact_match(whole, g.as_str(), 3.5),
             )
         })
+        .into_owned();
+    // `Basic <base64 of user:password>` whatever its length: a short pair is
+    // under the length and entropy bars above but decodes to the password.
+    scheme_word_re()
+        .replace_all(&s, |c: &regex::Captures| {
+            if c[1].eq_ignore_ascii_case("basic") && is_basic_pair(&c[3]) {
+                format!("{}{}[REDACTED]", &c[1], &c[2])
+            } else {
+                c[0].to_owned()
+            }
+        })
         .into_owned()
+}
+
+/// Whether `word` is base64 of `user:password` (what `Basic` carries).
+fn is_basic_pair(word: &str) -> bool {
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let nopad = base64::engine::general_purpose::STANDARD_NO_PAD;
+    b64.decode(word)
+        .or_else(|_| nopad.decode(word))
+        .is_ok_and(|d| d.contains(&b':'))
 }
 
 /// `Bearer <x>`, `Basic <x>`, `token <x>` … in free text.
@@ -587,6 +607,16 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<Finding>) -> std::io::Result<()> 
 #[cfg(test)]
 mod mask_tests {
     use super::*;
+
+    #[test]
+    fn redact_text_masks_short_basic_pairs() {
+        // base64("user:k3y!"): short and low-entropy, still a password.
+        let t = r#"{"authorization":"Basic dXNlcjprM3kh"}"#;
+        assert_eq!(redact_text(t), r#"{"authorization":"Basic [REDACTED]"}"#);
+        // Not a user:password pair: an ordinary word stays.
+        assert_eq!(redact_text("Basic challenge"), "Basic challenge");
+        assert_eq!(redact_text("Basic YWJjZGVm"), "Basic YWJjZGVm");
+    }
 
     const M: &str = "[REDACTED]";
 
