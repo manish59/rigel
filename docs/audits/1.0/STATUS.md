@@ -51,6 +51,9 @@ Gate results: see [`baseline.md`](baseline.md).
 - Next: the remaining P2 findings, starting with RIGEL-AUDIT-071 (OAuth token fetch outside
   the send guard).
 
+- Full gate on `64726f74` (all six P1 fixes): fmt, clippy pass; 4,065 tests passed, 0 failed,
+  12 ignored (232 binaries); third-party notices `--check` and `cargo deny check licenses` pass.
+
 ## Maintainer decisions (2026-12-14)
 
 - RIGEL-AUDIT-004: always ask in production. Done `6d081cd7`. Parked strict branch
