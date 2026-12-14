@@ -586,6 +586,7 @@ pub fn write_keeping_mode(target: &Path, bytes: &[u8]) -> Result<(), String> {
             .unwrap_or(0o644);
         o.mode(mode);
     }
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut refusal: Option<String> = None;
     let result = (|| -> std::io::Result<()> {
         let mut f = o.open(&tmp)?;
