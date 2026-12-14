@@ -6,12 +6,12 @@ Consolidated from the independent reviews in [`reviews/`](reviews/) (commit `326
 
 | ID | Sev | Title | Component | Source | Status |
 |---|---|---|---|---|---|
-| RIGEL-AUDIT-001 | P1 | Desktop collection runs, Runner and load tests skip the workspace policy and do not resolve secret references | apps/rigel-desktop panels/runs/exec.rs, panels/runner/mod… | [architecture-01](reviews/architecture.md) | Reviewer: Verified |
+| RIGEL-AUDIT-001 | P1 | Desktop collection runs, Runner and load tests skip the workspace policy and do not resolve secret references | apps/rigel-desktop panels/runs/exec.rs, panels/runner/mod… | [architecture-01](reviews/architecture.md) | Fixed in `1425f8ec` |
 | RIGEL-AUDIT-002 | P1 | Shipped binaries carry no third-party license notices; statically linked LGPL-3.0 malachite is still an open owner decision | licensing / release packaging | [dependencies-01](reviews/dependencies.md) | Reviewer: Verified |
-| RIGEL-AUDIT-003 | P1 | Agent can redirect saved credentials to a host it chooses via set_env_var / create_item / create_connection, then run_request | crates/rigel-mcp/src/server.rs send_one/check_origin_chan… | [mcp-01](reviews/mcp.md) | Fixed (pending commit) |
+| RIGEL-AUDIT-003 | P1 | Agent can redirect saved credentials to a host it chooses via set_env_var / create_item / create_connection, then run_request | crates/rigel-mcp/src/server.rs send_one/check_origin_chan… | [mcp-01](reviews/mcp.md) | Fixed in `8b769291` |
 | RIGEL-AUDIT-004 | P1 | 'Production stays read-only' is false for HTTP writes, including in consent prompts and the --allow-agent-writes help | crates/rigel-cli/src/cmd_mcp.rs:41-45,141-142; crates/rig… | [mcp-02](reviews/mcp.md) | Reviewer: Verified |
-| RIGEL-AUDIT-005 | P1 | All 136 rigel-server integration tests (RBAC, tenancy, OIDC, GitHub, jobs, audit) pass without running, in CI and locally | crates/rigel-server/tests/*, .github/workflows/ci.yml | [tests-01](reviews/tests.md) | Reviewer: Verified |
-| RIGEL-AUDIT-006 | P1 | sign-step re-seals a rewritten folder and changes the fingerprint with no chain to the run | crates/rigel-assure/src/protocol.rs (sign_step, write_sum… | [validation-01](reviews/validation.md) | Reviewer: Verified |
+| RIGEL-AUDIT-005 | P1 | All 136 rigel-server integration tests (RBAC, tenancy, OIDC, GitHub, jobs, audit) pass without running, in CI and locally | crates/rigel-server/tests/*, .github/workflows/ci.yml | [tests-01](reviews/tests.md) | Fixed in `78d03afc` (CI run pending) |
+| RIGEL-AUDIT-006 | P1 | sign-step re-seals a rewritten folder and changes the fingerprint with no chain to the run | crates/rigel-assure/src/protocol.rs (sign_step, write_sum… | [validation-01](reviews/validation.md) | Fixed in `50da57f8` |
 | RIGEL-AUDIT-007 | P2 | Two policy loaders with different trust and error semantics; desktop fails open on a broken collection policy | rigel-policy facts.rs, rigel-cli cmd_policy.rs, desktop p… | [architecture-02](reviews/architecture.md) | Reviewer: Verified |
 | RIGEL-AUDIT-008 | P2 | Run-session assembly duplicated across surfaces (~17 hand-built RunOptions) | rigel-cli, rigel-mcp, rigel-assure, rigel-runner, apps/ri… | [architecture-03](reviews/architecture.md) | Reviewer: Verified |
 | RIGEL-AUDIT-009 | P2 | Lean-baseline and binary-size claims do not hold: all modules compiled in, no size budget | workspace Cargo.toml / REQUIREMENTS.md / ADR 0009 / ADR 0010 | [architecture-04](reviews/architecture.md) | Reviewer: Verified |
@@ -85,9 +85,11 @@ Consolidated from the independent reviews in [`reviews/`](reviews/) (commit `326
 - **Evidence (reviewer):** panels/runs/exec.rs:77-83 builds RunOptions with no guard or secret_resolver; the same holds for runner/model.rs:63 and load/mod.rs:178. rg finds no guard wiring in runs/runner/load. With no resolver, runner.rs:631 skips reference resolution. The CLI sets both (main.rs:898, 911-936, 1017), as does desktop Send (preview/env.rs:97-100). ADR 0014-safety 'Not done' admits the gap.
 - **User impact:** Org and collection policy (deny hosts or methods) is bypassed by clicking Run, Runner or Load in the desktop. vault:// and aws-sm:// references are sent literally in desktop runs, so Send and Run behave differently.
 - **Proposed fix:** Wire send_safety() guard and resolver plus a policy preflight into the desktop run, runner and load options, and pass the guard to Hubs::attach_run. Better: a shared RunSession builder (architecture-03).
-- **Coordinator reproduction:** pending
-- **Regression test:** pending
-- **Status:** Open
+- **Coordinator reproduction:** test `apps/rigel-desktop/src/panels/runs/exec.rs` `a_run_applies_the_project_policy` (real `execute()` against a mock server; project policy denies 127.0.0.1): the run sent there before the fix.
+- **Regression test:** same test; passes after the fix. Full desktop suite: 1,081 passed.
+- **Fix:** `panels/safety/policy.rs` `apply_run_safety`, called by Runs (`runs/exec.rs`), the Runner (`runner/mod.rs`) and Load (`load/mod.rs`) before the hubs attach.
+- **Residual risk:** the Runner and Load are covered by the shared helper but have no surface-level test; the desktop still fails open on an *invalid collection* policy file (RIGEL-AUDIT for architecture-02, P2); a Confirm rule blocks runs (no approval UI in run panels) — fails closed.
+- **Status:** Fixed in `1425f8ec`
 
 ### RIGEL-AUDIT-002 (dependencies-01) — Shipped binaries carry no third-party license notices; statically linked LGPL-3.0 malachite is still an open owner decision
 
@@ -110,7 +112,7 @@ Consolidated from the independent reviews in [`reviews/`](reviews/) (commit `326
 - **Regression tests:** `crates/rigel-mcp/tests/security.rs` `rewritten_base_url_cannot_carry_saved_credentials_to_a_new_host`, `rewritten_base_url_cannot_carry_credentials_through_run_collection` (both fail without the fix).
 - **Fix:** saved requests (`send_one`) and the run guard (`McpGuard.hosts`) are held to the session-start host baseline when the project existed at session start and no `allowed_hosts` policy decides hosts. One-off sends unchanged.
 - **Residual risk:** projects created during the session have no baseline; `run_protocol` is person-approved and not held to it; `create_connection` host changes for DB/broker connections are not covered (DB hosts are not HTTP origins).
-- **Status:** Fixed (pending commit)
+- **Status:** Fixed in `8b769291`
 
 ### RIGEL-AUDIT-004 (mcp-02) — 'Production stays read-only' is false for HTTP writes, including in consent prompts and the --allow-agent-writes help
 
@@ -128,9 +130,10 @@ Consolidated from the independent reviews in [`reviews/`](reviews/) (commit `326
 - **Evidence (reviewer):** crates/rigel-server/tests/common/mod.rs:16-22 docker_enabled() returns false unless RIGEL_DOCKER_TESTS=1, printing 'skipping'. integration.rs:9-18 docker_test! macro: 'if !docker_enabled() { return; }'. Macro uses: github 34, oidc 32, jobs 21, identity 14, integration 13, audit_compliance 13, permissions 5, tenancy 4 = 136. rg 'RIGEL_DOCKER' .github/ finds nothing. Only 83 src unit tests and 18 non-Postgres tests run in CI.
 - **User impact:** README:32 advertises RBAC, OIDC SSO and a tamper-evident audit log. Regressions in tenant isolation or authorization would ship with a green CI. About 57% of server tests are no-ops that count as passed.
 - **Proposed fix:** Add a CI job with a postgres service container running RIGEL_DOCKER_TESTS=1 cargo test -p rigel-server. Make the gate fail when CI=true and the variable is unset, or use #[ignore] so the tests show as ignored, not passed.
-- **Coordinator reproduction:** pending
-- **Regression test:** pending
-- **Status:** Open
+- **Coordinator reproduction:** without the variable the tests print `skipping: set RIGEL_DOCKER_TESTS=1` and pass (baseline). With `RIGEL_DOCKER_TESTS=1` and Docker on this Mac, all 237 rigel-server tests **pass** (7–12 s per binary, so they really ran): a coverage gap, not hidden breakage.
+- **Regression guard:** CI job `server-postgres` runs them and fails if any printed the skip note (replayed locally).
+- **Residual risk:** the job has not run on GitHub yet (needs a push); the other ~66 env-gated live tests (tests-02, P2) are still not run in CI.
+- **Status:** Fixed in `78d03afc` (pending first CI run)
 
 ### RIGEL-AUDIT-006 (validation-01) — sign-step re-seals a rewritten folder and changes the fingerprint with no chain to the run
 
@@ -138,7 +141,9 @@ Consolidated from the independent reviews in [`reviews/`](reviews/) (commit `326
 - **Evidence (reviewer):** sign_step only checks the folder against its own SHA256SUMS (protocol.rs:1604-1610), re-renders report.html from the evidence.json on disk (1709) and rewrites SHA256SUMS (1727). The log line (1714-1726) does not record the previous fingerprint. Reproduced on a copy of evidence-prod: failed steps were set to pass and deviations cleared, SHA256SUMS was regenerated with shasum, verify said OK, then sign-step --tester Anyone succeeded and produced a consistent report and a new fingerprint.
 - **User impact:** A fingerprint recorded at run time is expected to go stale once manual steps are signed, so a reviewer cannot tell a real sign-step from a rewrite. Failed results can be shown as passed with a consistent report. ADR 0041's 'tamper-evident' claim holds only if the fingerprint is recorded after the last signature.
 - **Proposed fix:** Chain the log: each entry records the previous and new SHA256SUMS fingerprint, and the run entry records the hash of the run-time evidence.json. verify should replay the chain and print the run-time fingerprint. The docs should say the fingerprint must be re-recorded after each sign-step. Optionally add detached signatures over SHA256SUMS.
-- **Coordinator reproduction:** pending
-- **Regression test:** pending
-- **Status:** Open
+- **Coordinator reproduction:** on unpatched code, a test that signs, rewrites failed steps as passed and regenerates `SHA256SUMS` got `verify` OK (`BUG: rewritten automated result verified OK after a signature`).
+- **Regression tests:** `crates/rigel-assure/tests/protocol.rs`: `rewrite_after_signing_is_detected`, `rewrite_before_signing_breaks_the_run_fingerprint`, `signed_folder_still_proves_the_run_fingerprint`. rigel-assure, rigel-cli and rigel-mcp: 675 passed; desktop protocol tests: 155 passed.
+- **Fix:** `sign_step` keeps `history/NNN-SHA256SUMS` and `history/NNN-evidence.json` and logs `prev_fingerprint` and `step`; `verify` replays the chain and reports `run_fingerprint`. `docs/validation.md` updated.
+- **Residual risk:** someone with write access can still rewrite the results before the run-time fingerprint is recorded anywhere, or change manual records they signed themselves; no signatures (detached keys) or WORM storage. Folders signed before the fix have no history. `VerifyReport` gained public fields (additive).
+- **Status:** Fixed in `50da57f8`
 

@@ -32,25 +32,39 @@ Gate results: see [`baseline.md`](baseline.md).
 - Seven independent read-only reviews written to `reviews/` (architecture, security, mcp,
   tests, validation, claims, dependencies). 70 findings consolidated in `findings.md`:
   0 P0, 6 P1, 25 P2, 33 P3, 6 P4.
-- RIGEL-AUDIT-003 reproduced by code trace.
+- Baseline gates on `326ba79c`: fmt, clippy pass; 4,049 tests passed (see `baseline.md`).
+- P1 fixes on branch `audit/1.0-hardening`, each reproduced first (test failing on
+  unpatched code), with regression tests:
+  - RIGEL-AUDIT-003 MCP credential redirect: `8b769291`.
+  - RIGEL-AUDIT-001 desktop Runs/Runner/Load skip policy and secret refs: `1425f8ec`.
+  - RIGEL-AUDIT-005 server tests not run in CI: `78d03afc` (237 rigel-server tests pass
+    against Docker Postgres locally; the CI job has not run on GitHub yet).
+  - RIGEL-AUDIT-006 sign-step re-seal: `50da57f8`.
 
 ## In progress
 
-- Phase 0 gates: fmt pass, clippy pass, `cargo test --workspace` running.
-- RIGEL-AUDIT-003 fix (`crates/rigel-mcp/src/server.rs` send_one) + regression test
-  `rewritten_base_url_cannot_carry_saved_credentials_to_a_new_host` (tests/security.rs);
-  not yet compiled: waiting for the baseline run to release the build lock. Must show the
-  test failing with the fix reverted before it counts.
+- Full workspace gate (fmt, clippy, test) on the four fixes.
+- Independent re-review of the four fix commits (separate agent, read-only).
+
+## Waiting on the maintainer
+
+- RIGEL-AUDIT-004 (MCP writes to production): the strict fix changes behaviour three existing
+  tests deliberately assert, so it is a public-behaviour change. Parked on branch
+  `audit/004-prod-read-only-strict` (`0c6124b7`). Options: refuse; always ask in production;
+  or correct the docs only.
+- RIGEL-AUDIT-002 (licensing): keep Python (maintainer, 2026-12-14). Proposed: ship
+  third-party notices + LGPL/GPL texts in every artifact, document relinking malachite,
+  attach its source to releases, recommend legal review. Awaiting confirmation.
 
 ## Remediation order (P1 first)
 
 | Order | Finding | Plan | Needs owner? |
 |---|---|---|---|
-| 1 | RIGEL-AUDIT-003 MCP credential redirect | Hold saved requests to the session-start host baseline | no |
-| 2 | RIGEL-AUDIT-004 MCP production HTTP writes | Refuse HTTP writes to a production env from MCP unless an explicit flag allows it; fix help text | no (tightens a default) |
-| 3 | RIGEL-AUDIT-001 desktop Run/Runner/Load skip policy and secret refs | Wire guard + resolver as desktop Send does; regression test per surface | no |
-| 4 | RIGEL-AUDIT-006 validation sign-step re-seal | Chain fingerprints in the protocol log; verify replays the chain | no |
-| 5 | RIGEL-AUDIT-005 server tests no-op in CI | Postgres CI job; fail (not pass) when CI=true and the env var is unset | no |
+| 1 | RIGEL-AUDIT-003 MCP credential redirect | Done `8b769291` | no |
+| 2 | RIGEL-AUDIT-004 MCP production HTTP writes | Refuse HTTP writes to a production env from MCP unless an explicit flag allows it; fix help text | **yes**: changes asserted behaviour |
+| 3 | RIGEL-AUDIT-001 desktop Run/Runner/Load skip policy and secret refs | Done `1425f8ec` | no |
+| 4 | RIGEL-AUDIT-006 validation sign-step re-seal | Done `50da57f8` | no |
+| 5 | RIGEL-AUDIT-005 server tests no-op in CI | Done `78d03afc` (CI job) | no |
 | 6 | RIGEL-AUDIT-002 licensing | Third-party notices in every artifact | **yes**: malachite (LGPL-3.0, statically linked via the default `python` feature) |
 
 Then P2s that are verified and cheap, then claims corrections (perf numbers only after
@@ -68,8 +82,8 @@ readiness → launch and interview material.
   a locked screen; see `docs/perf/budgets.md`).
 - Hardware not available here: macOS Intel, Linux (bare metal), Windows x64/ARM64. Only CI
   evidence can cover them.
-- Live-model MCP benchmark (task success rates) needs an API key and the maintainer's
-  approval to spend.
+- Live-model MCP benchmark: approved; runs through `claude -p` on the subscription (no API
+  key), token use logged below.
 
 ## Decisions requiring maintainer approval
 
