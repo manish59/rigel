@@ -132,6 +132,8 @@ impl PolicyHook for AgentProtocolPolicy {
             // The person approved this protocol run in the chat (run_protocol).
             scope: Mutex::new(crate::writes::WriteScope::unlimited()),
             denials: Mutex::default(),
+            // A protocol run is approved by a person in the chat for its whole scope.
+            hosts: None,
         });
         if let Ok(mut g) = self.mcp_guards.lock() {
             g.push(mcp.clone());

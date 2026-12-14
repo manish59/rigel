@@ -576,3 +576,58 @@ async fn l4_describe_masks_literal_secrets_in_params_url_and_body() {
     }
     assert!(t.contains("page=2"), "{t}");
 }
+
+/// RIGEL-AUDIT-003: a saved request must not carry its saved credentials to a host the
+/// agent wrote into the environment during the session (set_env_var, then run_request).
+#[tokio::test(flavor = "multi_thread")]
+async fn rewritten_base_url_cannot_carry_saved_credentials_to_a_new_host() {
+    let f = Fixture::new().await;
+    let evil = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+        .mount(&evil)
+        .await;
+    let mut s = f.connect_writes(no()).await;
+    let (t, err) = s
+        .call(
+            "set_env_var",
+            json!({"env": "dev", "key": "base_url", "value": evil.uri()}),
+        )
+        .await;
+    assert!(
+        !err,
+        "the rewrite itself is allowed (a person may move hosts): {t}"
+    );
+    let (t, err) = s
+        .call(
+            "run_request",
+            json!({"path": "auth/me.req.toml", "env": "dev"}),
+        )
+        .await;
+    assert!(err && t.contains("not a host this project used"), "{t}");
+    assert_eq!(hits(&evil).await, 0, "nothing may reach the new host");
+}
+
+/// RIGEL-AUDIT-003 (folder runs): the same rewrite must not reach a new host through
+/// `run_collection`, whose sends go through the run guard instead of `send_one`.
+#[tokio::test(flavor = "multi_thread")]
+async fn rewritten_base_url_cannot_carry_credentials_through_run_collection() {
+    let f = Fixture::new().await;
+    let evil = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+        .mount(&evil)
+        .await;
+    let mut s = f.connect_writes(no()).await;
+    let (t, err) = s
+        .call(
+            "set_env_var",
+            json!({"env": "dev", "key": "base_url", "value": evil.uri()}),
+        )
+        .await;
+    assert!(!err, "{t}");
+    let (t, _) = s
+        .call("run_collection", json!({"folder": "auth", "env": "dev"}))
+        .await;
+    assert_eq!(hits(&evil).await, 0, "nothing may reach the new host: {t}");
+}

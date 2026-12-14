@@ -2838,11 +2838,9 @@ impl RigelMcp {
         check_agent_vars(&agent_vars)?;
         // The environment the request really uses (the project's selected one when none is
         // named): policy, the prompt and the advisory all see this one.
-        let baseline: Vec<Origin> = if one_off {
-            self.inner.baseline.get(root).cloned().unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        // Hosts the project used when the session started (see `check_origin` below).
+        let session_baseline = self.inner.baseline.get(root);
+        let baseline: Vec<Origin> = session_baseline.cloned().unwrap_or_default();
         let env_owned = env_for(root, env_arg);
         let env_arg = env_owned.as_deref();
         call.env = env_owned.clone();
@@ -2872,6 +2870,12 @@ impl RigelMcp {
 
         // Guardrails run on the fully resolved request, before any network use.
         let policy = self.policy(root).await?;
+        // A one-off send is always held to the session-start hosts. A saved request is too
+        // when its project existed at session start and no `allowed_hosts` policy decides
+        // hosts instead, so an agent cannot rewrite `base_url` (set_env_var, create_item, ...)
+        // and then send the saved credentials there (RIGEL-AUDIT-003). Projects created
+        // during the session have no baseline: everything in them was written by the agent.
+        let check_origin = one_off || (session_baseline.is_some() && !policy.restricts_hosts());
         let saved_url = resolve_url(&script_view(req).url, &scopes.saved_vars);
         Self::check_origin_change(
             &policy,
@@ -2885,6 +2889,8 @@ impl RigelMcp {
         })?;
         if one_off {
             unresolved_variables(&prepared, env_arg)?;
+        }
+        if check_origin {
             Self::origin_known(&baseline, &policy, &prepared.url).inspect_err(|e| {
                 call.decision = format!("deny: {e}");
             })?;
@@ -2953,7 +2959,7 @@ impl RigelMcp {
         };
         let mut wire = vec![prepared.clone()];
         let hops = HopRules {
-            baseline: one_off.then_some(baseline.as_slice()),
+            baseline: check_origin.then_some(baseline.as_slice()),
         };
         let env = env_arg;
         let (mut resp, last) = self
@@ -3499,6 +3505,7 @@ impl RigelMcp {
             approved: BTreeSet::new(),
             scope: Mutex::new(WriteScope::default()),
             denials: Mutex::new(Vec::new()),
+            hosts: None,
         });
         let t0 = Instant::now();
         let mut out = match place {
@@ -3899,6 +3906,13 @@ impl RigelMcp {
             approved,
             scope: Mutex::new(scope),
             denials: Mutex::new(Vec::new()),
+            // Same rule as run_request: hold saved requests to the session-start hosts when
+            // the project existed then and no `allowed_hosts` policy decides hosts.
+            hosts: if policy.restricts_hosts() {
+                None
+            } else {
+                self.inner.baseline.get(&root).cloned()
+            },
         });
         let opts = RunOptions {
             guard: Some(guard.clone()),
@@ -4210,6 +4224,9 @@ pub(crate) struct McpGuard {
     /// What the person approved this run to write; every write send takes from it.
     pub(crate) scope: Mutex<WriteScope>,
     pub(crate) denials: Mutex<Vec<String>>,
+    /// Session-start hosts every HTTP send must stay on (`None`: no such check, e.g. an
+    /// `allowed_hosts` policy decides hosts, or the project was created this session).
+    pub(crate) hosts: Option<Vec<Origin>>,
 }
 
 impl McpGuard {
@@ -4242,6 +4259,11 @@ impl SendGuard for McpGuard {
         // DNS, TCP and TLS probes (pm.dns/pm.tcp/pm.tls, test_connection) send no data:
         // only the policy's host rules apply to them.
         let probe = matches!(method, "DNS" | "TCP" | "TLS");
+        // A real HTTP send stays on the session-start hosts (RIGEL-AUDIT-003).
+        if !probe && let Some(hosts) = &self.hosts {
+            RigelMcp::origin_known(hosts, &self.policy, url)
+                .map_err(|e| self.deny(method, url, e))?;
+        }
         // A real HTTP send: a data-changing one must be inside what was approved.
         if !probe && writes::http_is_write(method) && !self.scope().take_http(method, url) {
             return Err(self.deny(
