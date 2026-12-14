@@ -555,3 +555,45 @@ async fn legacy_log_line_cannot_downgrade_the_history_check() {
     let v = verify(&out).unwrap();
     assert!(!v.ok(), "a downgraded folder verified: {}", v.to_text());
 }
+
+/// RIGEL-AUDIT-076: the latest sign-step log line (who, at, detail) is covered too. Editing
+/// any of them and regenerating `SHA256SUMS` must not verify.
+#[tokio::test]
+async fn edited_latest_sign_step_line_is_detected() {
+    let s = server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    project(&root, &s.uri());
+    let out = tmp.path().join("evidence");
+    run(&root, &out).await;
+    sign(&out, "Grace").unwrap();
+    assert!(verify(&out).unwrap().ok());
+    let log = std::fs::read_to_string(out.join(LOG_FILE)).unwrap();
+    let sums = std::fs::read(out.join(SUMS_FILE)).unwrap();
+    let edits: [(&str, serde_json::Value); 3] = [
+        ("who", "Mallory".into()),
+        ("at", "2020-01-01T00:00:00Z".into()),
+        ("detail", "03-check.manual.toml = fail".into()),
+    ];
+    for (field, value) in edits {
+        let mut lines: Vec<String> = log.lines().map(str::to_owned).collect();
+        let last = lines.last_mut().unwrap();
+        let mut e: serde_json::Value = serde_json::from_str(last).unwrap();
+        assert_eq!(e["what"], "sign-step", "the latest line is the signature");
+        assert_ne!(e[field], value);
+        e[field] = value;
+        *last = e.to_string();
+        std::fs::write(out.join(LOG_FILE), lines.join("\n") + "\n").unwrap();
+        reseal(&out);
+        let v = verify(&out).unwrap();
+        assert!(
+            !v.ok(),
+            "an edited `{field}` in the latest sign-step line verified: {}",
+            v.to_text()
+        );
+        assert!(!v.chain.is_empty(), "{}", v.to_text());
+        std::fs::write(out.join(LOG_FILE), &log).unwrap();
+        std::fs::write(out.join(SUMS_FILE), &sums).unwrap();
+        assert!(verify(&out).unwrap().ok(), "restored");
+    }
+}
