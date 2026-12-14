@@ -45,7 +45,7 @@ async fn rigel(dir: &Path, args: &[&str]) -> std::process::Output {
     let dir = dir.to_path_buf();
     let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
     tokio::task::spawn_blocking(move || {
-        Command::new(env!("CARGO_BIN_EXE_rigel"))
+        rigel_isolated()
             .env("RIGEL_TRUST", "1")
             .arg("run")
             .arg(&dir)
@@ -112,4 +112,15 @@ async fn history_is_opt_in_and_gitignored() {
         std::fs::read_to_string(dir.path().join(".rigel/.gitignore")).unwrap(),
         "*\n"
     );
+}
+
+/// `rigel` with config, data and cache directories of this test process only, so tests never
+/// write to the developer's trust store, history or vault (RIGEL-AUDIT-053).
+fn rigel_isolated() -> Command {
+    let base = std::env::temp_dir().join(format!("rigel-cli-test-{}", std::process::id()));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_rigel"));
+    c.env("RIGEL_CONFIG_DIR", base.join("config"))
+        .env("RIGEL_DATA_DIR", base.join("data"))
+        .env("RIGEL_CACHE_DIR", base.join("cache"));
+    c
 }

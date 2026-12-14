@@ -9,7 +9,7 @@ use rigel_model::fs::save_request;
 use rigel_model::{Request, Script, ScriptLang};
 
 fn rigel(cfg: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_rigel"))
+    rigel_isolated()
         .args(args)
         .env("RIGEL_TRUST", "1")
         .env("RIGEL_CONFIG_DIR", cfg)
@@ -188,4 +188,15 @@ fn local_capture_shares_one_run_id() {
     );
     let out = text(&o);
     assert!(o.status.success() && out.contains("one run id"), "{out}");
+}
+
+/// `rigel` with config, data and cache directories of this test process only, so tests never
+/// write to the developer's trust store, history or vault (RIGEL-AUDIT-053).
+fn rigel_isolated() -> Command {
+    let base = std::env::temp_dir().join(format!("rigel-cli-test-{}", std::process::id()));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_rigel"));
+    c.env("RIGEL_CONFIG_DIR", base.join("config"))
+        .env("RIGEL_DATA_DIR", base.join("data"))
+        .env("RIGEL_CACHE_DIR", base.join("cache"));
+    c
 }

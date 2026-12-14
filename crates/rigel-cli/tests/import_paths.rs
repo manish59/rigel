@@ -10,7 +10,7 @@ fn fixture(rel: &str) -> PathBuf {
 }
 
 fn import(input: &PathBuf, out: &std::path::Path) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_rigel"))
+    rigel_isolated()
         .arg("import")
         .arg(input)
         .arg(out)
@@ -55,7 +55,7 @@ fn bruno_directory_is_accepted() {
 #[test]
 fn directory_with_other_format_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
-    let res = Command::new(env!("CARGO_BIN_EXE_rigel"))
+    let res = rigel_isolated()
         .args(["import", "--format", "postman"])
         .arg(fixture("bruno/shop"))
         .arg(dir.path().join("c"))
@@ -72,7 +72,7 @@ fn postman_export_into_a_workspace() {
     let dir = tempfile::tempdir().unwrap();
     let into = dir.path().join("ws");
     std::fs::create_dir_all(into.join("collections/shop-api")).unwrap();
-    let res = Command::new(env!("CARGO_BIN_EXE_rigel"))
+    let res = rigel_isolated()
         .arg("import")
         .arg(fixture("postman-export"))
         .arg("--into")
@@ -108,7 +108,7 @@ fn postman_export_into_a_workspace() {
         "an existing folder is never written into"
     );
     // Without an output directory or --into: a usage error.
-    let res = Command::new(env!("CARGO_BIN_EXE_rigel"))
+    let res = rigel_isolated()
         .arg("import")
         .arg(fixture("postman-export"))
         .output()
@@ -143,7 +143,7 @@ fn export_never_writes_credentials() {
         ("curl", Some("dev")),
         ("postman-env", Some("dev")),
     ] {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_rigel"));
+        let mut cmd = rigel_isolated();
         cmd.arg("export").arg(&c).arg("--format").arg(format);
         if let Some(e) = env {
             cmd.arg("--env").arg(e);
@@ -196,4 +196,15 @@ fn import_makes_a_project_with_local_and_lands_in_collections_of_a_project() {
     assert!(proj.join("collections/shop-api/rigel.toml").is_file());
     assert!(!proj.join("environments/local.toml").exists());
     assert!(proj.join("environments/staging.toml").is_file());
+}
+
+/// `rigel` with config, data and cache directories of this test process only, so tests never
+/// write to the developer's trust store, history or vault (RIGEL-AUDIT-053).
+fn rigel_isolated() -> Command {
+    let base = std::env::temp_dir().join(format!("rigel-cli-test-{}", std::process::id()));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_rigel"));
+    c.env("RIGEL_CONFIG_DIR", base.join("config"))
+        .env("RIGEL_DATA_DIR", base.join("data"))
+        .env("RIGEL_CACHE_DIR", base.join("cache"));
+    c
 }

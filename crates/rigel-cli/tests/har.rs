@@ -65,7 +65,7 @@ async fn run_writes_a_masked_har() {
     let d = dir.path().to_path_buf();
     let h = har.clone();
     let out = tokio::task::spawn_blocking(move || {
-        Command::new(env!("CARGO_BIN_EXE_rigel"))
+        rigel_isolated()
             .current_dir(&d)
             .env("RIGEL_TRUST", "1")
             .args(["run", ".", "--env-var", &format!("token={}", secret.value)])
@@ -91,4 +91,15 @@ async fn run_writes_a_masked_har() {
     // The secret is masked everywhere: the Authorization header and the query.
     assert!(!text.contains("har-secret-123456"), "{text}");
     assert_eq!(e["request"]["queryString"][0]["value"], "***");
+}
+
+/// `rigel` with config, data and cache directories of this test process only, so tests never
+/// write to the developer's trust store, history or vault (RIGEL-AUDIT-053).
+fn rigel_isolated() -> Command {
+    let base = std::env::temp_dir().join(format!("rigel-cli-test-{}", std::process::id()));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_rigel"));
+    c.env("RIGEL_CONFIG_DIR", base.join("config"))
+        .env("RIGEL_DATA_DIR", base.join("data"))
+        .env("RIGEL_CACHE_DIR", base.join("cache"));
+    c
 }

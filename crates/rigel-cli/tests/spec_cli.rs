@@ -10,10 +10,7 @@ fn fx(name: &str) -> PathBuf {
 }
 
 fn rigel(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_rigel"))
-        .args(args)
-        .output()
-        .unwrap()
+    rigel_isolated().args(args).output().unwrap()
 }
 
 fn s(p: &Path) -> String {
@@ -247,4 +244,37 @@ fn gen_tests_kind_filter_dry_run_and_errors() {
         &s(&fx("petstore30.yaml")),
     ]);
     assert_ne!(bad.status.code(), Some(0));
+}
+
+/// `rigel` with config, data and cache directories of this test process only, so tests never
+/// write to the developer's trust store, history or vault (RIGEL-AUDIT-053).
+fn rigel_isolated() -> Command {
+    let base = std::env::temp_dir().join(format!("rigel-cli-test-{}", std::process::id()));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_rigel"));
+    c.env("RIGEL_CONFIG_DIR", base.join("config"))
+        .env("RIGEL_DATA_DIR", base.join("data"))
+        .env("RIGEL_CACHE_DIR", base.join("cache"));
+    c
+}
+
+/// RIGEL-AUDIT-053: `rigel new` from a test records trust in the test's own store, not the
+/// developer's (or CI runner's) real one.
+#[test]
+fn tests_leave_the_real_trust_store_alone() {
+    let real = rigel_workspace::default_trust_file();
+    let before = real.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
+    let dir = tempfile::tempdir().unwrap();
+    let col = dir.path().join("isolated-new");
+    let o = rigel_isolated()
+        .args(["new", col.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let after = real.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
+    assert_eq!(before, after, "the real trust store changed");
+    let own = std::env::temp_dir()
+        .join(format!("rigel-cli-test-{}", std::process::id()))
+        .join("config/trusted.toml");
+    let own = std::fs::read_to_string(own).unwrap();
+    assert!(own.contains("isolated-new"), "{own}");
 }

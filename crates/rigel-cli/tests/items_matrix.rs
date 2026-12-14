@@ -13,7 +13,7 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn rigel(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_rigel"))
+    rigel_isolated()
         .current_dir(dir)
         .args(["run", ".", "--trust"])
         .args(args)
@@ -174,4 +174,15 @@ async fn matrix_runs_once_per_value_and_groups_results() {
     assert_eq!(groups[1]["vars"]["stage"], "staging");
     assert_eq!(groups[1]["ok"], true);
     // wiremock verifies `expect(1)` for each path when the server drops.
+}
+
+/// `rigel` with config, data and cache directories of this test process only, so tests never
+/// write to the developer's trust store, history or vault (RIGEL-AUDIT-053).
+fn rigel_isolated() -> Command {
+    let base = std::env::temp_dir().join(format!("rigel-cli-test-{}", std::process::id()));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_rigel"));
+    c.env("RIGEL_CONFIG_DIR", base.join("config"))
+        .env("RIGEL_DATA_DIR", base.join("data"))
+        .env("RIGEL_CACHE_DIR", base.join("cache"));
+    c
 }
