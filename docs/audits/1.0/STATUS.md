@@ -66,6 +66,8 @@ Gate results: see [`baseline.md`](baseline.md).
 - Desktop bug reported by the maintainer (2026-12-14): zoom sometimes sticks. Cause: a
   hidden per-editor offset changed by ⌘-scroll (one step per wheel event, never reset by ⌘0).
   Fix in progress: ⌘-scroll drives the app zoom, one step per notch.
+- Maintainer decisions 2026-12-14: 074 accepted for 1.0 (fails closed, documented); 082 split
+  now; 081 and 076 fixed before 1.0 (agents running).
 - Open security items: 074 (confirm rules have no desktop UI; fails closed), 076 (sign-step
   log line), 081 (hub address filter / `[hosts]`), 082 (needs maintainer decision), 089 done.
 - Then: claims/docs P2s (010–013, 016, 017), 021–023, 031, 008, 015, 009/014 (approval);
