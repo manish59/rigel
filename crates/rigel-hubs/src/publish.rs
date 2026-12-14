@@ -121,10 +121,18 @@ pub(crate) fn endpoints(
             .split(',')
             .map(|b| format!("kafka://{}/", b.trim()))
             .collect(),
-        "sqs" => vec![strip_userinfo(
-            &s(t, "endpoint").unwrap_or_else(|| target.to_owned()),
-        )],
-        "sns" => vec![url_or("endpoint", "https://sns.amazonaws.com/")],
+        // The URL the client calls (provider default included) and, for SQS, the queue's.
+        "sqs" => [
+            crate::messages::cloud_endpoint(kind, t),
+            Some(target.to_owned()),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|u| strip_userinfo(&u))
+        .collect(),
+        "sns" | "pubsub" | "servicebus" => crate::messages::cloud_endpoint(kind, t)
+            .map(|u| vec![strip_userinfo(&u)])
+            .unwrap_or_default(),
         "redis" => vec![url_or("url", "redis://127.0.0.1:6379")],
         "mqtt" => vec![host_port("mqtt", 1883)],
         "amqp" => vec![match s(t, "url") {
@@ -142,8 +150,6 @@ pub(crate) fn endpoints(
                 s(t, "url").unwrap_or_else(|| "127.0.0.1:4222".into())
             )],
         },
-        "pubsub" => vec![url_or("endpoint", "https://pubsub.googleapis.com/")],
-        "servicebus" => vec![url_or("endpoint", "https://servicebus.windows.net/")],
         _ => vec![],
     })
 }

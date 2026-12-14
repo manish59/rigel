@@ -91,9 +91,36 @@ async fn form_addresses(form: &Form) -> Result<Vec<(String, u16)>, String> {
             .flat_map(|s| one("nats", "url", s))
             .collect(),
         Source::Kafka => Vec::new(),
-        _ => endpoint(form)
-            .map(|e| one("sqs", "endpoint", e))
-            .unwrap_or_default(),
+        // The cloud clients: the URL the built client calls, its default included
+        // (RIGEL-AUDIT-080 review).
+        Source::Sqs => {
+            let (creds, region) = aws(form)?;
+            let mut c = SqsClient::new(creds, &region).map_err(err)?;
+            if let Some(e) = endpoint(form) {
+                c = c.endpoint(e);
+            }
+            one("sqs", "endpoint", c.endpoint_url().to_owned())
+        }
+        Source::Sns => {
+            let (creds, region) = aws(form)?;
+            let mut c = SnsClient::new(creds, &region).map_err(err)?;
+            if let Some(e) = endpoint(form) {
+                c = c.endpoint(e);
+            }
+            one("sns", "endpoint", c.endpoint_url().to_owned())
+        }
+        Source::PubSub => one(
+            "pubsub",
+            "endpoint",
+            pubsub(form)?.endpoint_url().to_owned(),
+        ),
+        Source::ServiceBus => {
+            let mut cfg = ServiceBusConfig::from_connection_string(&form.secret).map_err(err)?;
+            if let Some(e) = endpoint(form) {
+                cfg = cfg.with_endpoint(&e);
+            }
+            one("servicebus", "endpoint", cfg.endpoint)
+        }
     })
 }
 
@@ -691,6 +718,21 @@ pub fn start_subscribe(form: Form, ev: UnboundedSender<Ev>) -> Subscription {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    /// The cloud clients' real hosts are checked: the Service Bus namespace in the
+    /// connection string and Pub/Sub's default host (review of RIGEL-AUDIT-080).
+    #[tokio::test]
+    async fn cloud_forms_check_the_host_the_client_calls() {
+        let mut f = Form::new(Source::ServiceBus);
+        f.secret = "Endpoint=sb://evil.example/;SharedAccessKeyName=a;SharedAccessKey=b".into();
+        let a = form_addresses(&f).await.unwrap();
+        assert!(a.iter().any(|(h, _)| h == "evil.example"), "{a:?}");
+        let mut f = Form::new(Source::PubSub);
+        f.extra = "p".into();
+        f.secret = "token".into();
+        let a = form_addresses(&f).await.unwrap();
+        assert_eq!(a, vec![("pubsub.googleapis.com".to_owned(), 443)]);
+    }
 
     #[test]
     fn receive_loop_returns_promptly_when_stopped_while_idle() {

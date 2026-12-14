@@ -875,10 +875,38 @@ pub(crate) fn dialed_addresses(
         "kafka" => kafka_profile_with(t, root, interp, env)
             .map(|p| one("brokers", p.brokers))
             .unwrap_or_default(),
-        "sqs" | "sns" => s(t, "endpoint")
+        "sqs" | "sns" | "pubsub" | "servicebus" => cloud_endpoint(kind, t)
             .map(|e| one("endpoint", e))
             .unwrap_or_default(),
         _ => Vec::new(),
+    }
+}
+
+/// The URL the cloud client for `kind` calls: the `endpoint` override, else the provider's
+/// default (the region's AWS host, Pub/Sub's, or the Service Bus namespace named in the
+/// connection string), so a policy can see a host the profile never writes out.
+pub(crate) fn cloud_endpoint(kind: &str, t: &toml::Table) -> Option<String> {
+    if let Some(e) = s(t, "endpoint") {
+        return Some(e);
+    }
+    // The same region `aws` gives the client.
+    let region = || {
+        s(t, "region")
+            .or_else(|| std::env::var("AWS_REGION").ok())
+            .unwrap_or_else(|| "us-east-1".into())
+    };
+    match kind {
+        "sqs" => Some(format!("https://sqs.{}.amazonaws.com/", region())),
+        "sns" => Some(format!("https://sns.{}.amazonaws.com/", region())),
+        "pubsub" => Some("https://pubsub.googleapis.com/".into()),
+        "servicebus" => secret(t, "connection_string")
+            .ok()
+            .flatten()
+            .and_then(|cs| {
+                rigel_queues::servicebus::ServiceBusConfig::from_connection_string(&cs).ok()
+            })
+            .map(|c| c.endpoint),
+        _ => None,
     }
 }
 
@@ -1684,6 +1712,49 @@ mod connection_tests {
                 r.err().unwrap_or_else(|| panic!("{kind}: not refused"))
             );
             assert!(e.contains(dialed) && e.contains("denied"), "{kind}: {e}");
+        }
+    }
+
+    /// The cloud clients' default hosts go through the guard too, not only an `endpoint`
+    /// override (review of RIGEL-AUDIT-080/085).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cloud_default_hosts_go_through_the_guard() {
+        let cases: [(&str, &str, &'static str); 3] = [
+            (
+                "sqs",
+                "kind = \"sqs\"\nregion = \"eu-west-1\"\n",
+                "sqs.eu-west-1.amazonaws.com",
+            ),
+            (
+                "sns",
+                "kind = \"sns\"\nregion = \"eu-west-1\"\n",
+                "sns.eu-west-1.amazonaws.com",
+            ),
+            (
+                "pubsub",
+                "kind = \"pubsub\"\nproject = \"p\"\n",
+                "pubsub.googleapis.com",
+            ),
+        ];
+        for (kind, file, host) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            write(
+                dir.path(),
+                &format!("connections/messaging/{kind}-c.toml"),
+                file,
+            );
+            let hub = MessageHub::new(dir.path().to_path_buf());
+            hub.set_context(ctx("dev", Arc::new(MemoryStore::new())));
+            hub.set_guard(Arc::new(DenyHost(host)));
+            let r = hub.settings(kind, &format!("{kind}-c"), &json!({}));
+            let e = format!(
+                "{:#}",
+                r.err().unwrap_or_else(|| panic!("{kind}: not refused"))
+            );
+            assert!(
+                e.contains(&format!("{host}:443")) && e.contains("denied"),
+                "{kind}: {e}"
+            );
         }
     }
 
