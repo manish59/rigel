@@ -46,7 +46,8 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// Axum router serving MCP at `/mcp`, protected by a bearer token.
+/// Axum router serving MCP at `/mcp`, protected by a bearer token. A token that fails
+/// [`check_token`] protects nothing, so every request is then refused.
 pub fn http_router(cfg: McpConfig, token: String, ct: CancellationToken) -> axum::Router {
     let mut http_cfg = StreamableHttpServerConfig::default();
     http_cfg.cancellation_token = ct;
@@ -57,7 +58,9 @@ pub fn http_router(cfg: McpConfig, token: String, ct: CancellationToken) -> axum
         Default::default(),
         http_cfg,
     );
-    let expected = format!("Bearer {token}");
+    let expected = check_token(&token)
+        .is_ok()
+        .then(|| format!("Bearer {token}"));
     axum::Router::new()
         .nest_service("/mcp", service)
         .layer(middleware::from_fn(move |req: HttpRequest, next: Next| {
@@ -67,7 +70,8 @@ pub fn http_router(cfg: McpConfig, token: String, ct: CancellationToken) -> axum
                     .headers()
                     .get(header::AUTHORIZATION)
                     .and_then(|v| v.to_str().ok())
-                    .is_some_and(|v| ct_eq(v.as_bytes(), expected.as_bytes()));
+                    .zip(expected.as_deref())
+                    .is_some_and(|(v, e)| ct_eq(v.as_bytes(), e.as_bytes()));
                 if ok {
                     next.run(req).await
                 } else {
@@ -109,7 +113,6 @@ pub async fn resolve_bind(addr: &str, allow_remote: bool) -> Result<SocketAddr> 
     Ok(first)
 }
 
-/// Serve streamable HTTP on `addr` (bearer-protected) until Ctrl-C.
 /// Shortest bearer token `serve_http` accepts.
 pub const MIN_TOKEN_LEN: usize = 32;
 
@@ -126,6 +129,7 @@ pub fn check_token(token: &str) -> Result<()> {
     Ok(())
 }
 
+/// Serve streamable HTTP on `addr` (bearer-protected) until Ctrl-C.
 pub async fn serve_http(cfg: McpConfig, addr: SocketAddr, token: String) -> Result<()> {
     check_token(&token)?;
     let ct = CancellationToken::new();

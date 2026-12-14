@@ -139,10 +139,20 @@ fn merge_min<T: Ord + Copy>(a: Option<T>, b: Option<T>) -> Option<T> {
 
 /// The agent policy files for collection `root`, in load order: the collection's
 /// `.rigel/agent-policy.toml`, the project's (next to its governance `policy.toml`,
-/// RIGEL-AUDIT-048) and the user-level file. They combine restrictively.
-pub fn policy_paths(root: &Path, user: Option<&Path>) -> Vec<std::path::PathBuf> {
+/// RIGEL-AUDIT-048) for both the project the server was started on and the one found above
+/// `root` (a collection cannot hide the first by holding its own project marker), and the
+/// user-level file. They combine restrictively.
+pub fn policy_paths(
+    root: &Path,
+    project_root: Option<&Path>,
+    user: Option<&Path>,
+) -> Vec<std::path::PathBuf> {
     let mut paths = vec![root.join(".rigel/agent-policy.toml")];
-    if let Some(project) = rigel_model::project::find_project(root) {
+    let projects = [
+        project_root.map(Path::to_path_buf),
+        rigel_model::project::find_project(root),
+    ];
+    for project in projects.into_iter().flatten() {
         let p = project.join(".rigel/agent-policy.toml");
         if !paths.contains(&p) {
             paths.push(p);
@@ -389,7 +399,7 @@ mod tests {
             "[denied_methods]\n\"*\" = [\"DELETE\"]\n",
         )
         .unwrap();
-        let paths = policy_paths(&coll, None);
+        let paths = policy_paths(&coll, None, None);
         let refs: Vec<&Path> = paths.iter().map(std::path::PathBuf::as_path).collect();
         let p = EffectivePolicy::load(&refs).unwrap();
         assert_eq!(p.sources.len(), 2, "{:?}", p.sources);
@@ -403,6 +413,13 @@ mod tests {
             p.decide(None, "GET", Some("api.example")),
             Decision::Allow
         ));
+        // A collection holding its own project marker cannot hide the server's project.
+        std::fs::write(coll.join("rigel-project.toml"), "name = \"inner\"\n").unwrap();
+        let paths = policy_paths(&coll, Some(d.path()), None);
+        assert!(
+            paths.contains(&d.path().join(".rigel/agent-policy.toml")),
+            "{paths:?}"
+        );
     }
 
     #[test]

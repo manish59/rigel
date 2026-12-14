@@ -860,3 +860,29 @@ async fn production_writes_ask_even_with_the_flag() {
         "a declined production write went out"
     );
 }
+
+/// RIGEL-AUDIT-048: the agent policy next to the server's project governs its collections.
+#[tokio::test]
+async fn project_agent_policy_governs_the_server() {
+    let f = Fixture::new().await;
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(project.path().join(".rigel")).unwrap();
+    std::fs::write(
+        project.path().join(".rigel/agent-policy.toml"),
+        "[denied_methods]\n\"*\" = [\"DELETE\"]\n",
+    )
+    .unwrap();
+    let mut cfg = f.config();
+    cfg.project_root = Some(project.path().to_owned());
+    let mut s = f.connect_with(no(), cfg).await;
+    let (t, err) = s
+        .call("run_request", json!({"path": "items/delete.req.toml"}))
+        .await;
+    assert!(err, "{t}");
+    assert!(
+        t.contains("denied_methods"),
+        "refused by the policy, not by a prompt: {t}"
+    );
+    let got = f.api.received_requests().await.unwrap();
+    assert!(got.iter().all(|g| g.method.as_str() != "DELETE"));
+}

@@ -1418,7 +1418,11 @@ impl RigelMcp {
     }
 
     async fn policy(&self, root: &Path) -> Result<EffectivePolicy, String> {
-        let paths = crate::policy::policy_paths(root, self.inner.cfg.user_policy.as_deref());
+        let paths = crate::policy::policy_paths(
+            root,
+            self.inner.cfg.project_root.as_deref(),
+            self.inner.cfg.user_policy.as_deref(),
+        );
         tokio::task::spawn_blocking(move || {
             let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
             EffectivePolicy::load(&refs)

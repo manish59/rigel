@@ -608,7 +608,18 @@ async fn history_tool_and_audit_log() {
 async fn http_transport_requires_bearer_token() {
     let f = Fixture::new().await;
     let ct = tokio_util::sync::CancellationToken::new();
-    let router = rigel_mcp::http_router(f.config(), "s3cret-token".into(), ct.clone());
+    const TOKEN: &str = "s3cret-token-0123456789abcdefghijk";
+    let router = rigel_mcp::http_router(f.config(), TOKEN.into(), ct.clone());
+    // A weak token protects nothing: that router refuses even its own token.
+    let weak = rigel_mcp::http_router(f.config(), "s3cret-token".into(), ct.clone());
+    let wl = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let weak_addr = wl.local_addr().unwrap();
+    let c3 = ct.clone();
+    tokio::spawn(async move {
+        let _ = axum::serve(wl, weak)
+            .with_graceful_shutdown(async move { c3.cancelled_owned().await })
+            .await;
+    });
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     let c2 = ct.clone();
@@ -631,8 +642,18 @@ async fn http_transport_requires_bearer_token() {
     };
     assert_eq!(post(None).await.unwrap().status(), 401);
     assert_eq!(post(Some("Bearer wrong")).await.unwrap().status(), 401);
-    let ok = post(Some("Bearer s3cret-token")).await.unwrap();
+    let ok = post(Some(&format!("Bearer {TOKEN}"))).await.unwrap();
     assert!(ok.status().is_success(), "{}", ok.status());
+    let weak = reqwest::Client::new()
+        .post(format!("http://{weak_addr}/mcp"))
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("authorization", "Bearer s3cret-token")
+        .body(init)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(weak.status(), 401);
     ct.cancel();
 }
 
