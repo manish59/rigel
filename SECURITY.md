@@ -53,7 +53,10 @@ The design is in [ARCHITECTURE.md](ARCHITECTURE.md), and the reasons behind it a
 
 1. **Collections from untrusted repositories.** A cloned or imported collection is
    attacker-controlled input: TOML, scripts, file references, network settings, auth
-   endpoints. Opening, running or importing one crosses a boundary.
+   endpoints. Opening, running or importing one crosses a boundary. Trusting a directory
+   trusts everything under it. Rigel grants trust by itself only to what it has just created
+   in an empty or new folder (a new project); a collection added to an existing project and
+   an imported collection stay restricted until the user trusts them (RIGEL-AUDIT-020).
 2. **Scripts** (`pm.*` JavaScript) run in the QuickJS sandbox. The host calls are the
    boundary: `pm.sendRequest`, `pm.mail/webhook/sms.waitFor`, `require`, and later `pm.db`.
 3. **Templating** (`{{ expr }}`, minijinja) evaluates expressions taken from collection files.

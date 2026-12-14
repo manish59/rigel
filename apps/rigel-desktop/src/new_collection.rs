@@ -5,8 +5,9 @@
 //! picker: Empty first, then the quick example and the starter templates of
 //! [`rigel_workspace::scaffold::templates`]), a parent folder (default
 //! `~/Documents/Rigel`) and whether to initialize git. The collection is written
-//! by [`rigel_workspace::scaffold`] (the same code as `rigel new`), trusted (the
-//! user made it) and opened: an empty one with a blank "Untitled" request tab
+//! by [`rigel_workspace::scaffold`] (the same code as `rigel new`), trusted when it
+//! starts a new project (the user made all of it; an existing project keeps its own trust)
+//! and opened: an empty one with a blank "Untitled" request tab
 //! focused on the URL field, a template with its first request.
 
 use std::path::{Path, PathBuf};
@@ -184,7 +185,9 @@ pub fn project_for(folder: &Path) -> PathBuf {
 }
 
 /// Write the imported collection `c` into the project at `project`, in a fresh
-/// `collections/<slug>` folder; trusted (the user imported it). With `new_name`, `project`
+/// `collections/<slug>` folder. Not trusted: its scripts and settings come from someone
+/// else, so it opens restricted until the user trusts it (RIGEL-AUDIT-020). With
+/// `new_name`, `project`
 /// is a new project of that name and must not exist or be empty; without, an existing
 /// folder that is not a project becomes one (named after it, its files kept). Returns the
 /// collection root.
@@ -209,15 +212,18 @@ pub fn import_into(
     let name = new_name.map_or_else(|| crate::open_ui::folder_name(project), str::to_owned);
     let root = rigel_model::project::import_into_project(project, &name, c.clone())
         .map_err(|e| e.to_string())?;
-    crate::trust::WorkspaceTrust::trust_created(&root);
     Ok(root)
 }
 
 /// Create a collection named `name` under `parent` from `template`, optionally as
-/// a git repository, and trust it. Outside a project `<parent>/<name>` becomes a project
+/// a git repository; a new project is trusted, a collection added to an existing project
+/// keeps that project's trust. Outside a project `<parent>/<name>` becomes a project
 /// (`rigel-project.toml`, environment `local` selected) with the collection in its
 /// `collections/` folder (ADR 0030).
 pub fn create(parent: &Path, name: &str, git: bool, template: Template) -> Result<Created, String> {
+    // A project that already exists keeps its own trust: adding a collection to a cloned,
+    // untrusted project must not trust everything in it (RIGEL-AUDIT-020).
+    let in_existing_project = rigel_model::project::find_project(parent).is_some();
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let root = scaffold::create_collection_in(parent, name, template).map_err(|e| e.to_string())?;
     let project_root = rigel_model::project::find_project(&root).unwrap_or_else(|| root.clone());
@@ -238,8 +244,8 @@ pub fn create(parent: &Path, name: &str, git: bool, template: Template) -> Resul
             Err(e) => warning = Some(format!("Folder created, but git init failed: {e}")),
         }
     }
-    crate::trust::WorkspaceTrust::trust_created(&root);
-    if project_root != root {
+    if !in_existing_project {
+        // `<parent>/<name>` was empty or missing: everything in this project is ours.
         crate::trust::WorkspaceTrust::trust_created(&project_root);
     }
     Ok(Created {
@@ -1144,6 +1150,25 @@ mod tests {
         let inner = rigel_model::project::context_for(&made.root).unwrap();
         assert_eq!(inner.project_root, ctx.project_root);
         assert_eq!(parent_for(None), default_parent());
+    }
+
+    /// RIGEL-AUDIT-020: a collection added to an existing, untrusted project (a clone) does
+    /// not trust the project, and an import is never trusted.
+    #[test]
+    fn adding_or_importing_does_not_trust_someone_elses_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("cloned");
+        rigel_model::project::create_project(&project, "Cloned").unwrap();
+        let made = create(&project.join("collections"), "Mine", false, Template::Empty).unwrap();
+        assert!(crate::trust::WorkspaceTrust::open(&project).show_banner());
+        assert!(crate::trust::WorkspaceTrust::open(&made.root).show_banner());
+
+        let src = tempfile::tempdir().unwrap();
+        let src_root =
+            scaffold::create_collection_in(src.path(), "Downloaded", Template::Empty).unwrap();
+        let c = rigel_model::fs::load_collection(&src_root).unwrap();
+        let imported = import_into(&dir.path().join("fresh"), Some("Fresh"), &c).unwrap();
+        assert!(crate::trust::WorkspaceTrust::open(&imported).show_banner());
     }
 
     #[test]

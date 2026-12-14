@@ -257,6 +257,8 @@ Workspace trust (`trust.rs`): opening a collection looks it up in the trust stor
 trusted a banner shows "Trust this collection"; sends and runner runs pass
 `Trust::Restricted` (no scripts, no request-level proxy/TLS, no file reads). `--demo` runs are
 trusted for the session without writing the store; imported collections stay restricted.
+A new project made by "New collection" is trusted; a collection added to an existing project
+keeps that project's trust, so adding one to a cloned project trusts nothing (RIGEL-AUDIT-020).
 
 The environment editor opens from the palette or "Edit environments..." in the
 environment popover. Secret values load from the OS keychain (`rigel_secrets::KeychainStore`)

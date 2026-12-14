@@ -167,6 +167,43 @@ async fn rigel_new_trusts_the_collection() {
     assert!(text(&o).contains("mine"), "{}", text(&o));
 }
 
+/// RIGEL-AUDIT-020: `rigel new` inside an existing (cloned, untrusted) project trusts
+/// nothing, and a non-empty folder that becomes a project is not trusted as a whole.
+#[tokio::test]
+async fn rigel_new_does_not_trust_an_existing_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("trusted.toml");
+    let cloned = dir.path().join("cloned");
+    std::fs::create_dir_all(&cloned).unwrap();
+    rigel_model::project::create_project(&cloned, "Cloned").unwrap();
+    let o = rigel(&store, &["new", cloned.to_str().unwrap()], false).await;
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("not trusted"), "{}", text(&o));
+    let o = rigel(&store, &["trust", "--list"], false).await;
+    assert!(!text(&o).contains("cloned"), "{}", text(&o));
+
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(repo.join("other")).unwrap();
+    std::fs::write(repo.join("other/notes.txt"), "someone else's").unwrap();
+    let o = rigel(
+        &store,
+        &["new", repo.to_str().unwrap(), "--name", "Mine"],
+        false,
+    )
+    .await;
+    assert!(o.status.success(), "{}", text(&o));
+    let listed = text(&rigel(&store, &["trust", "--list"], false).await);
+    // Only the new collection folder is trusted, not the folder that held other files.
+    assert!(listed.contains("collections/mine"), "{listed}");
+    assert!(
+        listed
+            .lines()
+            .filter(|l| l.contains("repo"))
+            .all(|l| l.contains("collections/mine")),
+        "{listed}"
+    );
+}
+
 #[tokio::test]
 async fn trust_dot_prints_the_absolute_path() {
     let dir = tempfile::tempdir().unwrap();

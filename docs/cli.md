@@ -125,7 +125,10 @@ connect until you pick that option yourself.
 - `rigel trust --list`: list trusted directories, with git remote and date.
 - `rigel trust --revoke <dir>`: stop trusting it.
 - `rigel run --trust` or `RIGEL_TRUST=1`: trust for this invocation only (CI).
-- `rigel new` trusts the collection it creates.
+- `rigel new` trusts what it creates: a new project in an empty or new folder. Adding a
+  collection to an existing project trusts nothing (the project keeps its own trust; run
+  `rigel trust` on it after review), and a folder that already held other files is not
+  trusted as a whole, only the new collection in it.
 
 The store is `trusted.toml` in the app config directory (override with `RIGEL_TRUST_FILE`).
 
