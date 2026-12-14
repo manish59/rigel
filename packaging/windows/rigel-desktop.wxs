@@ -29,6 +29,21 @@
             <Environment Id="RigelPath" Name="PATH" Value="[APPLICATIONFOLDER]" Permanent="no"
                          Part="last" Action="set" System="yes"/>
           </Component>
+          <!-- Third-party notices (RIGEL-AUDIT-002): scripts/third_party_notices.py -->
+          <Component Id="Notices" Guid="6BB76076-4529-4A31-A03E-AA17AD00854E" Win64="yes">
+            <File Id="LicenseTxt" Name="LICENSE.txt" DiskId="1" KeyPath="yes"
+                  Source="$(sys.SOURCEFILEDIR)\..\..\target\notices\LICENSE"/>
+            <File Id="NoticeTxt" Name="NOTICE.txt" DiskId="1"
+                  Source="$(sys.SOURCEFILEDIR)\..\..\target\notices\NOTICE"/>
+            <File Id="ThirdPartyNotices" Name="THIRD_PARTY_NOTICES.txt" DiskId="1"
+                  Source="$(sys.SOURCEFILEDIR)\..\..\target\notices\THIRD_PARTY_NOTICES.txt"/>
+            <File Id="LgplNotice" Name="LGPL-NOTICE.txt" DiskId="1"
+                  Source="$(sys.SOURCEFILEDIR)\..\..\target\notices\LGPL-NOTICE.txt"/>
+            <File Id="Lgpl3Txt" Name="LGPL-3.0.txt" DiskId="1"
+                  Source="$(sys.SOURCEFILEDIR)\..\..\target\notices\licenses\LGPL-3.0.txt"/>
+            <File Id="Gpl3Txt" Name="GPL-3.0.txt" DiskId="1"
+                  Source="$(sys.SOURCEFILEDIR)\..\..\target\notices\licenses\GPL-3.0.txt"/>
+          </Component>
         </Directory>
       </Directory>
       <Directory Id="ProgramMenuFolder">
@@ -45,6 +60,7 @@
     <Feature Id="Complete" Title="Rigel" Level="1" ConfigurableDirectory="APPLICATIONFOLDER">
       <ComponentRef Id="MainExecutable"/>
       <ComponentRef Id="CliExecutable"/>
+      <ComponentRef Id="Notices"/>
       <ComponentRef Id="StartMenuShortcut"/>
     </Feature>
   </Product>

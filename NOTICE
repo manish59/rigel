@@ -10,4 +10,9 @@ lodash, moment, crypto-js, uuid, chai, ajv, tv4, xml2js, csv-parse, cheerio
 (MIT, BSD-2-Clause, BSD-3-Clause or ISC).
 
 Rust dependencies are listed in Cargo.lock; their licenses are checked with
-cargo-deny (deny.toml).
+cargo-deny (deny.toml). Release artifacts include THIRD_PARTY_NOTICES.txt with every
+crate's license and notice texts.
+
+The Python scripting engine (the `python` feature, on by default) statically links the
+malachite crates, licensed under the GNU LGPL v3. See LGPL-NOTICE.txt in each artifact
+and docs/legal/lgpl.md for their source and how to rebuild Rigel with a modified copy.

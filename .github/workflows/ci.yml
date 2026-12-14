@@ -55,6 +55,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked --no-fail-fast
+      - name: Third-party notices are complete (RIGEL-AUDIT-002)
+        if: runner.os == 'Linux'
+        run: python3 -I scripts/third_party_notices.py --out target/notices --check
 
   server-postgres:
     # The rigel-server integration tests (RBAC, tenancy, OIDC, GitHub sign-in, jobs, audit
