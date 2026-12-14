@@ -185,6 +185,31 @@ pub fn guard(
     Arc::new(PolicyGuard::new(Arc::new(policy), env, collection).approving_confirmations(approve))
 }
 
+/// Give a run (Runs, Runner, Load) the safety a desktop Send has (RIGEL-AUDIT-001): the
+/// effective policy as its send guard, which `Hubs::attach_run` also hands to the database
+/// and messaging hubs, and, in full trust, the secret-reference resolver. Call after the
+/// environment and trust are set and before the hubs attach. A broken organisation policy
+/// is an error, so the run does not start.
+pub fn apply_run_safety(
+    root: &Path,
+    collection: &str,
+    opts: &mut rigel_engine::RunOptions,
+) -> Result<(), String> {
+    let full = opts.trust == rigel_engine::Trust::Full;
+    let loaded = effective(root, full)?;
+    if !loaded.policy.is_empty() {
+        let env = opts.environment.as_ref().map(|e| e.name.clone());
+        let g = guard(loaded.policy, env, Some(collection.to_owned()), false);
+        opts.guard = Some(g as Arc<dyn rigel_engine::single::SendGuard>);
+    }
+    if full {
+        opts.secret_resolver = super::secrets::resolver()
+            .ok()
+            .map(|r| r as Arc<dyn rigel_engine::SecretResolver>);
+    }
+    Ok(())
+}
+
 /// One send the guard refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockRow {

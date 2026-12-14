@@ -189,6 +189,9 @@ pub fn prepare(
     run_store::apply_config(&cfg, collection, &ctx.root, &mut opts).map_err(PrepError::Invalid)?;
     // Secret values from the keychain and the personal overlay, as Send and the Runner.
     crate::panels::env::host::fill_run_secrets(&ctx.root, &mut opts);
+    // The policy guard and secret references, as Send has them (RIGEL-AUDIT-001).
+    crate::panels::safety::apply_run_safety(&ctx.root, &collection.meta.name, &mut opts)
+        .map_err(|e| PrepError::Invalid(format!("The safety policy could not load: {e}")))?;
     let data = std::mem::take(&mut opts.data);
     let pre = load::preflight(collection, &opts, profile).map_err(PrepError::Invalid)?;
     if !skip_missing {

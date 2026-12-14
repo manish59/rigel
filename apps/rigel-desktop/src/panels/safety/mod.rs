@@ -30,7 +30,7 @@ use gpui::{
 use gpui_component::input::{Input, InputState};
 use rigel_engine::auth::TokenCache;
 
-pub use self::policy::{BlockRow, blocks, effective, guard};
+pub use self::policy::{BlockRow, apply_run_safety, blocks, effective, guard};
 use crate::exec::runtime;
 use crate::theme::{Palette, font, pal, radius, s};
 use crate::ui::{BtnKind, BtnSize, button, empty_state_i, icon_btn, segmented};

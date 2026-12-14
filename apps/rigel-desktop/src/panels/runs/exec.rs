@@ -131,6 +131,13 @@ pub fn execute(
     opts.integrations = integrations
         .clone()
         .map(|h| h as std::sync::Arc<dyn rigel_script::IntegrationService>);
+    // The policy guard and secret references, as Send has them (RIGEL-AUDIT-001).
+    if let Err(e) =
+        crate::panels::safety::apply_run_safety(&job.root, &collection.meta.name, &mut opts)
+    {
+        let _ = tx.send(Msg::Error(format!("The safety policy could not load: {e}")));
+        return;
+    }
     // `pm.db` and `pm.messages`: the same backends as `rigel run`, opened on first use.
     let hubs = crate::exec::Hubs::attach_run(&job.root, &mut opts);
     let combos = job.config.matrix_combinations();
@@ -221,5 +228,65 @@ pub fn execute(
         Err(e) => {
             let _ = tx.send(Msg::Error(format!("Cannot write the run record: {e}")));
         }
+    }
+}
+
+#[cfg(test)]
+mod safety_tests {
+    use super::*;
+    use wiremock::matchers::any;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    /// RIGEL-AUDIT-001: a desktop Run applies the project's policy as Send does.
+    #[test]
+    fn a_run_applies_the_project_policy() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = rt.block_on(MockServer::start());
+        rt.block_on(
+            Mock::given(any())
+                .respond_with(ResponseTemplate::new(200))
+                .mount(&server),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::write(root.join("rigel-project.toml"), "name = \"shop\"\n").unwrap();
+        std::fs::create_dir_all(root.join("environments")).unwrap();
+        std::fs::write(root.join("environments/local.toml"), "name = \"local\"\n").unwrap();
+        std::fs::write(root.join("rigel.toml"), "name = \"shop\"\nformat = 1\n").unwrap();
+        let req = rigel_model::Request::new("Ping", "GET", format!("{}/ping", server.uri()));
+        rigel_model::fs::save_request(&root.join("ping.req.toml"), &req).unwrap();
+        std::fs::create_dir_all(root.join(".rigel")).unwrap();
+        std::fs::write(
+            root.join(".rigel/policy.toml"),
+            "version = 1\n[[rule]]\nid = \"no-local\"\ndeny_hosts = [\"127.0.0.1\"]\n",
+        )
+        .unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (_cancel, crx) = tokio::sync::oneshot::channel();
+        let job = RunJob {
+            root,
+            config: RunConfig::default(),
+            config_file: None,
+            overrides: BTreeMap::new(),
+            seed: None,
+            rerun_of: None,
+            trust: Trust::Full,
+        };
+        rt.block_on(async { tokio::task::spawn_blocking(move || execute(job, tx, crx)).await })
+            .unwrap();
+        let (mut saw_result, mut errors) = (false, Vec::new());
+        while let Ok(m) = rx.try_recv() {
+            match m {
+                Msg::Result(_) => saw_result = true,
+                Msg::Error(e) => errors.push(e),
+                _ => {}
+            }
+        }
+        assert!(saw_result, "the run did not reach the request: {errors:?}");
+        let hits = rt.block_on(server.received_requests()).unwrap().len();
+        assert_eq!(
+            hits, 0,
+            "the policy denies 127.0.0.1, yet the run sent there"
+        );
     }
 }
