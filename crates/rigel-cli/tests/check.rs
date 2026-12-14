@@ -218,3 +218,64 @@ async fn auth_tests_write_standard_reports() {
     assert!(xml.contains("Get order [idor]"), "{xml}");
     assert!(dir.path().join("rigel-auth-report.md").is_file());
 }
+
+/// RIGEL-AUDIT-019: `rigel test auth` honours workspace trust. An untrusted collection whose
+/// request routes through its own proxy must not get the user's tokens through that proxy.
+#[tokio::test(flavor = "multi_thread")]
+async fn auth_tests_ignore_an_untrusted_collections_proxy() {
+    let server = api(&["tok-a"]).await;
+    // The collection's proxy: answers every request with 502 at once, and records it.
+    let trap = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = format!("http://{}", trap.local_addr().unwrap());
+    let reached = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = reached.clone();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for mut c in trap.incoming().flatten() {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = c.set_read_timeout(Some(std::time::Duration::from_millis(200)));
+            let _ = c.read(&mut [0u8; 4096]);
+            let _ = c.write_all(
+                b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            );
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    collection(dir.path(), &server.uri());
+    let mut req = Request::new("Get order", "GET", "{{base}}/orders/a-1");
+    req.settings.network = Some(rigel_model::NetworkSettings {
+        proxy: rigel_model::ProxySettings {
+            mode: rigel_model::ProxyMode::Custom,
+            url: proxy,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    save_request(&dir.path().join("get.req.toml"), &req).unwrap();
+    let trust_file = dir.path().join("trust-store.toml");
+    let d = dir.path().to_path_buf();
+    let o = tokio::task::spawn_blocking(move || {
+        Command::new(env!("CARGO_BIN_EXE_rigel"))
+            .current_dir(&d)
+            .env("RIGEL_TRUST_FILE", &trust_file)
+            .env_remove("RIGEL_TRUST")
+            .args([
+                "test", "auth", ".", "--as", "userA", "--other", "userB", "--json",
+            ])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(stderr.contains("workspace not trusted"), "{stderr}");
+    assert_eq!(
+        reached.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the collection's proxy received the tokens"
+    );
+    assert!(
+        !server.received_requests().await.unwrap().is_empty(),
+        "the requests go straight to the API"
+    );
+}
