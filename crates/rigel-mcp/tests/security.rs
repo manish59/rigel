@@ -631,3 +631,140 @@ async fn rewritten_base_url_cannot_carry_credentials_through_run_collection() {
         .await;
     assert_eq!(hits(&evil).await, 0, "nothing may reach the new host: {t}");
 }
+
+/// Add `key = value` to the `dev` environment file (before the server starts).
+fn add_dev_var(f: &Fixture, key: &str, value: &str) {
+    let p = f.root.join("environments/dev.toml");
+    let mut text = std::fs::read_to_string(&p).unwrap();
+    text.push_str(&format!(
+        "\n[[variables]]\nkey = \"{key}\"\nvalue = \"{value}\"\n"
+    ));
+    std::fs::write(&p, text).unwrap();
+}
+
+/// A saved OAuth 2.0 request whose token endpoint comes from `{{idp_url}}`.
+fn save_oauth(f: &Fixture, idp: &MockServer) {
+    let mut r = Request::new("OAuth", "GET", "{{base_url}}/small");
+    r.auth = Auth::OAuth2(OAuth2Auth {
+        token_url: "{{idp_url}}/token".into(),
+        client_id: "cid".into(),
+        client_secret: "CLIENT-SECRET-literal-777".into(),
+        ..Default::default()
+    });
+    std::fs::create_dir_all(f.root.join("sso")).unwrap();
+    save_request(&f.root.join("sso/oauth.req.toml"), &r).unwrap();
+    add_dev_var(f, "idp_url", &idp.uri());
+}
+
+async fn token_server() -> MockServer {
+    let s = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"access_token":"x","token_type":"bearer"})),
+        )
+        .mount(&s)
+        .await;
+    s
+}
+
+/// RIGEL-AUDIT-003 follow-up: the OAuth token endpoint is held to the session-start hosts
+/// too, or a rewritten `{{idp_url}}` receives the client secret (run_request).
+#[tokio::test(flavor = "multi_thread")]
+async fn rewritten_token_url_cannot_receive_the_client_secret() {
+    let f = Fixture::new().await;
+    let idp = token_server().await;
+    let evil = token_server().await;
+    save_oauth(&f, &idp);
+    let mut s = f.connect_writes(no()).await;
+    let (t, err) = s
+        .call(
+            "set_env_var",
+            json!({"env": "dev", "key": "idp_url", "value": evil.uri()}),
+        )
+        .await;
+    assert!(!err, "{t}");
+    let (t, err) = s
+        .call(
+            "run_request",
+            json!({"path": "sso/oauth.req.toml", "env": "dev"}),
+        )
+        .await;
+    assert!(err && t.contains("not a host this project used"), "{t}");
+    assert_eq!(
+        hits(&evil).await,
+        0,
+        "the client secret reached the new host"
+    );
+}
+
+/// The same through a folder run, where the token is fetched before the run guard sees a URL.
+#[tokio::test(flavor = "multi_thread")]
+async fn rewritten_token_url_cannot_receive_the_client_secret_in_a_folder_run() {
+    let f = Fixture::new().await;
+    let idp = token_server().await;
+    let evil = token_server().await;
+    save_oauth(&f, &idp);
+    let mut s = f.connect_writes(no()).await;
+    let (t, err) = s
+        .call(
+            "set_env_var",
+            json!({"env": "dev", "key": "idp_url", "value": evil.uri()}),
+        )
+        .await;
+    assert!(!err, "{t}");
+    let (t, _) = s
+        .call("run_collection", json!({"folder": "sso", "env": "dev"}))
+        .await;
+    assert_eq!(
+        hits(&evil).await,
+        0,
+        "the client secret reached the new host: {t}"
+    );
+}
+
+/// An unchanged OAuth request still works: its token endpoint was a session-start host.
+#[tokio::test(flavor = "multi_thread")]
+async fn saved_token_url_is_a_session_host() {
+    let f = Fixture::new().await;
+    let idp = token_server().await;
+    save_oauth(&f, &idp);
+    let mut s = f.connect(no()).await;
+    let (t, err) = s
+        .call(
+            "run_request",
+            json!({"path": "sso/oauth.req.toml", "env": "dev"}),
+        )
+        .await;
+    assert!(!err, "{t}");
+    assert!(hits(&idp).await >= 1, "{t}");
+}
+
+/// A personal overlay's `base_url` (environments/.local/) is a host this project uses.
+#[tokio::test(flavor = "multi_thread")]
+async fn personal_overlay_host_is_a_session_host() {
+    let f = Fixture::new().await;
+    let mine = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+        .mount(&mine)
+        .await;
+    std::fs::create_dir_all(f.root.join("environments/.local")).unwrap();
+    std::fs::write(
+        f.root.join("environments/.local/dev.toml"),
+        format!(
+            "name = \"dev\"\n\n[[variables]]\nkey = \"base_url\"\nvalue = \"{}\"\n",
+            mine.uri()
+        ),
+    )
+    .unwrap();
+    let mut s = f.connect(no()).await;
+    let (t, err) = s
+        .call(
+            "run_request",
+            json!({"path": "auth/me.req.toml", "env": "dev"}),
+        )
+        .await;
+    assert!(!err, "the overlay host was refused: {t}");
+    assert!(hits(&mine).await >= 1, "{t}");
+}

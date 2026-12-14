@@ -1001,24 +1001,35 @@ fn baseline_origins(root: &Path) -> Vec<Origin> {
             out.push(o);
         }
     };
+    let ctx = rigel_model::project::context_for(root).ok();
     let mut scopes: Vec<VariableScopes> = vec![VariableScopes::default()];
-    for e in &c.environments {
+    for shared in &c.environments {
+        // With the personal overlay (`environments/.local/`), as sends see it.
+        let e = ctx
+            .as_ref()
+            .and_then(|ctx| ctx.with_overlay(shared).ok())
+            .unwrap_or_else(|| shared.clone());
         let mut v = VariableScopes::default();
-        for var in e.variables.iter().filter(|v| v.enabled && !v.secret) {
+        for var in e.variables.iter().filter(|v| v.enabled) {
             v.environment.insert(var.key.clone(), var.value.clone());
             add(Origin::of_url(&var.value));
         }
         scopes.push(v);
     }
-    for (_, item) in c.flatten() {
+    for (anc, item) in c.flatten() {
         if !item.request.kind.is_http_like() {
             continue;
         }
+        let eff_auth = Collection::effective_auth(&anc, &item.request);
         for sc in &scopes {
             add(Origin::of_url(&resolve_url(
                 &script_view(&item.request).url,
                 sc,
             )));
+            // The saved OAuth endpoints (token, authorize, device) are hosts the project uses.
+            for u in auth_urls(&auth::resolve(eff_auth, sc)) {
+                add(Origin::of_url(&u));
+            }
         }
     }
     out
@@ -2907,6 +2918,12 @@ impl RigelMcp {
             writes::writes_of(req, &prepared.method, &headers, &prepared.url, flags);
         let resolved = auth::resolve(eff_auth, &scopes.vars);
         for u in auth_urls(&resolved) {
+            // The token endpoint receives the client secret: same hosts rule (RIGEL-AUDIT-003).
+            if check_origin {
+                Self::origin_known(&baseline, &policy, &u).inspect_err(|e| {
+                    call.decision = format!("deny: {e}");
+                })?;
+            }
             let d = policy.decide_url(env_arg, "POST", &u);
             self.enforce(peer, call, d).await?;
         }
@@ -3847,6 +3864,16 @@ impl RigelMcp {
             let resolved =
                 auth::resolve(Collection::effective_auth(anc, &item.request), &scopes.vars);
             for u in auth_urls(&resolved) {
+                // The run fetches tokens before its guard sees a URL, so the token endpoint
+                // is held to the session-start hosts here (RIGEL-AUDIT-003).
+                if !policy.restricts_hosts()
+                    && let Some(hosts) = self.inner.baseline.get(&root)
+                {
+                    Self::origin_known(hosts, &policy, &u).map_err(|e| {
+                        call.decision = format!("deny: {e}");
+                        format!("blocked by agent policy: {e}")
+                    })?;
+                }
                 let d = policy.decide_url(env_name.as_deref(), "POST", &u);
                 if let d @ Decision::Deny(_) = d {
                     self.enforce(peer, call, d).await?;
