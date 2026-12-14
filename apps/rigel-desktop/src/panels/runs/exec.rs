@@ -169,7 +169,7 @@ pub fn execute(
             return;
         }
     };
-    let http = HttpClient::new(job.config.timeout_ms.map(Duration::from_millis));
+    let http = HttpClient::new(Some(request_timeout(job.config.timeout_ms)));
     let runner = Runner::new(http, Engines::default());
     let tx2 = tx.clone();
     let outcome = tokio::runtime::Handle::current().block_on(async {
@@ -231,8 +231,30 @@ pub fn execute(
     }
 }
 
+/// Per-request deadline of an unattended run: the saved one, else the CLI's default
+/// (`rigel run`, 300 s), so a server that never answers cannot hang a run (RIGEL-AUDIT-065).
+pub(crate) const DEFAULT_RUN_REQUEST_TIMEOUT_MS: u64 = 300_000;
+
+/// The request timeout a run uses: the saved one, or [`DEFAULT_RUN_REQUEST_TIMEOUT_MS`].
+pub(crate) fn request_timeout(saved_ms: Option<u64>) -> Duration {
+    Duration::from_millis(saved_ms.unwrap_or(DEFAULT_RUN_REQUEST_TIMEOUT_MS))
+}
+
 #[cfg(test)]
 mod safety_tests {
+
+    #[test]
+    fn runs_never_wait_forever_for_a_response() {
+        assert_eq!(
+            super::request_timeout(None),
+            std::time::Duration::from_millis(300_000)
+        );
+        assert_eq!(
+            super::request_timeout(Some(1_500)),
+            std::time::Duration::from_millis(1_500)
+        );
+    }
+
     use super::*;
     use wiremock::matchers::any;
     use wiremock::{Mock, MockServer, ResponseTemplate};
