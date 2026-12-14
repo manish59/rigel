@@ -47,7 +47,8 @@ def metadata():
         cwd=ROOT,
         check=True,
         capture_output=True,
-        text=True,
+        # cargo writes UTF-8; Windows' default code page (cp1252) cannot decode it.
+        encoding="utf-8",
     ).stdout
     return json.loads(out)
 

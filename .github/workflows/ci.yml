@@ -195,6 +195,9 @@ jobs:
       # The `local` profile (release without cross-crate LTO) keeps this job's build time
       # reasonable; the binaries go where release.yml's `cargo wix --no-build` reads them.
       - run: cargo build --profile local --locked -p rigel-cli -p rigel-desktop
+      - name: Third-party notices (the MSI installs them)
+        shell: bash
+        run: python -I scripts/third_party_notices.py --out target/notices
       - name: Build the MSI (release.yml's command)
         shell: bash
         run: |
