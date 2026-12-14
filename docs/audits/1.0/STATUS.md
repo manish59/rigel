@@ -41,10 +41,15 @@ Gate results: see [`baseline.md`](baseline.md).
     against Docker Postgres locally; the CI job has not run on GitHub yet).
   - RIGEL-AUDIT-006 sign-step re-seal: `50da57f8`.
 
+- Independent re-review of the fixes (separate agent): gaps fixed in `9567678b`, `1f9ae1eb`,
+  `e977e5d0`, `b6b5c1f4`; the rest filed as RIGEL-AUDIT-071..076.
+- Full gate on `779638ce`: fmt and clippy pass; 4,062 tests passed, 0 failed, 12 ignored
+  (232 binaries).
+
 ## In progress
 
-- Full workspace gate (fmt, clippy, test) on the four fixes.
-- Independent re-review of the four fix commits (separate agent, read-only).
+- Next: the remaining P2 findings, starting with RIGEL-AUDIT-071 (OAuth token fetch outside
+  the send guard).
 
 ## Waiting on the maintainer
 
