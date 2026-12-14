@@ -3,7 +3,8 @@
 **Fast, open-source end-to-end API testing.** One native app (and CLI) to test a full-stack
 app the way it really runs: HTTP and GraphQL, gRPC, WebSocket, databases, Kafka and message
 brokers, storage, logs and traces, in one flow. Git-native collections, Postman-compatible
-scripts, every auth scheme. No forced login, no telemetry, no Electron, no paid edition.
+scripts, every auth scheme. No forced login, no telemetry (the desktop app's only automatic
+network call is a daily update check, which you can turn off), no Electron, no paid edition.
 
 [![CI](https://github.com/manish59/rigel/actions/workflows/ci.yml/badge.svg)](https://github.com/manish59/rigel/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
@@ -14,22 +15,22 @@ scripts, every auth scheme. No forced login, no telemetry, no Electron, no paid 
   <img src="docs/desktop-light.png" alt="Rigel desktop app, light theme" width="49%">
 </p>
 
-> **Status: beta (0.9.0-beta.3).** The desktop app, CLI, importers and protocol clients work
+> **Status: beta.** The latest published release is 0.9.0-beta.2; `main` is heading for
+> 0.9.0-beta.3, which is not released yet ([prepared notes](docs/release/0.9.0-beta.3.md)).
+> The desktop app, CLI, importers and protocol clients work
 > and are tested (3,200+ tests on Windows, macOS and Linux, plus click-through UI tests). Expect rough edges and some
 > breaking changes before 1.0; please [report problems](https://github.com/manish59/rigel/issues)
-> (the command palette's "Report a problem…" attaches a redacted log). Release notes:
-> [docs/release/0.9.0-beta.3.md](docs/release/0.9.0-beta.3.md).
+> (the command palette's "Report a problem…" attaches a redacted log).
 
 ## Why Rigel
 
 | | Rigel |
 |---|---|
-| **Fast** | Native GPU UI ([gpui](https://www.gpui.rs/)): ~160 ms cold start, 200 tabs in ~100 MB, a 50 MB response opens in ~150 ms. |
+| **Fast** | Native GPU UI ([gpui](https://www.gpui.rs/)), no Electron. The current build has not been re-measured; the latest scale run (2026-12-03, on a machine under heavy load), its method and its budgets are in [docs/perf/budgets.md](docs/perf/budgets.md). |
 | **Git-native** | A collection is a folder of readable TOML files, one per request. Review changes in pull requests, merge them like code. |
-| **Postman-compatible** | Imports Postman collections and environments; runs `pm.*` scripts (`pm` is the same object as Rigel's own `rigel`; with `pm.sendRequest`, `require('lodash')`, chai, ajv…). |
-| **Secret-safe** | Secrets are marked `secret = true`, never written to disk, and masked in reports, the GUI and agent output. |
-| **AI-native** | `rigel mcp` lets agents call your APIs with policy guardrails and secret masking, using up to 99% fewer tokens than raw `curl` on large responses ([docs/ai.md](docs/ai.md)). |
-| **Self-hostable** | `rigel-server`: orgs, RBAC, OIDC SSO, API tokens and a tamper-evident audit log, on Postgres ([docs/server.md](docs/server.md)). |
+| **Postman-compatible** | Imports Postman collections and environments; runs most `pm.*` scripts (`pm` is the same object as Rigel's own `rigel`; with `pm.sendRequest`, `require('lodash')`, chai, ajv…). Some Postman APIs differ or are missing: see [differences from Postman](docs/file-format.md#differences-from-postman). |
+| **Secret-safe** | Variables marked `secret = true` never go into project files or git: their values are kept on disk in an encrypted per-project vault in your user data folder (key in the OS keychain, sealed with DPAPI on Windows, or a 0600 key file on Linux without a keychain), and masked in reports, the GUI and agent output. |
+| **For AI agents** | `rigel mcp` lets agents call your APIs: auth is applied inside Rigel, known secret values are masked in results (best effort, not a confidentiality boundary), and data-changing calls ask you first unless you pass `--allow-agent-writes`. Large responses come back as a shape summary plus the slice the agent asks for. What it does and does not protect, and how the token numbers were measured: [docs/ai.md](docs/ai.md). |
 
 ## What you can test
 
@@ -60,7 +61,7 @@ Start from a [template](docs/templates.md) for each kind: `rigel new my-tests --
 - **Scripting:** pre-request and test scripts in a sandboxed QuickJS runtime with the `rigel.*` API (`pm.*`, the same object, for Postman scripts).
 - **Runner:** iterations, CSV/JSON data files, folders, bail, JUnit/JSON reports, CI-friendly exit codes.
 - **Import:** Postman v2.0/v2.1 and environments, OpenAPI 3.x / Swagger 2.0, HAR, Insomnia, Bruno, cURL.
-- **Export:** Postman v2.1 (lossless round trip), HAR.
+- **Export:** Postman v2.1 (a Rigel collection exported and imported again comes back unchanged; a Postman collection's variables become environment values on import and are not exported back), HAR.
 - **Code generation:** 22 targets (cURL, Python, JavaScript, Go, Rust, Java, Kotlin, C#, PHP, Ruby, Swift, Dart, PowerShell…).
 - **Protocols:** gRPC (reflection or `.proto`, all streaming modes), WebSocket, Server-Sent Events,
   Socket.IO, GraphQL subscriptions, Kafka (consume/produce, consumer-group lag, Schema Registry
@@ -86,7 +87,7 @@ This installs the desktop app and the `rigel` CLI for your user: `~/Applications
 `%LOCALAPPDATA%\Programs\Rigel` plus a Start menu entry and your `PATH` on Windows. Every
 download is checked against the release's `SHA256SUMS` first (a mismatch stops the install).
 Files fetched by the script are not quarantined, so the unsigned beta opens without a
-Gatekeeper or SmartScreen prompt. Options: `sh -s -- --version 0.9.0-beta.3`,
+Gatekeeper or SmartScreen prompt. Options: `sh -s -- --version 0.9.0-beta.2`,
 `--channel beta`, `--cli-only`, `--uninstall` (PowerShell: `-Version`, `-Channel`, `-CliOnly`,
 `-Uninstall`; or `RIGEL_VERSION` / `RIGEL_CHANNEL`). Details for Windows:
 [docs/install-windows.md](docs/install-windows.md).
@@ -210,7 +211,10 @@ rigel.test("status is 200", () => rigel.response.to.have.status(200));
 rigel.environment.set("token", rigel.response.json().token);
 ```
 
-`rigel` and `pm` are the same object: `pm` is kept so Postman scripts run unchanged.
+`rigel` and `pm` are the same object: `pm` is kept so most Postman scripts run as they are.
+Some do not: values set with `pm.environment.set` and the like last for the run only, and
+`pm.response.cookies` and form-mode `pm.request.body` are missing
+([differences from Postman](docs/file-format.md#differences-from-postman)).
 Scripts run sandboxed: no file, process or raw network access (only `rigel.sendRequest`),
 a 64 MB memory cap and a 5 s timeout.
 
@@ -227,7 +231,7 @@ a 64 MB memory cap and a 5 s timeout.
 | `crates/rigel-mcp` | MCP server for AI agents |
 | `crates/rigel-workspace`, `rigel-vcs` | Fast workspace index, sessions, response cache; Git and GitHub |
 | `crates/rigel-app-core` | GUI-independent editor engine and view-model |
-| `crates/rigel-server` | Self-hosted team server |
+| `crates/rigel-server` | Team server: paused, not part of 1.0 and not in the release packages; do not deploy ([ADR 0019](docs/decisions/0019-git-native-team-mode.md)) |
 | `crates/rigel-cli` | The `rigel` binary |
 | `apps/rigel-desktop` | The desktop app (gpui) |
 

@@ -54,7 +54,7 @@ text = '{"name": "Chair", "price": 45}'
 
 ## Scripts and trust
 
-Postman test scripts come along and run as they are (`pm.test`, `pm.expect`, and more: `pm` is the same object as Rigel's `rigel`). An
+Postman test scripts come along, and most run as they are (`pm.test`, `pm.expect`, and more: `pm` is the same object as Rigel's `rigel`). A few Postman APIs differ: see [Differences from Postman](scripts-and-tests.md#differences-from-postman). An
 imported project is **not trusted** until you say so, so its scripts do not run at first. In the
 app click **Trust this collection**; in the CLI run `rigel trust <dir>`, or pass `--trust` for
 one run. See [Security model](../reference/security.md).

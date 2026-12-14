@@ -56,7 +56,8 @@ Three layers, the first that has the name wins:
 
 There are no collection variables and no globals. `rigel.environment.get`,
 `pm.collectionVariables.get` and `pm.globals.get` all use this lookup; their `set`, `unset` and
-`clear` change run values only. The last two exist so Postman scripts run unchanged.
+`clear` change run values only. The last two exist so Postman scripts that use them still run;
+unlike in Postman, what they set is not saved.
 
 The desktop app uses two words for these (ADR 0035): **Environment** (layer 3) and **From
 earlier steps** (layer 1: what a step or script passes to the next steps, or a value you typed

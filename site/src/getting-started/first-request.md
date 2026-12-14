@@ -12,7 +12,8 @@ Open Rigel. The welcome screen is project first:
 - **Just try a request** opens a blank scratch request. Nothing is written to a folder of
   yours until you save it.
 
-Rigel has no sign-in and sends no telemetry.
+Rigel has no sign-in and sends no telemetry. The desktop app checks GitHub for updates once a
+day; you can turn that off in **Settings → Updates**.
 
 ## Try the built-in demo
 

@@ -2,7 +2,8 @@
 
 **Rigel is one tool for testing a full-stack app from end to end.** It is a fast, native
 desktop app plus a `rigel` command line, open source under Apache-2.0, with no account, no
-telemetry and no paid edition.
+telemetry and no paid edition. (The desktop app's only automatic network call is a daily update
+check, which you can turn off.)
 
 ![The Rigel window with a project open: the project tree on the left, a request in the middle, and the response with its test results below](images/main-window.png)
 
@@ -10,7 +11,7 @@ A response code says little about whether a feature works. Did the row land in t
 Did the event reach Kafka? Did the app send the verification email? Rigel checks all of these
 in **one flow**, from the same files, in the app or in CI.
 
-> **Beta.** Rigel is at version 0.9.0-beta.3. It works and is tested, but expect rough edges
+> **Beta.** The latest published release is 0.9.0-beta.2. It works and is tested, but expect rough edges
 > and some breaking changes before 1.0. [Report a problem](https://github.com/manish59/rigel/issues).
 
 ## What you can do with it

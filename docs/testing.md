@@ -4,7 +4,8 @@ Hooks, `rigel.eventually`, fixtures, seeded data, run isolation, retries and OTP
 Everything here is additive: collections that use none of it behave exactly as before.
 
 Scripts use the `rigel` object. `pm` is the same object under its Postman name (`rigel === pm`),
-kept so Postman scripts run unchanged; every `rigel.x` below is also `pm.x`. See
+kept so most Postman scripts run as they are ([differences](file-format.md#differences-from-postman));
+every `rigel.x` below is also `pm.x`. See
 [Scripts in the file format](file-format.md#scripts).
 
 ## Hooks

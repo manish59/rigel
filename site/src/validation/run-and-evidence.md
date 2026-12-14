@@ -52,6 +52,12 @@ rigel protocol sign-step .rigel/evidence/<folder> collections/databricks/pq/02-d
 A step that already has a result cannot be changed, and a folder that fails verification is
 not modified. Two testers cannot overwrite each other: the folder is locked while it changes.
 
+"Sign" here means recording the result with the tester's name as typed and the time. It is not
+an electronic signature under 21 CFR Part 11: Rigel does not check who the tester is, and anyone
+who can run Rigel on the folder can record a step under any name. Take approvals that must be
+attributable to a person on your git host (pull request reviews, protected tags) or in your own
+system.
+
 ## Verify
 
 ```sh
