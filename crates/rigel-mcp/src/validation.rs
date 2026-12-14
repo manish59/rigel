@@ -563,12 +563,10 @@ pub fn protocol_view(run: &ProtocolRun, project: &Path, refused: &[String]) -> V
     let ev = &run.evidence;
     let count = |r: StepResult| ev.steps.iter().filter(|s| s.result == r).count();
     let pending = ev.pending();
-    let verdict = if !ev.ok() || !refused.is_empty() {
+    let verdict = if !refused.is_empty() {
         "fail"
-    } else if pending > 0 {
-        "incomplete"
     } else {
-        "pass"
+        ev.verdict()
     };
     let pending_steps: Vec<Value> = ev
         .steps
@@ -590,6 +588,8 @@ pub fn protocol_view(run: &ProtocolRun, project: &Path, refused: &[String]) -> V
         "tester": ev.tester,
         "executed_via": ev.executed_via,
         "commit": ev.commit,
+        "scope": ev.scope,
+        "untested_requirements": ev.untested(),
         "steps": {
             "total": ev.steps.len(),
             "pass": count(StepResult::Pass),

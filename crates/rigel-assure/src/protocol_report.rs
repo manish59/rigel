@@ -128,22 +128,39 @@ pub(crate) fn render(ev: &Evidence, evidence_sha: &str) -> String {
         .filter(|s| s.result == StepResult::Pass)
         .count();
     let pending = ev.pending();
-    let verdict = match (ev.deviations.is_empty(), pending) {
-        (false, 0) => "<span class=\"fail\">DEVIATIONS FOUND</span>".to_owned(),
-        (false, n) => format!(
-            "<span class=\"fail\">DEVIATIONS FOUND</span> / \
-             <span class=\"wait\">INCOMPLETE: {n} manual step(s) pending</span>"
-        ),
-        (true, 0) => "<span class=\"pass\">NO DEVIATIONS</span>".to_owned(),
-        (true, n) => {
-            format!("<span class=\"wait\">INCOMPLETE: {n} manual step(s) pending</span>")
-        }
+    let mut parts = Vec::new();
+    if !ev.deviations.is_empty() {
+        parts.push("<span class=\"fail\">DEVIATIONS FOUND</span>".to_owned());
+    }
+    if pending > 0 {
+        parts.push(format!(
+            "<span class=\"wait\">INCOMPLETE: {pending} manual step(s) pending</span>"
+        ));
+    }
+    let untested = ev.untested();
+    if !untested.is_empty() {
+        parts.push(format!(
+            "<span class=\"wait\">INCOMPLETE: requirement(s) not tested by this run: {}</span>",
+            esc(&untested.join(", "))
+        ));
+    }
+    if let Some(f) = &ev.scope {
+        parts.push(format!(
+            "<span class=\"wait\">INCOMPLETE: partial run, only items below {}</span>",
+            esc(f)
+        ));
+    }
+    let verdict = if parts.is_empty() {
+        "<span class=\"pass\">NO DEVIATIONS</span>".to_owned()
+    } else {
+        parts.join(" / ")
     };
     h.push_str("<table>\n");
     let row = |h: &mut String, k: &str, v: &str| {
         let _ = writeln!(h, "<tr><td class=\"k\">{}</td><td>{v}</td></tr>", esc(k));
     };
     row(&mut h, "Protocol", &esc(&ev.protocol));
+    row(&mut h, "Scope", &esc(&ev.scope_text()));
     row(
         &mut h,
         "Commit",

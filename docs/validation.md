@@ -141,14 +141,20 @@ folder. An existing `--out` folder is refused before anything is sent.
 Exit code: 0 when no step deviated (failed, errored, no check, not run, manual failed, setup failed),
 1 on any deviation or policy refusal, 2 on a setup error. A clean run with manual steps
 still pending exits 0 but prints `INCOMPLETE: N manual step(s) pending`, and the report's
-verdict says INCOMPLETE. The evidence path and the fingerprint are printed.
+verdict says INCOMPLETE. A run that leaves a requirement untested (no step of the run verifies
+it) or that is limited with `--folder` is never a complete pass: it prints `INCOMPLETE:
+requirement(s) not tested by this run: ...` or `PARTIAL RUN`, the report's verdict says
+INCOMPLETE (never NO DEVIATIONS) and the exit code is 1. `evidence.json` records the folder as
+`scope` (absent for a whole-protocol run) and the report shows a **Scope** row; the MCP
+`run_protocol` verdict is `incomplete` with `scope` and `untested_requirements`. The evidence
+path and the fingerprint are printed.
 
 The evidence folder defaults to `<project>/.rigel/evidence/<UTC time>-<short commit>-<pid>/`
 (retried with a counter when it exists). It is never overwritten.
 
 | File | Content |
 |---|---|
-| `evidence.json` | protocol, commit, `clean_tree`, `dry_run` and its reason, personal overlay, `frozen_tag` / `latest_freeze_tag` / `changed_since_freeze`, policy file hash, environment, tester, `executed_via` (only when an MCP client started the run: `mcp:<client> <version> session <id>`; absent for a run the tester started directly), start/end (UTC), tool version, steps, setup, deviations, traceability |
+| `evidence.json` | protocol, commit, `clean_tree`, `dry_run` and its reason, personal overlay, `scope` (`--folder` runs only), `frozen_tag` / `latest_freeze_tag` / `changed_since_freeze`, policy file hash, environment, tester, `executed_via` (only when an MCP client started the run: `mcp:<client> <version> session <id>`; absent for a run the tester started directly), start/end (UTC), tool version, steps, setup, deviations, traceability |
 | `report.html` | self-contained, printable report (inline CSS, content-security-policy, no external assets): header, traceability matrix, steps, setup steps, deviations, hash of `evidence.json` |
 | `captures/<n>-<step>.json` | request (method, URL, masked headers, body up to 64 KiB) and response (headers, body up to 256 KiB) of each automated step, secrets masked |
 | `log.jsonl` | append-only record of every write (what, who, when) |

@@ -56,6 +56,15 @@ pub fn verdict(ev: &Evidence) -> VerdictVm {
             format!("INCOMPLETE: {} manual pending", ev.pending()),
             Tone::Warn,
         )
+    } else if ev.verdict() != "pass" {
+        // Untested requirements or a `--folder` run (RIGEL-AUDIT-026).
+        let n = ev.untested().len();
+        let label = if n > 0 {
+            format!("INCOMPLETE: {n} requirement(s) untested")
+        } else {
+            "INCOMPLETE: partial run".to_owned()
+        };
+        (label, Tone::Warn)
     } else {
         ("PASS".to_owned(), Tone::Ok)
     };

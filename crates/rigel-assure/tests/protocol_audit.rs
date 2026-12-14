@@ -4,8 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use rigel_assure::protocol::{
-    ProtocolOptions, REPORT_FILE, SUMS_FILE, StepResult, run_protocol, verify,
+    EVIDENCE_FILE, ProtocolOptions, REPORT_FILE, SUMS_FILE, StepResult, run_protocol, verify,
 };
+use serde_json::Value;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -73,6 +74,10 @@ fn opts(root: &Path, out: PathBuf) -> ProtocolOptions {
     o
 }
 
+fn json(dir: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(dir.join(EVIDENCE_FILE)).unwrap()).unwrap()
+}
+
 /// RIGEL-AUDIT-024: deleting a capture together with its manifest line must not verify.
 #[tokio::test]
 async fn capture_deleted_with_its_manifest_line_is_missing() {
@@ -131,4 +136,49 @@ async fn step_without_a_check_is_a_deviation() {
     assert!(!r.evidence.ok());
     let html = std::fs::read_to_string(out.join(REPORT_FILE)).unwrap();
     assert!(!html.contains("NO DEVIATIONS"));
+}
+
+/// RIGEL-AUDIT-026: a `--folder` run records its scope and is not "NO DEVIATIONS" while a
+/// requirement is untested.
+#[tokio::test]
+async fn scoped_run_records_scope_and_is_incomplete() {
+    let s = server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    project(&root, &s.uri());
+    let out = tmp.path().join("ev");
+    let mut o = opts(&root, out.clone());
+    o.folder = Some("a".into());
+    let r = run_protocol(o).await.unwrap();
+    // Nothing deviated, but REQ-2 was not tested by this run.
+    assert!(
+        r.evidence.deviations.is_empty(),
+        "{:?}",
+        r.evidence.deviations
+    );
+    let v = json(&out);
+    assert_eq!(v["scope"], "a", "{v}");
+    let html = std::fs::read_to_string(out.join(REPORT_FILE)).unwrap();
+    assert!(
+        !html.contains("NO DEVIATIONS"),
+        "partial run shown as a pass"
+    );
+    assert!(html.contains("INCOMPLETE") && html.contains("REQ-2"));
+    assert!(html.contains("Scope"));
+}
+
+/// RIGEL-AUDIT-026: an untested requirement in a full run is not a complete pass either.
+#[tokio::test]
+async fn untested_requirement_is_incomplete() {
+    let s = server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    project(&root, &s.uri());
+    std::fs::remove_file(root.join("b/02-ok.req.toml")).unwrap();
+    let out = tmp.path().join("ev");
+    let r = run_protocol(opts(&root, out.clone())).await.unwrap();
+    assert!(r.evidence.deviations.is_empty());
+    let html = std::fs::read_to_string(out.join(REPORT_FILE)).unwrap();
+    assert!(!html.contains("NO DEVIATIONS"));
+    assert!(html.contains("INCOMPLETE"));
 }

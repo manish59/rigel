@@ -258,6 +258,10 @@ pub struct Evidence {
     /// `mcp:claude-code 2.1 session 3f9a...` (the MCP client from the handshake).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub executed_via: Option<String>,
+    /// The `--folder` the run was limited to (only items below it were steps); absent for a
+    /// run of the whole protocol (RIGEL-AUDIT-026).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
     /// Start (UTC, RFC 3339).
     pub started: String,
     /// End (UTC, RFC 3339).
@@ -419,6 +423,66 @@ impl Evidence {
             .iter()
             .filter(|s| s.result == StepResult::Pending)
             .count()
+    }
+
+    /// Requirements no step of this run verifies (a `--folder` run, or a requirement without
+    /// a test): the run does not show that they are met (RIGEL-AUDIT-026).
+    pub fn untested(&self) -> Vec<&str> {
+        self.traceability
+            .iter()
+            .filter(|t| t.status == "untested")
+            .map(|t| t.requirement.as_str())
+            .collect()
+    }
+
+    /// `fail` (a deviation), `incomplete` (manual steps pending, requirements untested or a
+    /// `--folder` run) or `pass`. A dry run is never evidence, whatever its verdict.
+    pub fn verdict(&self) -> &'static str {
+        if !self.ok() {
+            "fail"
+        } else if self.pending() > 0 || !self.untested().is_empty() || self.scope.is_some() {
+            "incomplete"
+        } else {
+            "pass"
+        }
+    }
+
+    /// The verdict in words: `DEVIATIONS FOUND (n)`, `INCOMPLETE: ...` parts, or
+    /// `NO DEVIATIONS`.
+    pub fn verdict_text(&self) -> String {
+        let mut parts = Vec::new();
+        if !self.ok() {
+            parts.push(format!("DEVIATIONS FOUND ({})", self.deviations.len()));
+        }
+        if self.pending() > 0 {
+            parts.push(format!(
+                "INCOMPLETE: {} manual step(s) pending",
+                self.pending()
+            ));
+        }
+        let untested = self.untested();
+        if !untested.is_empty() {
+            parts.push(format!(
+                "INCOMPLETE: requirement(s) not tested by this run: {}",
+                untested.join(", ")
+            ));
+        }
+        if let Some(f) = &self.scope {
+            parts.push(format!("INCOMPLETE: partial run, only items below `{f}`"));
+        }
+        if parts.is_empty() {
+            "NO DEVIATIONS".to_owned()
+        } else {
+            parts.join(" / ")
+        }
+    }
+
+    /// `whole protocol`, or `partial: only items below <folder>`.
+    pub fn scope_text(&self) -> String {
+        match &self.scope {
+            None => "whole protocol".to_owned(),
+            Some(f) => format!("partial: only items below `{f}`"),
+        }
     }
 }
 
@@ -1155,6 +1219,12 @@ pub async fn run_protocol(o: ProtocolOptions) -> Result<ProtocolRun, String> {
         environment: p.env_name.clone(),
         tester: o.tester.clone(),
         executed_via: o.executed_via.clone(),
+        scope: o
+            .folder
+            .as_deref()
+            .map(|f| f.trim_matches('/'))
+            .filter(|f| !f.is_empty())
+            .map(str::to_owned),
         started: p.started.clone(),
         ended: ended.clone(),
         tool_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -2154,6 +2224,38 @@ mod tests {
         assert!(pos("a.req.toml") < pos("b.req.toml"));
         assert!(pos("b.req.toml") < pos("c.req.toml"));
         assert!(pos("c.req.toml") < pos("n.req.toml"));
+    }
+
+    /// RIGEL-AUDIT-026: untested requirements and `--folder` runs are never a pass.
+    #[test]
+    fn verdict_is_incomplete_for_untested_or_partial_runs() {
+        let mut ev: Evidence = serde_json::from_value(serde_json::json!({
+            "schema": 1, "protocol": "p", "commit": null, "clean_tree": true, "dry_run": false,
+            "environment": null, "tester": "t", "started": "s", "ended": "e",
+            "tool_version": "v",
+            "requirements": [{"id": "REQ-001", "text": "r", "risk": "low"},
+                             {"id": "REQ-002", "text": "r", "risk": "low"}],
+            "steps": [{"path": "a.req.toml", "name": "a", "kind": "http",
+                       "verifies": ["REQ-001"], "result": "pass", "actual": "ok"}],
+            "deviations": [], "traceability": []
+        }))
+        .unwrap();
+        ev.refresh();
+        assert_eq!(ev.untested(), ["REQ-002"]);
+        assert_eq!(ev.verdict(), "incomplete");
+        assert!(ev.verdict_text().contains("REQ-002"));
+        ev.requirements.pop();
+        ev.refresh();
+        assert_eq!(ev.verdict(), "pass");
+        assert_eq!(ev.verdict_text(), "NO DEVIATIONS");
+        ev.scope = Some("a".into());
+        assert_eq!(ev.verdict(), "incomplete");
+        assert!(ev.verdict_text().contains("partial run"));
+        // Old evidence without the field still reads, as a whole-protocol run.
+        let v = serde_json::to_value(&ev).unwrap();
+        assert_eq!(v["scope"], "a");
+        ev.scope = None;
+        assert!(serde_json::to_value(&ev).unwrap().get("scope").is_none());
     }
 
     #[test]
