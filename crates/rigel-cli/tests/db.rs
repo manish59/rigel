@@ -245,3 +245,50 @@ fn connection_outside_its_environments_is_refused() {
         "{all}"
     );
 }
+
+/// RIGEL-AUDIT-084: a host policy does not refuse every db item at preflight. A db item has
+/// no URL; the host it reaches is checked when the connection opens.
+#[test]
+fn host_policy_checks_db_items_at_connect_not_preflight() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = setup(dir.path());
+    std::fs::write(
+        dir.path().join("connections/databases/local.toml"),
+        "kind = \"sqlite\"\ndatabase = \":memory:\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("q.req.toml"),
+        "name = \"q\"\nkind = \"db\"\n[db]\nconnection = \"local\"\nsql = \"SELECT 1 AS one\"\n",
+    )
+    .unwrap();
+    let policy = dir.path().join("org-policy.toml");
+    std::fs::write(
+        &policy,
+        "version = 1\n[[rule]]\nid = \"hosts\"\nallow_hosts = [\"api.example.com\"]\n",
+    )
+    .unwrap();
+    let o = rigel(&["run", &c, "--policy", policy.to_str().unwrap()]);
+    let all = format!("{}{}", out(&o), String::from_utf8_lossy(&o.stderr));
+    assert!(o.status.success(), "{all}");
+    assert!(!all.contains("could not be determined"), "{all}");
+
+    // The host is still checked when the connection opens.
+    std::fs::write(
+        dir.path().join("connections/databases/remote.toml"),
+        "kind = \"postgres\"\nhost = \"db.blocked.invalid\"\nport = 5432\ndatabase = \"x\"\nuser = \"u\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("q.req.toml"),
+        "name = \"q\"\nkind = \"db\"\n[db]\nconnection = \"remote\"\nsql = \"SELECT 1\"\n",
+    )
+    .unwrap();
+    let o = rigel(&["run", &c, "--policy", policy.to_str().unwrap()]);
+    let all = format!("{}{}", out(&o), String::from_utf8_lossy(&o.stderr));
+    assert!(!o.status.success(), "{all}");
+    assert!(
+        all.contains("db.blocked.invalid") && all.contains("org/hosts"),
+        "{all}"
+    );
+}

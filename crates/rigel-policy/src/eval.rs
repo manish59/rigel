@@ -131,10 +131,12 @@ impl<'a> SendContext<'a> {
         c
     }
 
-    /// Like [`new`](Self::new) for a URL that may still hold `{{variables}}`.
+    /// Like [`new`](Self::new) for a URL that may still hold `{{variables}}`, or none at all
+    /// (a database, Kafka or other item whose host comes from a connection file and is
+    /// checked when the connection opens, RIGEL-AUDIT-084).
     pub fn preflight(method: &'a str, url: &'a str) -> Self {
         let mut c = Self::new(method, url);
-        c.host_deferred = c.target.is_none() && url.contains("{{");
+        c.host_deferred = c.target.is_none() && (url.contains("{{") || url.trim().is_empty());
         c
     }
 
@@ -820,6 +822,17 @@ mod tests {
         let p2 =
             pol("[[rule]]\nid=\"c\"\nconfirm=true\n[[rule]]\nid=\"d\"\ndeny_methods=[\"POST\"]");
         assert!(denied(&send(&p2, None, "POST", "https://h/")));
+    }
+
+    #[test]
+    fn url_less_items_defer_their_host_check() {
+        // RIGEL-AUDIT-084: a db/Kafka item has no URL; its host is checked at connect.
+        let p = pol("[[rule]]\nid=\"r\"\nallow_hosts=[\"api.example.com\"]");
+        let c = SendContext::preflight("QUERY", "");
+        assert!(c.host_deferred);
+        assert_eq!(p.evaluate_send(&c), Decision::Allow);
+        // A real send with no host is still refused.
+        assert!(denied(&p.evaluate_send(&SendContext::new("GET", ""))));
     }
 
     #[test]
