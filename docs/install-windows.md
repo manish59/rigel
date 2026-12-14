@@ -141,6 +141,10 @@ referenced by the collection or in an external provider (`vault://`, `aws-sm://`
   afterwards.
 - No native Windows on ARM build yet (x86_64 emulation works).
 - Proxy auto-configuration (PAC/WPAD) is not followed (see Network).
+- Text can look thin at 100% display scaling: Rigel draws text with grayscale smoothing, not
+  ClearType. Make it larger with **Ctrl+Shift+=** (UI scale up; Ctrl+Shift+− to go back, or
+  "UI scale up" in the command palette) and **Settings → Appearance → Editor font size**.
+  About 150% UI and 115% editor reads well; both are remembered.
 
 Report problems with "Report a problem…" in the app (it fills in a GitHub issue you review
 first, nothing is sent by the app itself).
