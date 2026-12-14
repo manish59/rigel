@@ -787,6 +787,32 @@ mod tests {
         assert_eq!(send(&p, None, "GET", "https://8.8.8.8/"), Decision::Allow);
     }
 
+    /// Non-HTTP schemes leave an IPv4 literal unparsed (`url` gives `Host::Domain`), so the
+    /// address rules used to see a name: `tcp://10.0.0.5` passed `no_private_networks`.
+    #[test]
+    fn ipv4_literals_of_any_scheme_are_addresses() {
+        let p = pol("[[rule]]\nid=\"np\"\nno_private_networks=true");
+        let d = pol("[[rule]]\nid=\"d\"\ndeny_cidrs=[\"10.0.0.0/8\"]");
+        for u in [
+            "tcp://10.0.0.5:22/",
+            "postgres://10.0.0.5:5432/db",
+            "redis://127.0.0.1:6379",
+            "tcp://127.1:22/",
+            "amqp://0x7f.0.0.1/",
+        ] {
+            assert!(
+                denied(&send(&p, None, "GET", u)),
+                "no_private_networks: {u}"
+            );
+        }
+        assert!(denied(&send(&d, None, "GET", "tcp://10.0.0.5:22/")));
+        assert_eq!(
+            send(&p, None, "GET", "tcp://db.example.com:5432/"),
+            Decision::Allow
+        );
+        assert_eq!(send(&p, None, "GET", "tcp://8.8.8.8:53/"), Decision::Allow);
+    }
+
     #[test]
     fn require_tls_and_flags() {
         let p = pol(

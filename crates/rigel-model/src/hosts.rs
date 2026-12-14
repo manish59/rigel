@@ -159,6 +159,19 @@ pub fn check_host_key(key: &str) -> Result<(), String> {
             "`{k}` is not a host name (letters, digits, `-` and `.` only)"
         ));
     }
+    // The URL standard reads a host whose last label is a number as an IPv4 address, and so
+    // do resolvers: such a key would alias an address, which a policy would then judge by
+    // the address in the key instead of the one dialed.
+    let last = body.rsplit('.').next().unwrap_or(body);
+    let hex = last
+        .strip_prefix("0x")
+        .or_else(|| last.strip_prefix("0X"))
+        .is_some_and(|h| h.chars().all(|c| c.is_ascii_hexdigit()));
+    if hex || last.chars().all(|c| c.is_ascii_digit()) {
+        return Err(format!(
+            "`{k}` is an IP address; aliases map host names, not addresses"
+        ));
+    }
     Ok(())
 }
 
@@ -399,6 +412,24 @@ impl UnresolvableHost {
 
 #[cfg(test)]
 mod tests {
+
+    /// An IPv4-shaped key would let a policy judge the alias by an address it never dials.
+    #[test]
+    fn ip_address_keys_are_refused() {
+        for k in ["203.0.113.5", "127.1", "a.0x7f", "10.0.0.5", "1"] {
+            assert!(check_host_key(k).is_err(), "{k}");
+        }
+        for k in [
+            "api.example",
+            "v1.api.example",
+            "db-1.internal",
+            "*.svc.local",
+            "x1",
+        ] {
+            assert!(check_host_key(k).is_ok(), "{k}");
+        }
+    }
+
     use super::*;
 
     fn aliases() -> HostAliases {
