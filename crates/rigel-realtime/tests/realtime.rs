@@ -471,6 +471,70 @@ async fn sse_rejects_wrong_status_and_content_type_and_no_reconnect() {
     assert!(st.next().await.unwrap().is_none());
 }
 
+/// RIGEL-AUDIT-097: an SSE stream follows a redirect only within the origin the policy
+/// judged (same scheme, host and port); a redirect to another origin is not followed, so
+/// that origin is never contacted, and the stream reports the redirect as its error.
+#[tokio::test]
+async fn sse_follows_redirects_only_within_its_origin() {
+    let (other, other_port) = listener().await;
+    let contacted = Arc::new(Mutex::new(0u32));
+    let contacted2 = contacted.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut s, _) = other.accept().await.unwrap();
+            let _ = read_request(&mut s).await;
+            *contacted2.lock().unwrap() += 1;
+            s.write_all(SSE_HEAD.as_bytes()).await.unwrap();
+            s.write_all(b"data: elsewhere\n\n").await.unwrap();
+        }
+    });
+    let (l, port) = listener().await;
+    tokio::spawn(async move {
+        loop {
+            let (mut s, _) = l.accept().await.unwrap();
+            let req = read_request(&mut s).await;
+            let resp = if req.starts_with("GET /away ") {
+                format!(
+                    "HTTP/1.1 302 Found\r\nlocation: http://127.0.0.1:{other_port}/events\r\n\
+                     content-length: 0\r\nconnection: close\r\n\r\n"
+                )
+            } else if req.starts_with("GET /moved ") {
+                "HTTP/1.1 302 Found\r\nlocation: /events\r\ncontent-length: 0\r\n\
+                 connection: close\r\n\r\n"
+                    .to_owned()
+            } else {
+                format!("{SSE_HEAD}data: here\n\n")
+            };
+            s.write_all(resp.as_bytes()).await.unwrap();
+        }
+    });
+    let no_reconnect = || SseOptions {
+        reconnect: false,
+        ..Default::default()
+    };
+    // Same origin: followed.
+    let mut st = SseStream::new(&format!("http://127.0.0.1:{port}/moved"), no_reconnect()).unwrap();
+    match tokio::time::timeout(T, st.next()).await.unwrap().unwrap() {
+        Some(SseItem::Event(e)) => assert_eq!(e.data, "here"),
+        o => panic!("{o:?}"),
+    }
+    // Another origin: not followed, said so, and not retried (reconnect on).
+    let mut st = SseStream::new(
+        &format!("http://127.0.0.1:{port}/away"),
+        SseOptions::default(),
+    )
+    .unwrap();
+    let r = tokio::time::timeout(T, st.next()).await.unwrap();
+    let e = r.expect_err("followed").to_string();
+    assert!(e.contains("redirect to another origin"), "{e}");
+    assert_eq!(st.reconnects(), 0);
+    assert_eq!(
+        *contacted.lock().unwrap(),
+        0,
+        "the other origin was contacted"
+    );
+}
+
 // ---------------------------------------------------------------- Socket.IO
 
 #[tokio::test]

@@ -259,7 +259,22 @@ pub struct SseStream {
 impl SseStream {
     /// Build a stream; no I/O happens until [`SseStream::next`].
     pub fn new(url: &str, opts: SseOptions) -> Result<Self> {
+        // Redirects are followed only within the origin the caller's policy judged (same
+        // scheme, host and port); one to another origin ends the stream with an error, so a
+        // server cannot send it to a host the policy refuses (RIGEL-AUDIT-097).
+        let same_origin = reqwest::redirect::Policy::custom(|attempt| {
+            let first = attempt.previous().first().map(reqwest::Url::origin);
+            if attempt.previous().len() > 10 {
+                attempt.error("too many redirects")
+            } else if first.is_some_and(|o| o == attempt.url().origin()) {
+                attempt.follow()
+            } else {
+                let to = attempt.url().origin().ascii_serialization();
+                attempt.error(format!("redirect to another origin ({to}) is not followed"))
+            }
+        });
         let client = reqwest::Client::builder()
+            .redirect(same_origin)
             .danger_accept_invalid_certs(opts.insecure)
             .connect_timeout(opts.connect_timeout)
             .no_gzip()
@@ -308,7 +323,17 @@ impl SseStream {
         let resp = tokio::time::timeout(self.opts.connect_timeout, rb.send())
             .await
             .map_err(|_| RealtimeError::Transport("SSE connect failed: timed out".into()))?
-            .map_err(|e| RealtimeError::Transport(format!("SSE connect failed: {e}")))?;
+            .map_err(|e| {
+                // A refused redirect (RIGEL-AUDIT-097) says why, and is not retried: the
+                // server would only redirect again.
+                if e.is_redirect() {
+                    let why = std::error::Error::source(&e)
+                        .map_or_else(|| e.to_string(), std::string::ToString::to_string);
+                    RealtimeError::Invalid(format!("SSE connect failed: {why}"))
+                } else {
+                    RealtimeError::Transport(format!("SSE connect failed: {e}"))
+                }
+            })?;
         let status = resp.status();
         if status.as_u16() == 204 {
             return Err(RealtimeError::Closed);

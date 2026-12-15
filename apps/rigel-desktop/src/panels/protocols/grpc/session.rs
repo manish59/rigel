@@ -44,7 +44,7 @@ pub async fn load(plan: Plan) -> Result<Loaded, String> {
     } else {
         format!("https://{}", plan.addr)
     };
-    crate::panels::safety::connect::check_url("grpc", &url).await?;
+    crate::panels::safety::connect::check_url("grpc", &url, !plan.insecure).await?;
     let opts = ConnectOptions {
         insecure: plan.insecure,
         plaintext: plan.plaintext,
@@ -182,6 +182,33 @@ mod policy_tests {
                 e.contains("refused by policy") && e.contains("127.0.0.1:1"),
                 "{addr}: {e}"
             );
+        }
+    }
+
+    /// RIGEL-AUDIT-098: TLS without certificate checks is refused by `forbid_insecure_tls`
+    /// before the channel opens; verified TLS is not refused by that rule.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn insecure_grpc_channels_follow_forbid_insecure_tls() {
+        use super::super::model::{Form, Security};
+        let _ws = address_rules("forbid_insecure_tls = true\n");
+        let load_with = |security| {
+            let form = Form {
+                addr: "127.0.0.1:1".into(),
+                security,
+                ..Default::default()
+            };
+            tokio::time::timeout(Duration::from_secs(30), load(form.plan().unwrap()))
+        };
+        let e = match load_with(Security::TlsInsecure).await.expect("load ended") {
+            Err(e) => e,
+            Ok(_) => panic!("connected"),
+        };
+        assert!(
+            e.contains("refused by policy") && e.contains("verify_tls = false"),
+            "{e}"
+        );
+        if let Err(e) = load_with(Security::Tls).await.expect("load ended") {
+            assert!(!e.contains("refused by policy"), "verified TLS: {e}");
         }
     }
 

@@ -475,7 +475,7 @@ async fn check_policy(
         })
         .and_then(crate::cmd_send::find_collection_root)
         .unwrap_or_else(|| std::path::PathBuf::from("."));
-    crate::cmd_policy::check_direct_url(&c.policy, &dir, name, url).await
+    crate::cmd_policy::check_direct_url(&c.policy, &dir, name, url, !c.insecure).await
 }
 
 /// Run `rigel sse`.

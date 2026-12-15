@@ -115,8 +115,9 @@ pub fn url_address(url: &str) -> (String, u16) {
 /// GraphQL-WS, gRPC) opens: its `scheme://host:port/` with the URL's own scheme, as
 /// `rigel run` judges these items, so `require_tls` and scheme-pinned host patterns apply;
 /// then the address rules on the host it dials (these windows apply no `[hosts]` aliases
-/// or proxy), on the runtime (RIGEL-AUDIT-095).
-pub async fn check_url(name: &str, url: &str) -> Result<(), String> {
+/// or proxy), on the runtime (RIGEL-AUDIT-095). `verify_tls` is false when the window skips
+/// certificate checks (its insecure option), so `forbid_insecure_tls` applies (RIGEL-AUDIT-098).
+pub async fn check_url(name: &str, url: &str, verify_tls: bool) -> Result<(), String> {
     let (root, trusted) = active().unwrap_or_else(|| (PathBuf::from("."), false));
     let Some(g) = guard_for(&root, trusted)? else {
         return Ok(());
@@ -129,7 +130,12 @@ pub async fn check_url(name: &str, url: &str) -> Result<(), String> {
     } else {
         host.clone()
     };
-    g.check_op("connect", &format!("{scheme}://{shown}:{port}/"))
+    let op = if verify_tls {
+        "connect"
+    } else {
+        "connect-insecure"
+    };
+    g.check_op(op, &format!("{scheme}://{shown}:{port}/"))
         .map_err(|e| format!("connection `{name}` to {host}:{port} refused by policy: {e}"))?;
     let addrs = [(host, port)];
     let dialed = addrs.to_vec();
@@ -154,18 +160,18 @@ pub(crate) mod tests {
     async fn url_connections_are_judged_by_their_scheme() {
         let _ws = address_rules("require_tls = true\n");
         for ok in ["wss://127.0.0.1:1/socket", "https://127.0.0.1:1"] {
-            check_url("rt", ok)
+            check_url("rt", ok, true)
                 .await
                 .unwrap_or_else(|e| panic!("{ok} refused: {e}"));
         }
         for bad in ["ws://127.0.0.1:1/socket", "http://127.0.0.1:1"] {
-            check_url("rt", bad).await.expect_err(bad);
+            check_url("rt", bad, true).await.expect_err(bad);
         }
         let _ws = address_rules("deny_hosts = [\"wss://127.0.0.1:1\"]\n");
-        check_url("rt", "wss://127.0.0.1:1/socket")
+        check_url("rt", "wss://127.0.0.1:1/socket", true)
             .await
             .expect_err("wss:// deny rule");
-        check_url("rt", "https://127.0.0.1:1").await.unwrap();
+        check_url("rt", "https://127.0.0.1:1", true).await.unwrap();
     }
 
     #[test]

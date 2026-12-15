@@ -1103,7 +1103,7 @@ pub(crate) async fn test_table(
                 .ok_or_else(|| format!("cannot read the host and port of `{url}`"))?;
             // An http(s) endpoint is judged with its scheme, as a send to it would be.
             if url.contains("://") {
-                crate::panels::safety::connect::check_url(&kind, &url).await?;
+                crate::panels::safety::connect::check_url(&kind, &url, true).await?;
             } else {
                 crate::panels::safety::connect::check_resolved(&kind, &[target]).await?;
             }

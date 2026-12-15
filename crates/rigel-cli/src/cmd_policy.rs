@@ -274,8 +274,16 @@ pub async fn check_db_connect(
 /// the host rules judge the URL's `scheme://host:port/` (its own scheme, so `require_tls` and
 /// scheme-pinned host patterns apply as to a `rigel run` request), then the address rules
 /// the resolved host. The refusal reads as for a connection named `name`. A URL with no
-/// readable host is judged as a placeholder under `.invalid`.
-pub async fn check_direct_url(opts: &PolicyOpts, dir: &Path, name: &str, url: &str) -> Result<()> {
+/// readable host is judged as a placeholder under `.invalid`. `verify_tls` is false when the
+/// client skips certificate checks (`--insecure`, `-k`), so `forbid_insecure_tls` applies
+/// (RIGEL-AUDIT-098).
+pub async fn check_direct_url(
+    opts: &PolicyOpts,
+    dir: &Path,
+    name: &str,
+    url: &str,
+    verify_tls: bool,
+) -> Result<()> {
     use rigel_engine::single::SendGuard as _;
     let Some(guard) = direct_guard(opts, dir)? else {
         return Ok(());
@@ -293,7 +301,12 @@ pub async fn check_direct_url(opts: &PolicyOpts, dir: &Path, name: &str, url: &s
     }
     for (h, p) in &addrs {
         let target = format!("{scheme}://{}:{p}/", bracket(h));
-        guard.check_op("connect", &target).map_err(|e| {
+        let op = if verify_tls {
+            "connect"
+        } else {
+            "connect-insecure"
+        };
+        guard.check_op(op, &target).map_err(|e| {
             PolicyViolation(format!(
                 "connection `{name}` to {h}:{p} refused by policy: {e}"
             ))

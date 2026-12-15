@@ -60,7 +60,9 @@ async fn run(
         }
     };
     // The policy's host and address rules before the handshake is sent (RIGEL-AUDIT-095).
-    if let Err(e) = crate::panels::safety::connect::check_url(plan.kind.name(), &hs.url).await {
+    if let Err(e) =
+        crate::panels::safety::connect::check_url(plan.kind.name(), &hs.url, !plan.insecure).await
+    {
         state(&ev, ConnState::Failed(e));
         return;
     }
@@ -360,9 +362,15 @@ mod policy_tests {
 
     /// Run one session to its end; the final state.
     async fn outcome(kind: Kind, url: &str) -> ConnState {
+        outcome_with(kind, url, false).await
+    }
+
+    /// [`outcome`], with the window's insecure option (no certificate checks) set or not.
+    async fn outcome_with(kind: Kind, url: &str, insecure: bool) -> ConnState {
         let form = super::super::model::Form {
             kind,
             url: url.into(),
+            insecure,
             ..Default::default()
         };
         let plan = form.plan().unwrap();
@@ -403,6 +411,30 @@ mod policy_tests {
                     "{kind:?}: {e}"
                 ),
                 s => panic!("{kind:?}: {s:?}"),
+            }
+        }
+    }
+
+    /// RIGEL-AUDIT-098: with the insecure option on, `forbid_insecure_tls` refuses every
+    /// kind of session before it connects; with it off the rule does not refuse.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn insecure_sessions_follow_forbid_insecure_tls() {
+        let _ws = address_rules("forbid_insecure_tls = true\n");
+        for (kind, url) in [
+            (Kind::WebSocket, "wss://127.0.0.1:1/socket"),
+            (Kind::SocketIo, "https://127.0.0.1:1"),
+            (Kind::Sse, "https://127.0.0.1:1/events"),
+            (Kind::GraphQl, "wss://127.0.0.1:1/graphql"),
+        ] {
+            match outcome_with(kind, url, true).await {
+                ConnState::Failed(e) => assert!(
+                    e.contains("refused by policy") && e.contains("verify_tls = false"),
+                    "{kind:?}: {e}"
+                ),
+                s => panic!("{kind:?}: {s:?}"),
+            }
+            if let ConnState::Failed(e) = outcome_with(kind, url, false).await {
+                assert!(!e.contains("refused by policy"), "{kind:?} checked: {e}");
             }
         }
     }

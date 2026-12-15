@@ -397,3 +397,49 @@ async fn socketio_and_sse_are_refused_before_the_server_is_contacted() {
         "the refused server was contacted"
     );
 }
+
+/// RIGEL-AUDIT-098: `forbid_insecure_tls` refuses `rigel grpc --insecure`, `rigel ws -k` and
+/// `rigel sse -k` before anything is dialed, as it refuses a request with `verify_tls = false`;
+/// the same commands with certificate checks on are not refused by that rule.
+#[test]
+fn forbid_insecure_tls_refuses_skipped_certificate_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let policy = write_policy(
+        dir.path(),
+        "version = 1\n[[rule]]\nid = \"tls\"\nforbid_insecure_tls = true\n",
+    );
+    let cases: [(&[&str], &str); 3] = [
+        (
+            &["grpc", "list", "--insecure", "grpc.blocked.invalid:50051"],
+            "connection `grpc` to grpc.blocked.invalid:50051 refused by policy",
+        ),
+        (
+            &["ws", "-k", "wss://ws.blocked.invalid/"],
+            "connection `ws` to ws.blocked.invalid:443 refused by policy",
+        ),
+        (
+            &[
+                "sse",
+                "-k",
+                "https://sse.blocked.invalid/e",
+                "--no-reconnect",
+            ],
+            "connection `sse` to sse.blocked.invalid:443 refused by policy",
+        ),
+    ];
+    for (args, want) in cases {
+        let o = rigel_in(dir.path())
+            .args(args)
+            .args(["--policy", &policy])
+            .output()
+            .unwrap();
+        assert_refused(&o, want, "verify_tls = false is forbidden");
+    }
+    // Certificate checks on: the rule does not refuse (the `.invalid` host then fails to
+    // resolve, which is not a policy refusal).
+    let o = rigel_in(dir.path())
+        .args(["ws", "wss://ws.blocked.invalid/", "--policy", &policy])
+        .output()
+        .unwrap();
+    assert!(!all(&o).contains("refused by policy"), "{}", all(&o));
+}
