@@ -129,12 +129,10 @@ shop/                                ← project = one app = one git repo
 
 ## 5. Status
 
-- **Released:** v0.9.0-beta.1 (2026-12-04).
-- **Ready to tag:** v0.9.0-beta.2: everything above is merged on main; full suite 3,308
-  passed, 0 failed; fmt and clippy clean; installed locally (app and CLI). Release notes:
-  `docs/release/0.9.0-beta.2.md`.
-- **Before the tag:** owner's manual check (`docs/qa/manual-beta2.md`, including P1–P9 for
-  projects and environments) and a Windows check.
+- **Released:** v0.9.0-beta.1 (2026-12-04), v0.9.0-beta.2 (2026-12-10), v0.9.0-beta.3
+  (2026-12-14, the pre-1.0 security audit; notes `docs/release/0.9.0-beta.3.md`).
+- **Before 1.0:** the owner verifies every feature on Windows, macOS and Linux; open audit
+  items are tracked in `docs/audits/1.0/STATUS.md`.
 - **Scorecard** (`python3 -I scripts/feature_report.py`): 327 catalogued features, about 79%
   of the 1.0 scope done, 12% partial, 9% left; most of what is left is server and
   enterprise work, which is paused.

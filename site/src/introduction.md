@@ -11,7 +11,7 @@ A response code says little about whether a feature works. Did the row land in t
 Did the event reach Kafka? Did the app send the verification email? Rigel checks all of these
 in **one flow**, from the same files, in the app or in CI.
 
-> **Beta.** The latest published release is 0.9.0-beta.2. It works and is tested, but expect rough edges
+> **Beta.** The latest published release is 0.9.0-beta.3. It works and is tested, but expect rough edges
 > and some breaking changes before 1.0. [Report a problem](https://github.com/manish59/rigel/issues).
 
 ## What you can do with it
