@@ -322,3 +322,62 @@ fn the_tree_lists_every_collection_and_opens_a_request_of_another(cx: &mut TestA
         })
     });
 }
+
+/// Two projects used, the app restarted: the project open at quit opens again, and the
+/// other one can still be opened from the recent projects (user report, 2026-12-14).
+#[gpui::test]
+fn after_a_restart_the_other_project_still_opens(cx: &mut TestAppContext) {
+    let (a, a_orders, _) = shop();
+    let b = tempfile::tempdir().unwrap().keep();
+    rigel_model::project::create_project(&b, "Billing").unwrap();
+    let b_coll = b.join("collections").join("invoices");
+    std::fs::create_dir_all(&b_coll).unwrap();
+    std::fs::write(b_coll.join("rigel.toml"), "name = \"invoices\"\n").unwrap();
+    let b_coll = rigel_model::portable::canonicalize(&b_coll).unwrap();
+    let _ = std::fs::remove_file(crate::model::settings_path());
+
+    // First run: A, then B.
+    let (view, vcx) = open_view(cx, |window, cx| AppView::new(window, cx, None, false));
+    open_project(&view, vcx, &a_orders, 2);
+    open_project(&view, vcx, &b_coll, 1);
+    let recents = view.read_with(vcx, |v, _| v.settings.recent_projects.clone());
+    assert_eq!(recents.len(), 2, "both projects are recent: {recents:?}");
+
+    // Restart: a new window reads the saved settings and reopens B.
+    let (view, vcx) = open_view(cx, |window, cx| AppView::new(window, cx, None, false));
+    vcx.update(|window, app| view.update(app, |v, cx| v.restore_last_project(window, cx)));
+    let b_root = rigel_model::portable::canonicalize(&b).unwrap();
+    wait_until(vcx, "B reopened", |c| {
+        view.read_with(c, |v, _| {
+            v.opening.is_none()
+                && v.ws.as_ref().is_some_and(|w| {
+                    rigel_model::portable::canonicalize(&w.project.project_root)
+                        .ok()
+                        .as_ref()
+                        == Some(&b_root)
+                })
+        })
+    });
+    let recents = view.read_with(vcx, |v, _| v.settings.recent_projects.clone());
+    assert_eq!(
+        recents.len(),
+        2,
+        "both projects still recent after restart: {recents:?}"
+    );
+
+    // Switch to A from the project menu.
+    click(vcx, "proj-switch");
+    click(vcx, "coll-recent-0");
+    let a_root = rigel_model::portable::canonicalize(&a).unwrap();
+    wait_until(vcx, "A opened from the recent projects", |c| {
+        view.read_with(c, |v, _| {
+            v.opening.is_none()
+                && v.ws.as_ref().is_some_and(|w| {
+                    rigel_model::portable::canonicalize(&w.project.project_root)
+                        .ok()
+                        .as_ref()
+                        == Some(&a_root)
+                })
+        })
+    });
+}
