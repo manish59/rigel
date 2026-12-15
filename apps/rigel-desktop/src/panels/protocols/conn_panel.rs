@@ -1101,7 +1101,12 @@ pub(crate) async fn test_table(
                 .rsplit_once(':')
                 .and_then(|(h, p)| Some((h.trim_matches(['[', ']']).to_owned(), p.parse().ok()?)))
                 .ok_or_else(|| format!("cannot read the host and port of `{url}`"))?;
-            crate::panels::safety::connect::check_resolved(&kind, &[target]).await?;
+            // An http(s) endpoint is judged with its scheme, as a send to it would be.
+            if url.contains("://") {
+                crate::panels::safety::connect::check_url(&kind, &url).await?;
+            } else {
+                crate::panels::safety::connect::check_resolved(&kind, &[target]).await?;
+            }
             tokio::time::timeout(
                 std::time::Duration::from_secs(5),
                 tokio::net::TcpStream::connect(&addr),
@@ -1190,5 +1195,29 @@ mod connect_policy_tests {
                 assert!(e.contains("refused by policy"), "{kind} {host}: {e}");
             }
         }
+    }
+
+    /// An http(s) endpoint's Test is judged with its scheme: `require_tls` lets `https`
+    /// through to the (closed) port and refuses `http` (RIGEL-AUDIT-095 review).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn endpoint_tests_are_judged_by_their_scheme() {
+        use crate::panels::safety::connect::tests::address_rules;
+        let _ws = address_rules("require_tls = true\n");
+        let t = |u: &str| {
+            format!("endpoint = \"{u}\"\n")
+                .parse::<toml::Table>()
+                .unwrap()
+        };
+        let e = super::test_table("s3".into(), t("https://127.0.0.1:1"), true)
+            .await
+            .unwrap_err();
+        assert!(
+            !e.contains("refused by policy"),
+            "https endpoint refused: {e}"
+        );
+        let e = super::test_table("s3".into(), t("http://127.0.0.1:1"), true)
+            .await
+            .unwrap_err();
+        assert!(e.contains("refused by policy"), "http endpoint: {e}");
     }
 }

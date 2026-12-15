@@ -111,16 +111,62 @@ pub fn url_address(url: &str) -> (String, u16) {
         .unwrap_or_else(|| ("unreadable-address.invalid".to_owned(), 1))
 }
 
-/// [`check_resolved`] for a URL-addressed connection `name` (WebSocket, Socket.IO, SSE,
-/// GraphQL-WS, gRPC): its host and the address it dials (these windows apply no `[hosts]`
-/// aliases or proxy), on the runtime (RIGEL-AUDIT-095).
+/// The policy before a URL-addressed connection `name` (WebSocket, Socket.IO, SSE,
+/// GraphQL-WS, gRPC) opens: its `scheme://host:port/` with the URL's own scheme, as
+/// `rigel run` judges these items, so `require_tls` and scheme-pinned host patterns apply;
+/// then the address rules on the host it dials (these windows apply no `[hosts]` aliases
+/// or proxy), on the runtime (RIGEL-AUDIT-095).
 pub async fn check_url(name: &str, url: &str) -> Result<(), String> {
-    check_resolved(name, &[url_address(url)]).await
+    let (root, trusted) = active().unwrap_or_else(|| (PathBuf::from("."), false));
+    let Some(g) = guard_for(&root, trusted)? else {
+        return Ok(());
+    };
+    let (host, port) = url_address(url);
+    let scheme =
+        url::Url::parse(url.trim()).map_or_else(|_| "tcp".to_owned(), |u| u.scheme().to_owned());
+    let shown = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.clone()
+    };
+    g.check_op("connect", &format!("{scheme}://{shown}:{port}/"))
+        .map_err(|e| format!("connection `{name}` to {host}:{port} refused by policy: {e}"))?;
+    let addrs = [(host, port)];
+    let dialed = addrs.to_vec();
+    rigel_hubs::endpoints::check_dialed(
+        Some(&*g),
+        name,
+        &addrs,
+        move || Ok(dialed),
+        &Default::default(),
+    )
+    .await
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// URL connections are judged with their own scheme, as `rigel run` judges these items:
+    /// `require_tls` tells `wss`/`https` from `ws`/`http`, and scheme-pinned host patterns
+    /// match (RIGEL-AUDIT-095 review).
+    #[tokio::test]
+    async fn url_connections_are_judged_by_their_scheme() {
+        let _ws = address_rules("require_tls = true\n");
+        for ok in ["wss://127.0.0.1:1/socket", "https://127.0.0.1:1"] {
+            check_url("rt", ok)
+                .await
+                .unwrap_or_else(|e| panic!("{ok} refused: {e}"));
+        }
+        for bad in ["ws://127.0.0.1:1/socket", "http://127.0.0.1:1"] {
+            check_url("rt", bad).await.expect_err(bad);
+        }
+        let _ws = address_rules("deny_hosts = [\"wss://127.0.0.1:1\"]\n");
+        check_url("rt", "wss://127.0.0.1:1/socket")
+            .await
+            .expect_err("wss:// deny rule");
+        check_url("rt", "https://127.0.0.1:1").await.unwrap();
+    }
 
     #[test]
     fn connections_follow_the_workspace_policy() {
