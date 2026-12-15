@@ -110,11 +110,11 @@ fn local_name(q: &str) -> &str {
 }
 
 fn start_element(e: &BytesStart<'_>) -> Result<Xml, SoapError> {
-    let name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+    let name = e.name().as_ref().to_string();
     let mut attrs = Vec::new();
     for a in e.attributes() {
         let a = a.map_err(|e| SoapError::Xml(e.to_string()))?;
-        let key = String::from_utf8_lossy(a.key.as_ref()).into_owned();
+        let key = a.key.as_ref().to_string();
         let val = a
             .normalized_value(quick_xml::XmlVersion::Implicit1_0)
             .map_err(|e| SoapError::Xml(e.to_string()))?
@@ -163,14 +163,12 @@ pub fn parse_xml(input: &str) -> Result<Xml, SoapError> {
             }
             Event::Text(t) => {
                 if let Some(top) = stack.last_mut() {
-                    let s = t.decode().map_err(|e| SoapError::Xml(e.to_string()))?;
-                    top.text.push_str(&s);
+                    top.text.push_str(&t.xml10_content());
                 }
             }
             Event::CData(t) => {
                 if let Some(top) = stack.last_mut() {
-                    let s = t.decode().map_err(|e| SoapError::Xml(e.to_string()))?;
-                    top.text.push_str(&s);
+                    top.text.push_str(&t.xml10_content());
                 }
             }
             Event::GeneralRef(r) => {
@@ -178,12 +176,12 @@ pub fn parse_xml(input: &str) -> Result<Xml, SoapError> {
                     if let Ok(Some(c)) = r.resolve_char_ref() {
                         top.text.push(c);
                     } else {
-                        match &*r {
-                            b"lt" => top.text.push('<'),
-                            b"gt" => top.text.push('>'),
-                            b"amp" => top.text.push('&'),
-                            b"quot" => top.text.push('"'),
-                            b"apos" => top.text.push('\''),
+                        match &*r.xml10_content() {
+                            "lt" => top.text.push('<'),
+                            "gt" => top.text.push('>'),
+                            "amp" => top.text.push('&'),
+                            "quot" => top.text.push('"'),
+                            "apos" => top.text.push('\''),
                             _ => {}
                         }
                     }
