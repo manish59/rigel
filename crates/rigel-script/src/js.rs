@@ -48,20 +48,73 @@ const REQUIRE_LIBS: &str = "lodash, moment, crypto-js, uuid, chai, ajv, tv4, xml
 fn import_hint() -> String {
     format!(
         "ES `import` is not supported in request scripts. Use require(), for example `const uuid = require('uuid')`. \
-         Available libraries: {REQUIRE_LIBS}. For random values use Math.random(), rigel.faker (rigel.faker.int(lo, hi), .string(n), .digits(n), .uuid(), .choice(list)) or {{$randomInt}} / {{$guid}} in request fields."
+         Available libraries: {REQUIRE_LIBS}. For random values use Math.random(), rigel.faker (rigel.faker.int(lo, hi), .string(n), .digits(n), .uuid(), .choice(list)) or {{{{$randomInt}}}} / {{{{$guid}}}} in request fields."
     )
 }
 
-/// True when `code` has an `import` statement (not a dynamic `import(...)` call).
+/// True when `code` has an `import` statement (not a dynamic `import(...)`
+/// call) at the start of a line, outside comments, strings and template literals.
 fn has_import_statement(code: &str) -> bool {
-    code.lines().any(|l| {
-        let l = l.trim_start();
-        l.strip_prefix("import").is_some_and(|rest| {
-            rest.starts_with(|c: char| {
-                c.is_whitespace() || c == '{' || c == '*' || c == '"' || c == '\''
-            })
-        })
-    })
+    #[derive(PartialEq)]
+    enum S {
+        Code,
+        Line,
+        Block,
+        Quote(char),
+    }
+    let mut state = S::Code;
+    let mut line_start = true;
+    let mut chars = code.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        match state {
+            S::Line => {
+                if c == '\n' {
+                    state = S::Code;
+                    line_start = true;
+                }
+            }
+            S::Block => {
+                if c == '*' && chars.peek().is_some_and(|(_, n)| *n == '/') {
+                    chars.next();
+                    state = S::Code;
+                }
+            }
+            S::Quote(q) => {
+                if c == '\\' {
+                    chars.next();
+                } else if c == q || (c == '\n' && q != '`') {
+                    state = S::Code;
+                }
+            }
+            S::Code => {
+                if c == '\n' {
+                    line_start = true;
+                } else if c.is_whitespace() {
+                } else if c == '/' && chars.peek().is_some_and(|(_, n)| *n == '/') {
+                    state = S::Line;
+                } else if c == '/' && chars.peek().is_some_and(|(_, n)| *n == '*') {
+                    chars.next();
+                    state = S::Block;
+                    line_start = false;
+                } else if matches!(c, '"' | '\'' | '`') {
+                    state = S::Quote(c);
+                    line_start = false;
+                } else {
+                    if line_start
+                        && code[i..].strip_prefix("import").is_some_and(|rest| {
+                            rest.starts_with(|c: char| {
+                                c.is_whitespace() || matches!(c, '{' | '*' | '"' | '\'')
+                            })
+                        })
+                    {
+                        return true;
+                    }
+                    line_start = false;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Add the import hint to a script error caused by `import` (a syntax error
@@ -203,7 +256,7 @@ impl ScriptEngine for QuickJsEngine {
                             Err(_) => "job failed".to_string(),
                         };
                         if error.is_none() {
-                            error = Some(msg);
+                            error = Some(explain_error(code, msg));
                         }
                         if fired.load(Ordering::Relaxed) {
                             break;
@@ -225,7 +278,10 @@ impl ScriptEngine for QuickJsEngine {
                 && let Ok(list) = rejections.lock()
                 && let Some((_, msg)) = list.first()
             {
-                error = Some(format!("unhandled promise rejection: {msg}"));
+                error = Some(explain_error(
+                    code,
+                    format!("unhandled promise rejection: {msg}"),
+                ));
             }
             if fired.load(Ordering::Relaxed) {
                 healthy = false;
@@ -693,6 +749,19 @@ mod tests {
         assert!(has_import_statement("import x from 'y'"));
         assert!(!has_import_statement("await import('x')"));
         assert!(!has_import_statement("const importer = 1;"));
+        assert!(!has_import_statement("/*\nimport x\n*/ const y = ;"));
+        assert!(!has_import_statement(
+            "const t = `\nimport x\n`; const y = ;"
+        ));
+        assert!(!has_import_statement("// import x\nconst a = 1;"));
+        assert!(has_import_statement("/* c */\nimport x from 'y'"));
+        {
+            let text = include_str!("prelude.js");
+            assert!(
+                text.contains(REQUIRE_LIBS),
+                "prelude.js library list drifted"
+            );
+        }
     }
 
     #[test]

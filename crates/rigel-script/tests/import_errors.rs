@@ -45,6 +45,10 @@ fn assert_actionable(err: &str) {
         assert!(err.contains(lib), "{lib} missing from: {err}");
     }
     assert!(err.contains("Math.random()"), "{err}");
+    assert!(
+        err.contains("{{$randomInt}}") && err.contains("{{$guid}}"),
+        "{err}"
+    );
     assert!(err.contains("rigel.faker"), "{err}");
 }
 
@@ -57,6 +61,7 @@ fn es_imports_explain_themselves() {
         "import { v4 } from 'uuid'; await 1;",
         "  import * as r from 'random';",
         "const m = await import('uuid');",
+        "import('uuid').then(() => 1);",
     ] {
         let err = error_of(code);
         assert!(
@@ -84,6 +89,15 @@ fn other_syntax_errors_are_untouched() {
     let err = error_of("const x = ;");
     assert!(err.starts_with("SyntaxError"), "{err}");
     assert!(!err.contains("ES `import`"), "{err}");
+    for code in [
+        "/*\nimport x\n*/ const y = ;",
+        "const t = `\nimport x\n`; const y = ;",
+        "// import x\nconst y = ;",
+    ] {
+        let err = error_of(code);
+        assert!(err.starts_with("SyntaxError"), "{code}: {err}");
+        assert!(!err.contains("ES `import`"), "{code}: {err}");
+    }
     // A string that merely mentions import is not a hint trigger.
     let err = error_of("const s = 'import x'; const y = ;");
     assert!(!err.contains("ES `import`"), "{err}");
