@@ -106,10 +106,10 @@ pub fn redact_url(url: &str) -> String {
 /// Whether a Redis URL turns TLS certificate checks off by itself: a `rediss://` URL whose
 /// fragment is `insecure` (redis-rs reads `#insecure` that way), RIGEL-AUDIT-099 review.
 pub fn url_skips_tls_verification(url: &str) -> bool {
-    let u = url.trim();
-    u.get(..9)
-        .is_some_and(|s| s.eq_ignore_ascii_case("rediss://"))
-        && u.rsplit_once('#').is_some_and(|(_, f)| f == "insecure")
+    // Parsed as redis-rs parses it (the `url` crate drops tabs and line breaks anywhere), so
+    // an obfuscated `#in\tsecure` is read the same; an unparseable URL never connects.
+    url::Url::parse(url.trim())
+        .is_ok_and(|u| u.scheme() == "rediss" && u.fragment() == Some("insecure"))
 }
 
 impl RedisConfig {
@@ -802,6 +802,9 @@ mod tests {
         assert!(!url_skips_tls_verification("rediss://h:6380/"));
         assert!(!url_skips_tls_verification("redis://h/#insecure"));
         assert!(!url_skips_tls_verification("rediss://h/#other"));
+        // The URL parser drops tabs and line breaks, as redis-rs sees them.
+        assert!(url_skips_tls_verification("rediss://h:6380/#in\tsecure"));
+        assert!(url_skips_tls_verification("re\ndiss://h/#insecure"));
         let c = RedisConfig {
             url: "rediss://h/".into(),
             insecure: true,

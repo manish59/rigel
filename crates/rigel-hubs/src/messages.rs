@@ -218,7 +218,17 @@ impl MessageHub {
                 kafka_profile_with(&t, &self.root, &interp, ctx.env_name.as_deref())?.weakens_tls()
             }
             "redis" => redis_config(&t)?.skips_tls_verification(),
-            "smtp" => t.get("insecure").and_then(toml::Value::as_bool) == Some(true),
+            // `insecure` matters only with TLS (`security` tls or starttls); a value that
+            // can't be read counts as TLS, so the check fails closed.
+            "smtp" => {
+                t.get("insecure").and_then(toml::Value::as_bool) == Some(true)
+                    && t.get("security")
+                        .and_then(toml::Value::as_str)
+                        .map_or(Some(rigel_messaging::smtp::Security::None), |s| {
+                            rigel_messaging::smtp::Security::parse(s)
+                        })
+                        != Some(rigel_messaging::smtp::Security::None)
+            }
             _ => false,
         };
         if skips_tls {
@@ -1696,8 +1706,6 @@ pub(crate) mod connection_tests {
         }
     }
 
-    /// RIGEL-AUDIT-099: a Kafka connection that turns certificate checks off (`[tls]
-    /// insecure_skip_verify` or a TLS-weakening property) asks the guard before connecting,
     /// RIGEL-AUDIT-099 review: a Redis connection whose `rediss://` URL ends in `#insecure`,
     /// and an SMTP connection with `insecure = true`, ask the guard before connecting; the
     /// same connections with checks on do not. Run from the Kafka test (shared setup).
@@ -1707,10 +1715,25 @@ pub(crate) mod connection_tests {
             ("redis", "url = \"rediss://127.0.0.1:1/\"\n", false),
             (
                 "smtp",
-                "host = \"127.0.0.1\"\nport = 1\ninsecure = true\n",
+                "host = \"127.0.0.1\"\nport = 1\nsecurity = \"starttls\"\ninsecure = true\n",
                 true,
             ),
-            ("smtp", "host = \"127.0.0.1\"\nport = 1\n", false),
+            (
+                "smtp",
+                "host = \"127.0.0.1\"\nport = 1\nsecurity = \"tls\"\ninsecure = true\n",
+                true,
+            ),
+            (
+                "smtp",
+                "host = \"127.0.0.1\"\nport = 1\nsecurity = \"tls\"\n",
+                false,
+            ),
+            // Plain SMTP: no TLS, so `insecure` changes nothing and is not refused.
+            (
+                "smtp",
+                "host = \"127.0.0.1\"\nport = 1\ninsecure = true\n",
+                false,
+            ),
         ];
         for (kind, body, insecure) in cases {
             let dir = tempfile::tempdir().unwrap();
@@ -1732,6 +1755,8 @@ pub(crate) mod connection_tests {
         }
     }
 
+    /// RIGEL-AUDIT-099: a Kafka connection that turns certificate checks off (`[tls]
+    /// insecure_skip_verify` or a TLS-weakening property) asks the guard before connecting,
     /// to subscribe and to publish; one that keeps them on does not.
     #[tokio::test(flavor = "multi_thread")]
     async fn kafka_connections_without_certificate_checks_ask_the_guard() {

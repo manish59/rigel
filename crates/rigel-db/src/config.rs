@@ -438,10 +438,9 @@ impl ConnectionSpec {
         // A Redis store's `rediss://...#insecure` URL turns checks off by itself.
         let redis_url = self.kind == "redis"
             && self.url.as_deref().is_some_and(|u| {
-                let u = u.trim();
-                u.get(..9)
-                    .is_some_and(|s| s.eq_ignore_ascii_case("rediss://"))
-                    && u.rsplit_once('#').is_some_and(|(_, f)| f == "insecure")
+                // As redis-rs parses it: the `url` crate drops tabs and line breaks.
+                url::Url::parse(u.trim())
+                    .is_ok_and(|u| u.scheme() == "rediss" && u.fragment() == Some("insecure"))
             });
         by_tls || redis_url
     }
@@ -587,6 +586,8 @@ mod tests {
         assert!(!spec("postgres", TlsVerify::Full).skips_tls_verification());
         let mut r = ConnectionSpec::new("redis");
         r.url = Some("rediss://h:6380/#insecure".into());
+        assert!(r.skips_tls_verification());
+        r.url = Some("rediss://h:6380/#in\tsecure".into());
         assert!(r.skips_tls_verification());
         r.url = Some("rediss://h:6380/".into());
         assert!(!r.skips_tls_verification());
