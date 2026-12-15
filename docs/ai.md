@@ -340,12 +340,12 @@ What this does not stop:
 - **Scripts in a trusted project.** If you trust the project (`--trust`,
   `--trust-project`), scripts run, and scripts can read every secret variable.
   An agent can write a script with `create_item` and run it with
-  `run_collection`; up to 20 lines of script console output come back to it.
+  `run_collection`; up to 20 lines of script console output per request come back to it.
   A script that prints a secret in a transformed form (for example base64, or
   one character at a time) gets past the masker. Do not trust a project whose
   secrets the agent must not read.
 - **Sending credentials elsewhere.** Without an `allowed_hosts` policy, Rigel
-  only holds saved credentials to the hosts the project used when the session
+  only sends saved credentials to the hosts the project used when the session
   started (see `send_request`). Set `allowed_hosts` for a tighter limit.
 - **Agents with other tools.** These controls cover only calls made through
   Rigel's MCP tools. An agent that can also run shell commands or edit files

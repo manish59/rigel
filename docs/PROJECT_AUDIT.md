@@ -92,7 +92,7 @@ work, not done here.
 ### Works (done and verified)
 
 - **Request engine:** methods, params, headers, all body modes, redirects, timeouts, cookies,
-  decompression, mTLS, custom CAs, variable scopes, secrets never written.
+  decompression, mTLS, custom CAs, variable scopes, secret values never written to project files.
   `crates/rigel-engine/src/{http.rs,net/,vars.rs}`.
 - **Authorization:** 18 schemes verified, many against published vectors (Digest RFC 7616,
   SigV4, JWT, NTLM, Hawk, PKCE). `crates/rigel-engine/src/auth/`.

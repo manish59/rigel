@@ -24,7 +24,6 @@ Most Postman scripts run as they are. These do not behave as in Postman:
   undefined.
 - `pm.response.to.have.jsonBody(path)` takes dot paths only (`items[0].id` does not match).
 
-
 In the app: open a request, the **Scripts** tab, pick *Pre-request* or *Tests*. After you send,
 the **Tests** tab of the response shows each result.
 

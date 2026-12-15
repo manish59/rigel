@@ -40,7 +40,7 @@ features = [
   { id = "vars.scopes", area = "Request engine", name = "Variable scopes + precedence", status = "done", verify = ["unit", "mock", "review"], task = "lead" },
   { id = "vars.dynamic", area = "Request engine", name = "Dynamic variables ($guid, $timestamp, faker set)", status = "done", verify = ["unit", "review"], task = "lead" },
   { id = "vars.extract", area = "Request engine", name = "No-code extract rules ([[extract]]: json, header, regex, status to a variable) applied in send, runner and CLI; Set as variable in the response viewer", status = "done", verify = ["unit", "mock"], task = "ui-parity" },
-  { id = "vars.secrets", area = "Request engine", name = "Secret values never written to project files (kept in an encrypted per-user vault)", status = "done", verify = ["unit", "review"], task = "lead" },
+  { id = "vars.secrets", area = "Request engine", name = "Secret values never written to project files (kept in an encrypted per-project vault in the user data folder)", status = "done", verify = ["unit", "review"], task = "lead" },
   { id = "proj.file", area = "Request engine", name = "Projects (ADR 0030): rigel-project.toml with an id and the selected environment; collections share environments/ and connections/; one layout: a collection outside a project is refused (rigel new project, desktop 'Create project here')", status = "done", verify = ["unit", "mock"], task = "projects-envs" },
   { id = "proj.local-overlay", area = "Request engine", name = "Personal values: environments/.local/<env>.toml overlays its environment, git-ignored, never written by a save", status = "done", verify = ["unit"], task = "projects-envs" },
   { id = "vars.environments-only", area = "Request engine", name = "Variables are run values > data > environment; no collection variables or globals; pm.environment/collectionVariables/globals set run values (the last two are Postman aliases)", status = "done", verify = ["unit", "mock"], task = "projects-envs" },
@@ -623,7 +623,7 @@ note = "OpenAPI 3.0/3.1 + Swagger 2, multi-file $ref, schema example generator"
 [tasks.import-export]
 model = "sonnet-5.5"
 tokens = 192208
-note = "HAR/Insomnia/Bruno/Postman-env import; Postman v2.1 + HAR export; Rigel -> Postman -> Rigel round trip exact (Postman collection variables become environment values and are not exported back)"
+note = "HAR/Insomnia/Bruno/Postman-env import; Postman v2.1 + HAR export; a Postman collection round-trips unchanged; Rigel-only parts (Python scripts, timeouts, environments) are dropped with a warning; Postman collection variables become environment values and are not exported back"
 
 [tasks.codegen]
 model = "sonnet-5.5"
