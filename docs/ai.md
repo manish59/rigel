@@ -65,7 +65,7 @@ HTTP and the bearer token is the only protection (put TLS in front of it). Prefe
 | `update_item` | Replace an existing item file, validated the same way. |
 | `create_cross_test` | Write a cross-service test: a folder of numbered `http` / `db` / `message` / `redis` steps with Python test scripts; `save` passes values to later steps, `expect` checks them. |
 | `create_connection` | Write a connection file (`connections/<family>/<name>.toml`) for a database, broker, object store or log backend, **validated first**: known kind and required fields; literal passwords, tokens and keys, passwords inside URLs and `allow_writes = true` are refused (connections stay read-only; a person makes one writable). Returns the secret names (`*_var`) the user must store. |
-| `test_connection` | Check a connection in an environment without running a statement or sending a message: a database is opened with the stored secrets (connect, log in, ping); brokers, storage and log backends get a TCP reachability check of the addresses in the file (no login). Trusted projects only; the policy's host rules (`allowed_hosts`) apply to both. The database login is also held to the session-start hosts: a connection the agent wrote or pointed elsewhere during the session (`create_connection` with `replace`, `set_env_var db_host=…`) is not opened with the stored password at a new host, nor at a host:port the project used only for HTTP. |
+| `test_connection` | Check a connection in an environment without running a statement or sending a message: a database is opened with the stored secrets (connect, log in, ping); brokers, storage and log backends get a TCP reachability check of the addresses in the file (no login). Trusted projects only; the agent policy's host rules (`allowed_hosts`) apply to both, and so does the governance policy (host and address rules, as the desktop connection Test applies them). The database login is also held to the session-start hosts: a connection the agent wrote or pointed elsewhere during the session (`create_connection` with `replace`, `set_env_var db_host=…`) is not opened with the stored password at a new host, nor at a host:port the project used only for HTTP. |
 | `validate` | The `rigel validate` report for the project or one file/folder. |
 | `run` | Run an item or folder; one compact entry per step: ok, status, what was sent, failing assertions, output lines, end-to-end timeline; plus `what_this_tests` (the plain-English summary). |
 | `summarize` | What a folder or item tests, in plain English (as `rigel summary`): one line per check, `no check` warnings, `custom logic, review the code` for code it does not recognise. |
@@ -372,9 +372,13 @@ off, and review what a run will do before you approve it.
 The agent policy is on top of the project's governance policy, not instead of it: every
 tool that sends or connects (`run`, `run_request`, `run_collection`, `send_request`,
 `test_connection`, `run_protocol`) also applies the governance policy, loaded as `rigel run`
-loads it (`RIGEL_POLICY`, and the project's `.rigel/policy.toml` with
-`RIGEL_TRUST_POLICY_FILES=1`). A run it refuses is refused before anything is sent, and a
-rule that needs confirmation refuses too: an agent cannot confirm it.
+loads it (`RIGEL_POLICY`, and the project's `.rigel/policy.toml` when
+`RIGEL_TRUST_POLICY_FILES=1` or an explicit policy's `[discovery] collection_policy = true`).
+Its rules are checked before anything is sent (for `run_request` and `send_request`, on the
+one request with its real URL, timeout, proxy, TLS and auth), then on every send, redirect hop
+and OAuth token fetch, with its address rules on the address dialed. A rule that needs
+confirmation refuses: an agent cannot confirm it. Not applied: the policy's `[limits]`
+(response-size and timeout caps; the agent policy's own caps apply instead).
 
 Looked up in `<collection>/.rigel/agent-policy.toml`, the project's
 `<project>/.rigel/agent-policy.toml` (next to its governance `policy.toml`) and

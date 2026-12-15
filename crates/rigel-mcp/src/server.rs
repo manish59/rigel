@@ -3080,18 +3080,47 @@ impl RigelMcp {
                 call.decision = format!("deny: {e}");
             })?;
         }
+        // The project's governance policy, as `rigel run` applies it (RIGEL-AUDIT-101): the
+        // request's facts (resolved URL, timeout, proxy, TLS, auth) up front, before the
+        // agent policy may ask anything, then every hop and token fetch through its guard.
+        let trusted = self.inner.cfg.trust_for(root) != Trust::Restricted;
+        let governance = self.governance(root).await?;
+        if let Some(p) = &governance {
+            let proxy = |n: Option<&rigel_model::NetworkSettings>| {
+                n.is_some_and(|n| n.proxy.mode == rigel_model::ProxyMode::Custom)
+            };
+            let facts = rigel_policy::RequestFacts {
+                name: req.name.clone(),
+                method: prepared.method.clone(),
+                url: prepared.url.clone(),
+                timeout_ms: timeout
+                    .map(|t| t.clamp(1, MAX_AGENT_TIMEOUT_MS))
+                    .or(req.settings.timeout_ms),
+                verify_tls: !trusted || req.settings.verify_tls,
+                request_proxy: trusted
+                    && (proxy(c.meta.network.as_ref()) || proxy(req.settings.network.as_ref())),
+                has_auth: !matches!(
+                    eff_auth,
+                    rigel_model::Auth::None | rigel_model::Auth::Inherit
+                ),
+            };
+            crate::protocol::refuse_findings(p, env_arg, &c.meta.name, vec![facts]).map_err(
+                |e| {
+                    call.decision = format!("deny: {e}");
+                    e
+                },
+            )?;
+        }
+        let gov = governance.map(|p| {
+            Arc::new(rigel_policy::PolicyGuard::new(
+                p,
+                env_owned.clone(),
+                Some(c.meta.name.clone()),
+            ))
+        });
+        let gov_dyn: Option<Arc<dyn SendGuard>> = gov.clone().map(|g| g as Arc<dyn SendGuard>);
         let decision = policy.decide_url(env_arg, &prepared.method, &prepared.url);
         self.enforce(peer, call, decision).await?;
-        // The project's governance policy, as `rigel run` applies it (RIGEL-AUDIT-101).
-        let gov = self.governance(root).await?.map(|p| {
-            rigel_policy::PolicyGuard::new(p, env_owned.clone(), Some(c.meta.name.clone()))
-        });
-        if let Some(g) = &gov {
-            g.check(&prepared.method, &prepared.url).map_err(|e| {
-                call.decision = format!("deny: {e}");
-                format!("refused by policy: {e}")
-            })?;
-        }
         let headers: Vec<(String, String)> = prepared
             .headers
             .iter()
@@ -3111,7 +3140,8 @@ impl RigelMcp {
             let d = policy.decide_url(env_arg, "POST", &u);
             self.enforce(peer, call, d).await?;
             if let Some(g) = &gov {
-                g.check("POST", &u).map_err(|e| {
+                // Judged as the policy judges a token fetch (RIGEL-AUDIT-071).
+                g.check_token(&u).map_err(|e| {
                     call.decision = format!("deny: {e}");
                     format!("refused by policy: {e}")
                 })?;
@@ -3134,13 +3164,6 @@ impl RigelMcp {
         if let Some(t) = timeout {
             settings.timeout_ms = Some(t.clamp(1, MAX_AGENT_TIMEOUT_MS));
         }
-        if let Some(g) = gov.as_ref().filter(|_| !settings.verify_tls) {
-            // Certificate checks off: `forbid_insecure_tls` (RIGEL-AUDIT-099, -101).
-            g.check_op("connect-insecure", &prepared.url).map_err(|e| {
-                call.decision = format!("deny: {e}");
-                format!("refused by policy: {e}")
-            })?;
-        }
         // Ask last: after the rate limit and the trust checks have passed.
         if !write_actions.is_empty() {
             let what = if one_off {
@@ -3158,8 +3181,12 @@ impl RigelMcp {
         let token_scope = auth::token_scope(root);
         let first_origin = Origin::of_url(&prepared.url);
         let prepared = {
-            let (resolved, inner, scope) =
-                (resolved.clone(), self.inner.clone(), token_scope.clone());
+            let (resolved, inner, scope, gov_dyn) = (
+                resolved.clone(),
+                self.inner.clone(),
+                token_scope.clone(),
+                gov_dyn.clone(),
+            );
             let mut p = prepared;
             off_thread(move || async move {
                 let ctx = AuthContext {
@@ -3167,8 +3194,9 @@ impl RigelMcp {
                     tokens: &inner.tokens,
                     interactive: false,
                     scope: &scope,
-                    // Auth URLs are held to the session hosts before the send.
-                    guard: None,
+                    // Auth URLs are held to the session hosts before the send; the
+                    // governance policy judges the token fetch itself (RIGEL-AUDIT-101).
+                    guard: gov_dyn.as_ref(),
                 };
                 auth::apply(&resolved, &mut p, &ctx)
                     .await
@@ -3180,7 +3208,7 @@ impl RigelMcp {
         let mut wire = vec![prepared.clone()];
         let hops = HopRules {
             baseline: check_origin.then_some(baseline.as_slice()),
-            governance: gov.as_ref(),
+            governance: gov.as_deref(),
         };
         let env = env_arg;
         let (mut resp, last) = self
@@ -3193,11 +3221,12 @@ impl RigelMcp {
         if resp.status == 401 && same_origin {
             let retry = {
                 let scope = token_scope.clone();
-                let (resolved, inner, last, resp2) = (
+                let (resolved, inner, last, resp2, gov_dyn) = (
                     resolved.clone(),
                     self.inner.clone(),
                     last.clone(),
                     resp.clone(),
+                    gov_dyn.clone(),
                 );
                 off_thread(move || async move {
                     let ctx = AuthContext {
@@ -3205,7 +3234,7 @@ impl RigelMcp {
                         tokens: &inner.tokens,
                         interactive: false,
                         scope: &scope,
-                        guard: None,
+                        guard: gov_dyn.as_ref(),
                     };
                     auth::challenge(&resolved, &last, &resp2, &ctx).await
                 })
@@ -3738,6 +3767,15 @@ impl RigelMcp {
         });
         // The governance policy judges the connection too (RIGEL-AUDIT-101).
         let governance = self.governance(&root).await?;
+        // The TCP probe asks the governance guard on its own, as the desktop connection Test
+        // does (`connect`, judged as GET, then the dialed addresses).
+        let gov_guard: Option<Arc<dyn SendGuard>> = governance.clone().map(|p| {
+            Arc::new(rigel_policy::PolicyGuard::new(
+                p,
+                env_name.clone(),
+                Some(c.meta.name.clone()),
+            )) as Arc<dyn SendGuard>
+        });
         let send_guard = governed(guard.clone(), governance, env_name.clone(), &c.meta.name);
         let t0 = Instant::now();
         let mut out = match place {
@@ -3802,7 +3840,27 @@ impl RigelMcp {
                         // apply (the database branch logs in, so it is held to the
                         // session-start hosts).
                         let url = rigel_hubs::endpoints::connect_url(&h, p);
-                        if let Err(e) = send_guard.check("TCP", &url) {
+                        if let Err(e) = guard.check("TCP", &url) {
+                            call.decision = format!("deny: {e}");
+                            return Err(e);
+                        }
+                        let one = [(h.clone(), p)];
+                        let gov_check = async {
+                            rigel_hubs::endpoints::check_connect(
+                                gov_guard.as_deref(),
+                                &a.name,
+                                &one,
+                            )?;
+                            rigel_hubs::endpoints::check_dialed(
+                                gov_guard.as_deref(),
+                                &a.name,
+                                &one,
+                                || Ok(one.to_vec()),
+                                &Default::default(),
+                            )
+                            .await
+                        };
+                        if let Err(e) = gov_check.await {
                             call.decision = format!("deny: {e}");
                             return Err(e);
                         }

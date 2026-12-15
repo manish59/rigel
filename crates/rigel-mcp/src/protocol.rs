@@ -29,8 +29,11 @@ pub fn load_governance(project: &Path) -> Result<Option<Policy>, String> {
     }
     let explicit = Policy::merge(parts.clone());
     let own = project.join(".rigel").join("policy.toml");
+    // As `rigel run` decides (cmd_policy::load): the flag, or an explicit policy that asks
+    // for project policy files; an explicit policy that forbids them wins.
     let trusted = std::env::var("RIGEL_TRUST_POLICY_FILES")
-        .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"));
+        .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"))
+        || explicit.collection_policy() == Some(true);
     if own.is_file() && explicit.collection_policy() != Some(false) && trusted {
         parts.push(rigel_policy::load_file(&own, Level::Local).map_err(|e| e.to_string())?);
     }
@@ -94,11 +97,27 @@ pub(crate) fn preflight(
     c: &Collection,
     env: Option<&Environment>,
 ) -> Result<(), String> {
+    refuse_findings(
+        policy,
+        env.map(|e| e.name.as_str()),
+        &c.meta.name,
+        rigel_policy::run_facts(c, env, &Default::default()),
+    )
+}
+
+/// [`preflight`] for the requests `requests` (one request sent on its own, with its real
+/// facts: resolved URL, timeout, proxy, auth).
+pub(crate) fn refuse_findings(
+    policy: &Policy,
+    env: Option<&str>,
+    collection: &str,
+    requests: Vec<rigel_policy::RequestFacts>,
+) -> Result<(), String> {
     let ctx = RunContext {
-        environment: env.map(|e| e.name.as_str()),
-        collection: Some(&c.meta.name),
+        environment: env,
+        collection: Some(collection),
         location: Location::Local,
-        requests: rigel_policy::run_facts(c, env, &Default::default()),
+        requests,
     };
     let findings = policy.run_findings(&ctx);
     if findings.is_empty() {
