@@ -43,6 +43,10 @@ impl WinRect {
 /// saved. `screen` must be the screen the window opens on, never another one.
 pub fn fit_main(saved: Option<WinRect>, screen: &WinRect) -> Option<WinRect> {
     let saved = saved.filter(WinRect::finite)?;
+    if !screen.finite() {
+        // A NaN screen size would make clamp(min, max) panic.
+        return None;
+    }
     let w = saved.w.clamp(MIN_MAIN.0.min(screen.w), screen.w);
     let h = saved.h.clamp(MIN_MAIN.1.min(screen.h), screen.h);
     let x = saved
@@ -217,6 +221,23 @@ impl AppView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fit_main_rejects_a_non_finite_screen() {
+        let ok = WinRect {
+            x: 0.0,
+            y: 0.0,
+            w: 800.0,
+            h: 600.0,
+        };
+        let bad = WinRect {
+            x: 0.0,
+            y: 0.0,
+            w: f32::NAN,
+            h: 600.0,
+        };
+        assert!(fit_main(Some(ok), &bad).is_none());
+    }
 
     #[test]
     fn first_launch_fits_small_screens_and_keeps_the_title_bar_visible() {
