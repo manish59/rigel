@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.9.0-beta.3] - Unreleased
+## [0.9.0-beta.3] - 2026-12-14
 
 ### Added
 - Scripts: a global `rigel`, Rigel's own name for the scripting API. It is the same object as
@@ -41,6 +41,19 @@ All notable changes to this project are documented here. The format follows
 - Secret masking covers encoded forms everywhere; Python import machinery closed; MySQL
   `--` comment rule fixed; SSH tunnels refuse bypassing connection strings; install script
   runs only when fully downloaded. Details: `docs/audits/1.0/findings.md`.
+- Policy: `rigel db`, `rigel grpc`, `rigel ws` and `rigel sse` check the policy before they
+  connect, with rules scoped to the environment and collection; the desktop checks gRPC,
+  WebSocket, Socket.IO, SSE and GraphQL subscriptions too. URL connections are judged by
+  their own scheme (`wss://host:443/`), brokers and databases as `tcp://host:port/`.
+- Desktop Kafka: host rules are judged against the configured brokers, not only the address
+  they resolve to.
+- MCP and evidence wording: secret masking is described as best effort, and a signed manual
+  step reads "name as typed; not an electronic signature".
+
+### Known issues
+- Desktop: after a collection folder is copied by hand into another project's folder, that
+  project may not open from the project menu on some machines. Removing the copied folder
+  restores it. Under investigation.
 
 ### Changed (breaking)
 - MCP: every data-changing action an agent starts (HTTP methods other than GET/HEAD/OPTIONS,
