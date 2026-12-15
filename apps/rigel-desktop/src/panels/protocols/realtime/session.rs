@@ -59,6 +59,11 @@ async fn run(
             return;
         }
     };
+    // The policy's host and address rules before the handshake is sent (RIGEL-AUDIT-095).
+    if let Err(e) = crate::panels::safety::connect::check_url(plan.kind.name(), &hs.url).await {
+        state(&ev, ConnState::Failed(e));
+        return;
+    }
     match plan.kind {
         Kind::WebSocket => run_ws(plan, hs, cmds, ev).await,
         Kind::SocketIo => run_sio(plan, hs, cmds, ev).await,
@@ -344,6 +349,87 @@ async fn run_gql(
                     return;
                 }
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+    use crate::panels::safety::connect::tests::{DENY_LOCAL_CIDRS, address_rules};
+
+    /// Run one session to its end; the final state.
+    async fn outcome(kind: Kind, url: &str) -> ConnState {
+        let form = super::super::model::Form {
+            kind,
+            url: url.into(),
+            ..Default::default()
+        };
+        let plan = form.plan().unwrap();
+        let (_tx, rx) = unbounded_channel();
+        let (ev_tx, mut ev_rx) = unbounded_channel();
+        let task = run(plan, VariableScopes::default(), rx, ev_tx);
+        tokio::time::timeout(Duration::from_secs(30), task)
+            .await
+            .expect("session ended");
+        let mut last = ConnState::Idle;
+        while let Ok(e) = ev_rx.try_recv() {
+            if let Ev::State(s) = e {
+                last = s;
+            }
+        }
+        last
+    }
+
+    fn cases(host: &str) -> [(Kind, String); 4] {
+        [
+            (Kind::WebSocket, format!("ws://{host}:1/socket")),
+            (Kind::SocketIo, format!("http://{host}:1")),
+            (Kind::Sse, format!("http://{host}:1/events")),
+            (Kind::GraphQl, format!("ws://{host}:1/graphql")),
+        ]
+    }
+
+    /// RIGEL-AUDIT-095: a realtime session asks the policy's host rules before it
+    /// connects, and the refusal is the session's error state. Port 1 on this machine:
+    /// nothing outside it is dialed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn realtime_sessions_follow_the_host_rules() {
+        let _ws = address_rules("deny_hosts = [\"127.0.0.1\"]\n");
+        for (kind, url) in cases("127.0.0.1") {
+            match outcome(kind, &url).await {
+                ConnState::Failed(e) => assert!(
+                    e.contains("refused by policy") && e.contains("127.0.0.1:1"),
+                    "{kind:?}: {e}"
+                ),
+                s => panic!("{kind:?}: {s:?}"),
+            }
+        }
+    }
+
+    /// RIGEL-AUDIT-095: the address rules judge the address dialed (no `[hosts]` aliases
+    /// apply here): `localhost` passes a `deny_cidrs` rule by name but resolves to loopback.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn realtime_sessions_follow_the_address_rules() {
+        let _ws = address_rules(DENY_LOCAL_CIDRS);
+        for (kind, url) in cases("localhost") {
+            match outcome(kind, &url).await {
+                ConnState::Failed(e) => assert!(e.contains("refused by policy"), "{kind:?}: {e}"),
+                s => panic!("{kind:?}: {s:?}"),
+            }
+        }
+    }
+
+    /// No policy: nothing is refused, the session dials as before (and fails to connect).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn realtime_sessions_without_a_policy_are_unchanged() {
+        let d = tempfile::tempdir().unwrap();
+        crate::panels::safety::connect::TEST_ACTIVE
+            .with(|t| *t.borrow_mut() = Some((d.path().to_owned(), true)));
+        for (kind, url) in cases("127.0.0.1") {
+            if let ConnState::Failed(e) = outcome(kind, &url).await {
+                assert!(!e.contains("policy"), "{kind:?}: {e}");
+            }
         }
     }
 }

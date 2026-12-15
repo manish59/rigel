@@ -87,13 +87,18 @@ IP as it is). An alias or a DNS answer that points at a refused address is refus
 name that cannot be resolved is refused too. Without such a rule nothing extra is looked up.
 Through an SSH tunnel only the tunnel host is resolved here; the database behind it is
 reached by the tunnel host. This applies to `rigel run`, `rigel test`, scripts, MCP
-`run_protocol` and the desktop app's Database, Kafka and messaging windows and connection
-Test, which load the governance policy, and to the CLI's direct connection commands
+`run_protocol` and the desktop app's Database, Kafka, messaging, gRPC and realtime
+(WebSocket, Socket.IO, SSE, GraphQL-WS) windows and connection Test, which load the
+governance policy, and to the CLI's direct connection commands
 (`rigel mqtt`, `amqp`, `nats`, `kafka`, `redis`, `sqs`, `sns`, `pubsub`, `servicebus`, `db`,
 `grpc`, `ws` and `sse`; see [cli.md](cli.md#direct-connection-commands-and-the-policy)), which
-load it the same way and check the hosts their client dials before connecting (`grpc`, `ws`
-and `sse` with their URL's scheme); other MCP tools follow the agent policy,
-which has no address rules. A `mongodb+srv://` string is checked by its SRV name's ordinary
+load it the same way and check the hosts their client dials before connecting; other MCP tools follow the agent policy,
+which has no address rules. Brokers and databases are judged as `tcp://host:port/`; gRPC,
+WebSocket, Socket.IO, SSE and GraphQL-WS are judged with their URL's own scheme
+(`ws`/`wss`, `http`/`https`; a bare gRPC `host:port` as `https`, or `http` with plaintext),
+as `rigel run` judges those items, so `require_tls` and scheme-pinned host patterns apply.
+These windows and commands apply no `[hosts]` aliases or proxy, so the address rules judge
+that host, resolved. A `mongodb+srv://` string is checked by its SRV name's ordinary
 address; most SRV names have none, so under these rules use the standard `mongodb://` string
 with the members' hosts. Hosts a cluster announces later (Kafka brokers, replica-set
 members, Redis Cluster nodes) are not checked, and the driver resolves the name again when
