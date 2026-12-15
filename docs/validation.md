@@ -268,7 +268,8 @@ Records a manual step (time in UTC), copies the screenshot into the folder, upda
 fingerprint it replaces, so the fingerprint recorded when the run ended stays provable after
 any number of signatures. A step that already has a result cannot be changed, and a folder that
 fails verification is not modified. The folder is locked (`.lock`) while it changes, so two
-testers never overwrite each other.
+testers never overwrite each other. The tester is the name as typed; this is not an electronic
+signature (see [What a signature in Rigel is, and is not](#what-a-signature-in-rigel-is-and-is-not)).
 
 ## `rigel protocol verify`
 
@@ -315,6 +316,24 @@ rewriting the run's own results before anyone records the fingerprint, or from c
 latest manual record together with its log line and `SHA256SUMS` (nothing later in the folder
 covers it); for that, record the latest fingerprint after each signature too, or keep the folder
 in write-once storage.
+
+### What a signature in Rigel is, and is not
+
+"Sign", "signed" and "Signed by" in Rigel (the `sign-step` command, the report line
+`Signed by <name> at <time>`, "signature history") mean one thing: a manual step result was
+recorded, with the name given in `--tester` or in the app, typed as free text, and a UTC time.
+
+It is **not** an electronic signature under 21 CFR Part 11 or a similar rule. Rigel does not
+check who the tester is (no accounts, no password or second factor at signing), records no
+meaning of the signature (such as review or approval), and does not bind the record to a
+credential. Anyone who can run Rigel on the evidence folder can record a step under any name.
+The hashes and the signature history detect changes to the folder (see below); they do not
+prove identity, and the folder is not immutable storage.
+
+If your process needs approvals that are attributable to a person, take them outside Rigel:
+for example pull request reviews and protected tags on your git host, or your own document
+system. Using Rigel, or its tests passing, does not by itself make a system or a process
+compliant with Part 11, GxP or SOX; that depends on your own procedures and validation.
 
 ## Library API (`rigel_assure::protocol`)
 

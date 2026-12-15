@@ -30,7 +30,8 @@ Imported 2 request(s) into ../from-openapi
 ```
 
 The format is detected: Postman v2.0/v2.1 collections and environments, OpenAPI 3.x and
-Swagger 2.0, HAR, Insomnia, Bruno, cURL. Postman test scripts come along and run as they are:
+Swagger 2.0, HAR, Insomnia, Bruno, cURL. Postman test scripts come along, and most run as they are
+([differences from Postman](../file-format.md#differences-from-postman)):
 
 ```sh
 cd ../from-postman && rigel run . --trust

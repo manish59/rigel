@@ -370,7 +370,7 @@ code so backslashes and quotes stay as written.
 
 **`rigel` and `pm` are the same object.** Scripts reach the API as `rigel` (Rigel's own name,
 used in everything Rigel writes and documents) or as `pm`, its Postman name, kept so imported
-Postman collections run unchanged: `rigel === pm` in JavaScript, `rigel is pm` in Python, and
+Postman collections run (with the differences listed below): `rigel === pm` in JavaScript, `rigel is pm` in Python, and
 one script may use both. Write `rigel.` in new tests. Exporting to Postman rewrites `rigel.` to
 `pm.` (outside strings and comments). `rigel.rigel` (= `pm.rigel`) is the code-first client of
 `rigel test` files, whose `send`, `setVar`/`set_var` and `getVar`/`get_var` are also on `rigel`
@@ -394,6 +394,24 @@ Python API (JavaScript has the same in camelCase, with `await` for `rigel.db` an
 | `rigel.faker.email()`, `.uuid()`, `.name()`, `.int(lo, hi)`, `.word()` | Seeded fake data. |
 | `rigel.run.email("buyer")` | An address unique to this run. |
 | `print(...)` | Script output (shown in the app and in `run` results). |
+
+### Differences from Postman
+
+Most Postman scripts run as they are. These do not behave as in Postman (checked against the
+JavaScript `pm` object in `crates/rigel-script/src/prelude.js`):
+
+- `pm.environment.set`, `pm.collectionVariables.set` and `pm.globals.set` set run values only.
+  They last for the run and are never saved to the environment (ADR 0030). Put lasting values
+  in an environment file.
+- `pm.response.cookies` does not exist; `pm.response.cookies.get("x")` throws. Use
+  `pm.cookies` instead.
+- `pm.request.body` is always `mode: "raw"` (`raw`, `toString()`, `update()`).
+  `pm.request.body.urlencoded` and `pm.request.body.formdata` are undefined.
+- `pm.response.to.have.jsonBody(path)` splits the path on `.` only, so a path such as
+  `items[0].id` does not match. Use `pm.response.json()` and plain JavaScript instead.
+
+If an imported script fails on something not listed here, please
+[report it](https://github.com/manish59/rigel/issues).
 
 ## A complete cross-service test (Python)
 

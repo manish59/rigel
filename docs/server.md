@@ -1,5 +1,11 @@
 # Rigel team server
 
+> **Paused; not part of 1.0; do not deploy.** Work on the team server stopped
+> ([ADR 0019](decisions/0019-git-native-team-mode.md)). The code and its tests stay in the
+> repository, but no release ships a server package or image, and `SECURITY.md` says the
+> version on `main` is not safe to deploy. This page documents the code as it is, for
+> contributors.
+
 `rigel-server` is the self-hosted team server (axum + Postgres). It stores
 org/team/workspace **metadata, identities and the audit log**; collection
 content lives in git. This is the Tier 1 enterprise base: SSO, RBAC, tokens,

@@ -9,9 +9,21 @@ Scripts are **Python** (the default in new projects) or **JavaScript**. Set `lan
 `lang = "js"`. Both use the `rigel` object (`rigel.test`, `rigel.expect`, `rigel.response`, ...).
 
 **`rigel` and `pm` are the same object.** `pm` is Rigel's name for it under Postman's spelling, kept
-so existing Postman tests run unchanged; `rigel === pm` in JavaScript and `rigel is pm` in Python.
+so most existing Postman tests run as they are (see [Differences from Postman](#differences-from-postman)); `rigel === pm` in JavaScript and `rigel is pm` in Python.
 Use either, or both in one script. Rigel writes `rigel.` in what it generates; exporting a
 collection to Postman writes `pm.` back.
+
+### Differences from Postman
+
+Most Postman scripts run as they are. These do not behave as in Postman:
+
+- `pm.environment.set`, `pm.collectionVariables.set` and `pm.globals.set` set values for the
+  run only. They are never saved to the environment.
+- `pm.response.cookies` does not exist. Use `pm.cookies.get("name")`.
+- `pm.request.body` is always raw text; `pm.request.body.urlencoded` and `.formdata` are
+  undefined.
+- `pm.response.to.have.jsonBody(path)` takes dot paths only (`items[0].id` does not match).
+
 
 In the app: open a request, the **Scripts** tab, pick *Pre-request* or *Tests*. After you send,
 the **Tests** tab of the response shows each result.

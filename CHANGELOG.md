@@ -6,13 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.9.0-beta.3] - 2026-12-14
+## [0.9.0-beta.3] - Unreleased
 
 ### Added
 - Scripts: a global `rigel`, Rigel's own name for the scripting API. It is the same object as
   `pm` (`rigel === pm` in JavaScript, `rigel is pm` in Python), so `rigel.test`,
   `rigel.expect`, `rigel.response`, `rigel.db`, ... work everywhere `pm.*` does, and one script
-  can use both. `pm` stays, unchanged, so imported Postman collections run as they are.
+  can use both. `pm` stays, unchanged, so imported Postman scripts keep running (the differences from Postman are
+  listed in `docs/file-format.md`).
   `rigel.send`, `rigel.setVar` and `rigel.getVar` reach the code-first client (still also at
   `pm.rigel` / `rigel.rigel`); in `rigel test` files `rigel.request(...)` stays callable.
 
@@ -61,7 +62,8 @@ All notable changes to this project are documented here. The format follows
   `set_folder_order`, and not-equals assertions and unique step names in `create_cross_test`.
 - Validation protocols (GxP / SOX, ADR 0041): requirements, linked automated and manual test
   cases with IQ/OQ/PQ phases, traceability, protocol runs that write a hashed evidence folder,
-  `rigel protocol sign-step`, `verify` and `freeze` (a git tag recorded in the evidence). The
+  `rigel protocol sign-step` (records a manual step with the tester's name as typed; not an
+  electronic signature), `verify` and `freeze` (a git tag recorded in the evidence). The
   same backend runs in the desktop (Requirements screen, Freeze button, evidence viewer), the
   CLI and MCP (`validation_guide`, `list_requirements`, `add_requirement`,
   `update_requirement`, `create_test_case`, `traceability`, `run_protocol`, `protocol_status`,
@@ -188,5 +190,7 @@ All notable changes to this project are documented here. The format follows
 - gRPC, WebSocket, SSE, Socket.IO, GraphQL subscription and Kafka clients.
 - Request-level git commands in the CLI (`rigel git`: status, diff, pull, merge, pull requests).
 - MCP server for AI agents with policies, secret masking and an audit trail.
-- Self-hosted team server: orgs, RBAC, API tokens, OIDC SSO and a hash-chained audit log.
+- Team server code (`crates/rigel-server`: orgs, RBAC, API tokens, OIDC SSO, hash-chained audit
+  log). Not shipped: the release has no server package, the server is paused and out of 1.0
+  scope (ADR 0019), and `main`'s version should not be deployed.
 - Desktop app (gpui) with light and dark themes, command palette and session restore.

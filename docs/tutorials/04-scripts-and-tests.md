@@ -15,7 +15,8 @@ RIGEL_SECRET_PASSWORD=lovelace rigel run . -e local --trust    # terminal 2
 ## `rigel.test` and `rigel.expect`
 
 Scripts are JavaScript (or Python) with the `rigel.*` API. `pm` is the same object under its
-Postman name, so existing Postman tests (`pm.test`, `pm.expect`, ...) run unchanged.
+Postman name, so existing Postman tests (`pm.test`, `pm.expect`, ...) mostly run as they are
+([differences from Postman](../file-format.md#differences-from-postman)).
 A request has a pre-request script (`[scripts.pre_request]`) and a test script
 (`[scripts.tests]`):
 

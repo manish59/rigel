@@ -16,7 +16,9 @@ through Rigel's MCP server. It never approves anything.
 2. **A person approves, by pull request.** The files are ordinary text. A reviewer reads them
    in a pull request, asks for changes, and merges. The merged commit is the approved
    protocol. Rigel has no accounts or e-signatures of its own: your git hosting is the audit
-   trail.
+   trail. A "signed" manual step in Rigel records a typed name and a time; it is not an
+   electronic signature, and using Rigel does not by itself make a process Part 11, GxP or
+   SOX compliant.
 3. **Rigel runs it.** `rigel protocol run` (or the Run protocol button in the desktop app)
    runs the automated steps. People complete the manual steps in the app.
 4. **Evidence.** The run writes a folder with a printable report, a JSON record, one capture
