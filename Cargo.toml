@@ -61,7 +61,7 @@ directories = "6"
 aws-lc-rs = "1"
 ropey = { version = "1", default-features = false, features = ["simd"] }
 regex = "1"
-quick-xml = "0.41"
+quick-xml = "0.42"
 unicode-segmentation = "1"
 memchr = "2"
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "rustls-tls-native-roots"] }

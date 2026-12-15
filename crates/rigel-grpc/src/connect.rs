@@ -4,7 +4,7 @@ use std::time::Duration;
 use rustls::DigitallySignedStruct;
 use rustls::SignatureScheme;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::{CryptoProvider, ring};
+use rustls::crypto::{CryptoProvider, aws_lc_rs};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Identity};
@@ -111,7 +111,7 @@ struct NoVerify(Arc<CryptoProvider>);
 
 impl NoVerify {
     fn new() -> Self {
-        Self(Arc::new(ring::default_provider()))
+        Self(Arc::new(aws_lc_rs::default_provider()))
     }
 }
 

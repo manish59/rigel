@@ -137,16 +137,12 @@ impl Doc {
                     if stack.len() >= MAX_DEPTH || elems.len() >= MAX_ELEMENTS {
                         return err("document too deep or large");
                     }
-                    let qn = std::str::from_utf8(e.name().as_ref())
-                        .map_err(|_| DsigError("bad name".into()))?
-                        .to_string();
+                    let qn = e.name().as_ref().to_string();
                     let mut decls = Vec::new();
                     let mut raw_attrs: Vec<(String, String)> = Vec::new();
                     for a in e.attributes() {
                         let a = a.map_err(|e| DsigError(format!("attribute: {e}")))?;
-                        let k = std::str::from_utf8(a.key.as_ref())
-                            .map_err(|_| DsigError("bad attribute".into()))?
-                            .to_string();
+                        let k = a.key.as_ref().to_string();
                         let v = a
                             .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                             .map_err(|e| DsigError(format!("attribute value: {e}")))?
@@ -216,7 +212,7 @@ impl Doc {
                     }
                 }
                 Event::Text(t) => {
-                    let s = t.decode().map_err(|e| DsigError(format!("text: {e}")))?;
+                    let s = t.xml10_content();
                     if stack.is_empty() {
                         if !s.trim().is_empty() {
                             return err("text outside root");
@@ -229,7 +225,7 @@ impl Doc {
                     if stack.is_empty() {
                         return err("cdata outside root");
                     }
-                    let s = c.decode().map_err(|e| DsigError(format!("cdata: {e}")))?;
+                    let s = c.xml10_content();
                     text.push_str(&s);
                 }
                 Event::GeneralRef(r) => {
@@ -242,7 +238,7 @@ impl Doc {
                     {
                         text.push(c);
                     } else {
-                        let name = r.decode().map_err(|e| DsigError(format!("ref: {e}")))?;
+                        let name = r.xml10_content();
                         text.push(match name.as_ref() {
                             "lt" => '<',
                             "gt" => '>',

@@ -386,7 +386,7 @@ fn xml(text: &str, indent: Option<&str>, html: bool) -> Result<String, FormatErr
         match ev {
             Event::Eof => break,
             Event::Start(e) => {
-                let name = String::from_utf8_lossy(e.name().as_ref()).to_ascii_lowercase();
+                let name = e.name().as_ref().to_ascii_lowercase();
                 if let Some(f) = stack.last_mut() {
                     f.children = true;
                 }
@@ -430,7 +430,7 @@ fn xml(text: &str, indent: Option<&str>, html: bool) -> Result<String, FormatErr
                 any = true;
             }
             Event::End(e) => {
-                let name = String::from_utf8_lossy(e.name().as_ref()).to_ascii_lowercase();
+                let name = e.name().as_ref().to_ascii_lowercase();
                 if html {
                     if let Some(idx) = stack.iter().rposition(|f| f.name == name) {
                         // Close implicitly-open elements (e.g. <li>, <p>).
