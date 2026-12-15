@@ -259,7 +259,22 @@ pub struct SseStream {
 impl SseStream {
     /// Build a stream; no I/O happens until [`SseStream::next`].
     pub fn new(url: &str, opts: SseOptions) -> Result<Self> {
+        // Redirects are followed only within the origin the caller's policy judged (same
+        // scheme, host and port); one to another origin ends the stream with an error, so a
+        // server cannot send it to a host the policy refuses (RIGEL-AUDIT-097).
+        let same_origin = reqwest::redirect::Policy::custom(|attempt| {
+            let first = attempt.previous().first().map(reqwest::Url::origin);
+            if attempt.previous().len() > 10 {
+                attempt.error("too many redirects")
+            } else if first.is_some_and(|o| o == attempt.url().origin()) {
+                attempt.follow()
+            } else {
+                let to = attempt.url().origin().ascii_serialization();
+                attempt.error(format!("redirect to another origin ({to}) is not followed"))
+            }
+        });
         let client = reqwest::Client::builder()
+            .redirect(same_origin)
             .danger_accept_invalid_certs(opts.insecure)
             .connect_timeout(opts.connect_timeout)
             .no_gzip()
