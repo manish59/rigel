@@ -29,7 +29,7 @@ use crate::audit::{Audit, AuditEntry, now_ms};
 use crate::authoring;
 use crate::guide;
 use crate::policy::{Decision, EffectivePolicy, Origin, RateLimiter, default_advisory};
-use crate::protocol::{AgentProtocolPolicy, load_governance};
+use crate::protocol::{AgentProtocolPolicy, governed, load_governance};
 use crate::redact::{Redactor, is_sensitive_header};
 use crate::shape;
 use crate::validation;
@@ -613,6 +613,8 @@ fn note_decision(call: &mut Call, step: &str) {
 struct HopRules<'a> {
     /// One-off request: the origins the project used when the session started.
     baseline: Option<&'a [Origin]>,
+    /// The project's governance policy, judging every hop (RIGEL-AUDIT-101).
+    governance: Option<&'a rigel_policy::PolicyGuard>,
 }
 
 /// Everything `send_one` needs to send one request.
@@ -1444,6 +1446,15 @@ impl RigelMcp {
         tokio::task::spawn_blocking(move || load_collection(&root).map_err(|e| fs_error_text(&e)))
             .await
             .map_err(|e| e.to_string())?
+    }
+
+    /// The governance policy of `root`: `RIGEL_POLICY` and a trusted `.rigel/policy.toml`.
+    async fn governance(&self, root: &Path) -> Result<Option<Arc<rigel_policy::Policy>>, String> {
+        let r = root.to_path_buf();
+        Ok(tokio::task::spawn_blocking(move || load_governance(&r))
+            .await
+            .map_err(|e| e.to_string())??
+            .map(Arc::new))
     }
 
     async fn policy(&self, root: &Path) -> Result<EffectivePolicy, String> {
@@ -2882,8 +2893,15 @@ impl RigelMcp {
         loop {
             let inner = self.inner.clone();
             let (req, st2) = (cur.clone(), st.clone());
+            // The governance policy's address rules judge the address really dialed.
+            let filter = rules.governance.and_then(|g| g.address_filter(&cur.method));
             let resp = off_thread(move || async move {
-                inner.http.send(&req, &st2).await.map_err(|e| e.to_string())
+                let hook = |_: &str, _: &str, _: &[rigel_script::Header]| Ok(());
+                inner
+                    .http
+                    .send_filtered(&req, &st2, &hook, filter)
+                    .await
+                    .map_err(|e| e.to_string())
             })
             .await??;
             if !follow || !matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
@@ -2914,6 +2932,12 @@ impl RigelMcp {
             };
             let d = policy.decide_url(env, &method, next_url.as_str());
             self.enforce(peer, call, d).await?;
+            if let Some(g) = rules.governance {
+                g.check(&method, next_url.as_str()).map_err(|e| {
+                    call.decision = format!("deny: {e}");
+                    format!("refused by policy: {e}")
+                })?;
+            }
             let crossing = match (Origin::of_url(&cur.url), Origin::of_url(next_url.as_str())) {
                 (Some(a), Some(b)) => !a.same_origin(&b),
                 _ => true,
@@ -3058,6 +3082,16 @@ impl RigelMcp {
         }
         let decision = policy.decide_url(env_arg, &prepared.method, &prepared.url);
         self.enforce(peer, call, decision).await?;
+        // The project's governance policy, as `rigel run` applies it (RIGEL-AUDIT-101).
+        let gov = self.governance(root).await?.map(|p| {
+            rigel_policy::PolicyGuard::new(p, env_owned.clone(), Some(c.meta.name.clone()))
+        });
+        if let Some(g) = &gov {
+            g.check(&prepared.method, &prepared.url).map_err(|e| {
+                call.decision = format!("deny: {e}");
+                format!("refused by policy: {e}")
+            })?;
+        }
         let headers: Vec<(String, String)> = prepared
             .headers
             .iter()
@@ -3076,6 +3110,12 @@ impl RigelMcp {
             }
             let d = policy.decide_url(env_arg, "POST", &u);
             self.enforce(peer, call, d).await?;
+            if let Some(g) = &gov {
+                g.check("POST", &u).map_err(|e| {
+                    call.decision = format!("deny: {e}");
+                    format!("refused by policy: {e}")
+                })?;
+            }
         }
         self.take_rate(&policy, 1)
             .inspect_err(|e| call.decision = format!("deny: {e}"))?;
@@ -3093,6 +3133,13 @@ impl RigelMcp {
         }
         if let Some(t) = timeout {
             settings.timeout_ms = Some(t.clamp(1, MAX_AGENT_TIMEOUT_MS));
+        }
+        if let Some(g) = gov.as_ref().filter(|_| !settings.verify_tls) {
+            // Certificate checks off: `forbid_insecure_tls` (RIGEL-AUDIT-099, -101).
+            g.check_op("connect-insecure", &prepared.url).map_err(|e| {
+                call.decision = format!("deny: {e}");
+                format!("refused by policy: {e}")
+            })?;
         }
         // Ask last: after the rate limit and the trust checks have passed.
         if !write_actions.is_empty() {
@@ -3133,6 +3180,7 @@ impl RigelMcp {
         let mut wire = vec![prepared.clone()];
         let hops = HopRules {
             baseline: check_origin.then_some(baseline.as_slice()),
+            governance: gov.as_ref(),
         };
         let env = env_arg;
         let (mut resp, last) = self
@@ -3688,6 +3736,9 @@ impl RigelMcp {
             denials: Mutex::new(Vec::new()),
             hosts,
         });
+        // The governance policy judges the connection too (RIGEL-AUDIT-101).
+        let governance = self.governance(&root).await?;
+        let send_guard = governed(guard.clone(), governance, env_name.clone(), &c.meta.name);
         let t0 = Instant::now();
         let mut out = match place {
             Place::Database => {
@@ -3695,7 +3746,7 @@ impl RigelMcp {
                 let hub_env = scopes.env.clone();
                 let overrides = scopes.conn_overrides.clone();
                 let hub_root = root.clone();
-                let hub_guard: Arc<dyn SendGuard> = guard.clone();
+                let hub_guard: Arc<dyn SendGuard> = send_guard.clone();
                 let r = off_thread(move || async move {
                     let (db, msgs) = rigel_hubs::build_hubs(&rigel_hubs::HubInputs {
                         dir: &hub_root,
@@ -3751,7 +3802,7 @@ impl RigelMcp {
                         // apply (the database branch logs in, so it is held to the
                         // session-start hosts).
                         let url = rigel_hubs::endpoints::connect_url(&h, p);
-                        if let Err(e) = guard.check("TCP", &url) {
+                        if let Err(e) = send_guard.check("TCP", &url) {
                             call.decision = format!("deny: {e}");
                             return Err(e);
                         }
@@ -3959,6 +4010,12 @@ impl RigelMcp {
         let resolver = resolve_refs(&mut scopes, self.inner.cfg.trust_for(&root)).await?;
         call.redactor = scopes.redactor.clone();
         let policy = self.policy(&root).await?;
+        // The project's governance policy, as `rigel run` applies it: the whole run refused
+        // up front when it forbids it, then every send judged (RIGEL-AUDIT-101).
+        let governance = self.governance(&root).await?;
+        if let Some(g) = &governance {
+            crate::protocol::preflight(g, &c, scopes.env.as_ref())?;
+        }
         let iterations = a.iterations.unwrap_or(1).clamp(1, 1000);
 
         let selected: Vec<_> = c
@@ -4121,8 +4178,9 @@ impl RigelMcp {
                 self.inner.baseline.get(&root).cloned()
             },
         });
+        let send_guard = governed(guard.clone(), governance, env_name.clone(), &c.meta.name);
         let opts = RunOptions {
-            guard: Some(guard.clone()),
+            guard: Some(send_guard.clone()),
             environment: scopes.env.clone(),
             environment_overrides: scopes.env_overrides.clone(),
             iterations,
@@ -4139,7 +4197,7 @@ impl RigelMcp {
         let hub_env = scopes.env.clone();
         let hub_overrides = scopes.conn_overrides.clone();
         let hub_root = root.clone();
-        let hub_guard: Arc<dyn SendGuard> = guard.clone();
+        let hub_guard: Arc<dyn SendGuard> = send_guard.clone();
         let (summary, runtime) = off_thread(move || async move {
             let mut opts = opts;
             // `pm.db`, `pm.messages` and db/message items: the same backends as `rigel run`.

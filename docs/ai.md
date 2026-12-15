@@ -369,6 +369,13 @@ off, and review what a run will do before you approve it.
 
 ## Guardrails: `agent-policy.toml`
 
+The agent policy is on top of the project's governance policy, not instead of it: every
+tool that sends or connects (`run`, `run_request`, `run_collection`, `send_request`,
+`test_connection`, `run_protocol`) also applies the governance policy, loaded as `rigel run`
+loads it (`RIGEL_POLICY`, and the project's `.rigel/policy.toml` with
+`RIGEL_TRUST_POLICY_FILES=1`). A run it refuses is refused before anything is sent, and a
+rule that needs confirmation refuses too: an agent cannot confirm it.
+
 Looked up in `<collection>/.rigel/agent-policy.toml`, the project's
 `<project>/.rigel/agent-policy.toml` (next to its governance `policy.toml`) and
 `~/.config/rigel/agent-policy.toml`. Files combine restrictively (every
