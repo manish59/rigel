@@ -59,7 +59,7 @@ that is set matches; empty scope fields match everything.
 | `read_only = true` | Shorthand for `allow_methods = ["GET", "HEAD", "OPTIONS"]`. |
 | `require_tls = true` | Only `https`/`wss`. |
 | `max_timeout_ms`, `max_response_bytes` | Ceilings. The CLI clamps its default timeout and response cap to them, and refuses requests whose own timeout is higher. |
-| `forbid_insecure_tls = true` | Refuse `verify_tls = false`, and connections that skip certificate checks: `rigel grpc --insecure`, `rigel ws -k`, `rigel sse -k` and the desktop gRPC and realtime windows' insecure option. Broker and database connections are not covered yet (RIGEL-AUDIT-099). |
+| `forbid_insecure_tls = true` | Refuse `verify_tls = false`, and connections that skip certificate checks: `rigel grpc --insecure`, `rigel ws -k`, `rigel sse -k` and the desktop gRPC and realtime windows' insecure option. Not covered yet (RIGEL-AUDIT-099): broker and database connections, and saved WebSocket, Socket.IO, SSE, GraphQL-subscription and gRPC items run by `rigel run`, the desktop runner or MCP. |
 | `forbid_request_proxy = true` | Refuse requests (or collections) that set their own proxy. |
 | `forbid_secret_export = true` | Secrets may not be exported or printed (`evaluate_export`). |
 | `confirm = true` | Matching sends need a human's confirmation. |

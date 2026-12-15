@@ -518,10 +518,16 @@ async fn sse_follows_redirects_only_within_its_origin() {
         Some(SseItem::Event(e)) => assert_eq!(e.data, "here"),
         o => panic!("{o:?}"),
     }
-    // Another origin: not followed.
-    let mut st = SseStream::new(&format!("http://127.0.0.1:{port}/away"), no_reconnect()).unwrap();
+    // Another origin: not followed, said so, and not retried (reconnect on).
+    let mut st = SseStream::new(
+        &format!("http://127.0.0.1:{port}/away"),
+        SseOptions::default(),
+    )
+    .unwrap();
     let r = tokio::time::timeout(T, st.next()).await.unwrap();
-    assert!(r.is_err(), "{r:?}");
+    let e = r.expect_err("followed").to_string();
+    assert!(e.contains("redirect to another origin"), "{e}");
+    assert_eq!(st.reconnects(), 0);
     assert_eq!(
         *contacted.lock().unwrap(),
         0,

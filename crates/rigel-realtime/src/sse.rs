@@ -323,7 +323,17 @@ impl SseStream {
         let resp = tokio::time::timeout(self.opts.connect_timeout, rb.send())
             .await
             .map_err(|_| RealtimeError::Transport("SSE connect failed: timed out".into()))?
-            .map_err(|e| RealtimeError::Transport(format!("SSE connect failed: {e}")))?;
+            .map_err(|e| {
+                // A refused redirect (RIGEL-AUDIT-097) says why, and is not retried: the
+                // server would only redirect again.
+                if e.is_redirect() {
+                    let why = std::error::Error::source(&e)
+                        .map_or_else(|| e.to_string(), std::string::ToString::to_string);
+                    RealtimeError::Invalid(format!("SSE connect failed: {why}"))
+                } else {
+                    RealtimeError::Transport(format!("SSE connect failed: {e}"))
+                }
+            })?;
         let status = resp.status();
         if status.as_u16() == 204 {
             return Err(RealtimeError::Closed);
