@@ -1173,11 +1173,11 @@ mod tests {
 
     #[test]
     fn git_option_initializes_a_repository() {
-        if std::process::Command::new("git")
+        let found = std::process::Command::new("git")
             .arg("--version")
             .output()
-            .is_err()
-        {
+            .is_ok();
+        if !crate::panels::git::model::tests::tool_present(found, "git") {
             return;
         }
         let dir = tempfile::tempdir().unwrap();

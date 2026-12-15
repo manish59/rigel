@@ -209,7 +209,7 @@ impl Repo {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::path::Path;
     use std::process::Command;
@@ -240,7 +240,7 @@ mod tests {
     /// Whether `tool` can run (`found`). A missing tool fails the test when `RIGEL_REQUIRE_TOOLS`
     /// names it (CI lists the tools its runners have); otherwise it prints a skip note that
     /// `cargo test` shows, so a missing tool is never a silent pass (RIGEL-AUDIT-056).
-    fn tool_present(found: bool, tool: &str) -> bool {
+    pub(crate) fn tool_present(found: bool, tool: &str) -> bool {
         if found {
             return true;
         }
