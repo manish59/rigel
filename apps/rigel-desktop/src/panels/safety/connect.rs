@@ -62,6 +62,24 @@ pub fn check_in(
     rigel_hubs::endpoints::check_connect(g.as_deref(), name, addrs)
 }
 
+/// The policy's `forbid_insecure_tls` for connection `name` to `addrs`, which skips TLS
+/// certificate checks (RIGEL-AUDIT-099). The open workspace's policy, as [`check`].
+pub fn check_insecure(name: &str, addrs: &[(String, u16)]) -> Result<(), String> {
+    let (root, trusted) = active().unwrap_or_else(|| (PathBuf::from("."), false));
+    check_insecure_in(&root, trusted, name, addrs)
+}
+
+/// [`check_insecure`] against the policy of `root`.
+pub fn check_insecure_in(
+    root: &Path,
+    trusted: bool,
+    name: &str,
+    addrs: &[(String, u16)],
+) -> Result<(), String> {
+    let g = guard_for(root, trusted)?;
+    rigel_hubs::endpoints::check_insecure_tls(g.as_deref(), name, addrs)
+}
+
 /// [`check`], then the address rules (`no_private_networks`, `deny_cidrs`) on `addrs` as
 /// dialed, for a window that applies no `[hosts]` aliases (RIGEL-AUDIT-081).
 pub async fn check_resolved(name: &str, addrs: &[(String, u16)]) -> Result<(), String> {

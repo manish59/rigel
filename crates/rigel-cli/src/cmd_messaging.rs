@@ -190,6 +190,7 @@ async fn check_policy(
     kind: &str,
     key: &str,
     addrs: Vec<String>,
+    verify_tls: bool,
 ) -> Result<()> {
     let dir = common
         .file
@@ -209,7 +210,8 @@ async fn check_policy(
     } else {
         kind
     };
-    crate::cmd_policy::check_direct_connect(policy, &dir, name, kind, &[(key, addrs)]).await
+    crate::cmd_policy::check_direct_connect(policy, &dir, name, kind, &[(key, addrs)], verify_tls)
+        .await
 }
 
 /// `host:port`, the host in brackets when it is an IPv6 address.
@@ -336,7 +338,16 @@ async fn mqtt_request(a: &MqttArgs) -> Result<MqttRequest> {
 pub async fn mqtt(a: MqttArgs) -> Result<()> {
     let mut r = mqtt_request(&a).await?;
     let addr = vec![host_port(&r.host, r.port)];
-    check_policy(&a.common, &a.policy, &r.name, "mqtt", "address", addr).await?;
+    check_policy(
+        &a.common,
+        &a.policy,
+        &r.name,
+        "mqtt",
+        "address",
+        addr,
+        !r.tls.insecure,
+    )
+    .await?;
     let json = a.common.json;
     match a.command {
         MqttCommand::Pub {
@@ -515,7 +526,16 @@ async fn amqp_request(a: &AmqpArgs) -> Result<AmqpRequest> {
 pub async fn amqp(a: AmqpArgs) -> Result<()> {
     let mut r = amqp_request(&a).await?;
     let addr = vec![host_port(&r.host, r.port)];
-    check_policy(&a.common, &a.policy, &r.name, "amqp", "address", addr).await?;
+    check_policy(
+        &a.common,
+        &a.policy,
+        &r.name,
+        "amqp",
+        "address",
+        addr,
+        !r.tls.insecure,
+    )
+    .await?;
     let json = a.common.json;
     match a.command {
         AmqpCommand::Pub {
@@ -768,7 +788,16 @@ fn header_pairs(r: &NatsRequest) -> Vec<(String, String)> {
 pub async fn nats(a: NatsArgs) -> Result<()> {
     let mut r = nats_request(&a).await?;
     let servers = r.servers.clone();
-    check_policy(&a.common, &a.policy, &r.name, "nats", "servers", servers).await?;
+    check_policy(
+        &a.common,
+        &a.policy,
+        &r.name,
+        "nats",
+        "servers",
+        servers,
+        !r.tls.insecure,
+    )
+    .await?;
     let json = a.common.json;
     let vars = scopes(&a.common.vars)?;
     match a.command {

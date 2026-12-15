@@ -254,6 +254,16 @@ pub async fn open(
     let addrs = rigel_hubs::db::connection_addresses(&spec).map_err(DbError::Config)?;
     crate::panels::safety::connect::check_in(&ctx.root, ctx.trusted, &spec.kind, &addrs)
         .map_err(DbError::Config)?;
+    if spec.skips_tls_verification() {
+        // Certificate checks off: `forbid_insecure_tls` applies (RIGEL-AUDIT-099).
+        crate::panels::safety::connect::check_insecure_in(
+            &ctx.root,
+            ctx.trusted,
+            &spec.kind,
+            &addrs,
+        )
+        .map_err(DbError::Config)?;
+    }
     // The address rules judge what the driver dials (RIGEL-AUDIT-081): this window applies
     // no `[hosts]` aliases, so the hosts as configured, resolved. Through an SSH tunnel only
     // the tunnel's host is dialed here.
@@ -420,6 +430,35 @@ mod address_rule_tests {
                 Ok(_) => panic!("{host}: connected"),
             };
             assert!(e.contains("refused by policy"), "{host}: {e}");
+        }
+    }
+
+    /// RIGEL-AUDIT-099: `tls.verify = "none"` or `"ca"` is refused by `forbid_insecure_tls`
+    /// before the driver connects; full verification is not refused by that rule.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn connections_without_full_certificate_checks_follow_forbid_insecure_tls() {
+        use crate::panels::safety::connect::tests::address_rules;
+        let d = address_rules("forbid_insecure_tls = true\n");
+        let ctx = DbContext {
+            root: d.path().to_owned(),
+            trusted: true,
+            ..DbContext::default()
+        };
+        for (verify, refused) in [("none", true), ("ca", true), ("full", false)] {
+            let cfg = ConnectionConfig::from_toml(&format!(
+                "kind = \"postgres\"\nhost = \"127.0.0.1\"\nport = 1\nuser = \"u\"\n\
+                 database = \"d\"\n[tls]\nverify = \"{verify}\"\n"
+            ))
+            .unwrap();
+            let e = match open(&ctx, &cfg, false, false, Arc::new(AtomicBool::new(false))).await {
+                Err(e) => e.to_string(),
+                Ok(_) => panic!("{verify}: connected"),
+            };
+            assert_eq!(
+                e.contains("verify_tls = false is forbidden"),
+                refused,
+                "{verify}: {e}"
+            );
         }
     }
 }

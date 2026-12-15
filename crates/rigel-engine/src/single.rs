@@ -222,7 +222,14 @@ pub trait SendGuard: Send + Sync + std::fmt::Debug {
     /// HTTP request with a custom method such as `KAFKA` is never mistaken for an item kind.
     /// The default asks [`Self::check`] with the older upper-case name (`PUBLISH`,
     /// `DB-WRITE`, `DB`), so guards that only know `check` behave as before.
+    ///
+    /// `connect-insecure` asks only whether a connection to `target` may skip TLS certificate
+    /// checks (`forbid_insecure_tls`); its host was judged by the op before it. A guard with
+    /// no TLS rule allows it, and the default does, so it is never judged as a method.
     fn check_op(&self, op: &str, target: &str) -> Result<(), String> {
+        if op == "connect-insecure" {
+            return Ok(());
+        }
         self.check(&legacy_op_name(op), target)
     }
 
@@ -982,10 +989,20 @@ async fn execute_request_inner(
                 Ok(r) => r,
                 Err(e) => return fail(result, next, e),
             };
-            if let (Some(g), Some(url)) = (&p.guard, resolved.network_url())
-                && let Err(e) = g.check_op(&format!("item:{}", req.kind.as_str()), &url)
-            {
-                return fail(result, next, e);
+            if let (Some(g), Some(url)) = (&p.guard, resolved.network_url()) {
+                let checked = g
+                    .check_op(&format!("item:{}", req.kind.as_str()), &url)
+                    // Certificate checks off: `forbid_insecure_tls` applies (RIGEL-AUDIT-099).
+                    .and_then(|()| {
+                        if resolved.skips_tls_verification() {
+                            g.check_op("connect-insecure", &url)
+                        } else {
+                            Ok(())
+                        }
+                    });
+                if let Err(e) = checked {
+                    return fail(result, next, e);
+                }
             }
             let sv = crate::protocol::Services {
                 db: p.db.clone(),

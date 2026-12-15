@@ -61,6 +61,17 @@ Gate results: see [`baseline.md`](baseline.md).
   MCP `--http` refuses tokens under 32 characters; tunnels refuse connection strings that
   would bypass them. MCP `verify_evidence` keeps its old `result` field.
 
+- 2026-12-15: `v0.9.0-beta.3` released by the maintainer (PR #22 merged, `1c857db6`; a normal
+  release, not a pre-release, because the in-app updater reads `releases/latest`). Windows build
+  tested by the maintainer. Docs for beta.3: PR #23 (awaiting merge approval).
+- 097 (SSE redirects) and 098 (`forbid_insecure_tls` on grpc/ws/sse `--insecure`): PR #24,
+  independent review approved with nits, nits fixed. Gate 4,114 passed, 0 failed.
+- 099 (`forbid_insecure_tls` on every other path that skips certificate checks): PR #25,
+  stacked on #24. Two independent reviews (changes required, then approve with nits); all
+  fixed. Gate on `1bca9819`: 4,126 passed, 0 failed, 79 ignored. New findings from review:
+  101 (MCP run tools skip the governance policy) and 102 (database TLS outside `[tls]`).
+- 100: Dependabot advisories not fixable by a lockfile update (tracked upstream).
+
 ## In progress
 
 - Desktop bug reported by the maintainer (2026-12-14): zoom sometimes sticks. Cause: a
@@ -70,6 +81,10 @@ Gate results: see [`baseline.md`](baseline.md).
   now; 081 and 076 fixed before 1.0 (agents running).
 - Open security items: 074 (confirm rules have no desktop UI; fails closed), 076 (sign-step
   log line), 081 (hub address filter / `[hosts]`), 082 (needs maintainer decision), 089 done.
+- Open for 1.0 (2026-12-15): 101, 102 (102 needs a maintainer decision on verifying database
+  TLS by default), 096 (maintainer decision), the project-switch bug (needs the maintainer's
+  About version and folder listing), user tests on all three platforms, perf re-measure, MCP
+  token benchmark. No 1.0 tag without the maintainer's explicit approval.
 - Then: claims/docs P2s (010–013, 016, 017), 021–023, 031, 008, 015, 009/014 (approval);
   re-measure performance; feature test pass before any release decision.
 

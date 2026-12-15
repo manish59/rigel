@@ -260,6 +260,27 @@ fn is_kafka_table(t: &toml::Table) -> bool {
 }
 
 impl KafkaProfile {
+    /// Whether this profile turns TLS certificate or hostname checks off
+    /// (`tls.insecure_skip_verify`, or a TLS-weakening `[properties]` entry), for the
+    /// policy's `forbid_insecure_tls` (RIGEL-AUDIT-099).
+    pub fn weakens_tls(&self) -> bool {
+        // `insecure_skip_verify` is applied only with TLS on (`to_client_config`).
+        self.tls
+            .as_ref()
+            .is_some_and(|t| t.enabled && t.insecure_skip_verify)
+            || self.properties.iter().any(|(k, v)| {
+                let v = v.trim().to_ascii_lowercase();
+                match k.to_ascii_lowercase().as_str() {
+                    // librdkafka reads true, t, 1 (and their opposites) as booleans.
+                    "enable.ssl.certificate.verification" => {
+                        !matches!(v.as_str(), "true" | "t" | "1")
+                    }
+                    "ssl.endpoint.identification.algorithm" => v != "https",
+                    _ => false,
+                }
+            })
+    }
+
     /// Parses a profile from TOML.
     pub fn from_toml(text: &str) -> Result<Self> {
         toml::from_str(text).context("invalid Kafka profile")
@@ -938,6 +959,35 @@ username = "k"
             };
             assert!(props(k, v).to_client_config_with(ok).is_ok());
         }
+    }
+
+    /// RIGEL-AUDIT-099: what counts as turning TLS checks off for `forbid_insecure_tls`.
+    #[test]
+    fn weakens_tls_reads_the_flag_and_the_properties() {
+        let p = |text: &str| KafkaProfile::from_toml(text).unwrap();
+        assert!(!p("brokers = \"b:9093\"\n").weakens_tls());
+        assert!(
+            p("brokers = \"b\"\n[tls]\nenabled = true\ninsecure_skip_verify = true\n")
+                .weakens_tls()
+        );
+        // Without TLS the flag is never applied.
+        assert!(!p("brokers = \"b\"\n[tls]\ninsecure_skip_verify = true\n").weakens_tls());
+        assert!(
+            !p("brokers = \"b\"\n[properties]\n\"enable.ssl.certificate.verification\" = \"1\"\n")
+                .weakens_tls()
+        );
+        assert!(
+            p("brokers = \"b\"\n[properties]\n\"enable.ssl.certificate.verification\" = \"false\"\n")
+                .weakens_tls()
+        );
+        assert!(
+            !p("brokers = \"b\"\n[properties]\n\"enable.ssl.certificate.verification\" = \"true\"\n")
+                .weakens_tls()
+        );
+        assert!(
+            p("brokers = \"b\"\n[properties]\n\"SSL.Endpoint.Identification.Algorithm\" = \"\"\n")
+                .weakens_tls()
+        );
     }
 
     #[test]

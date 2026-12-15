@@ -299,8 +299,15 @@ async fn checked_profile(args: &KafkaArgs) -> Result<KafkaProfile> {
         values.push(("url", vec![r.url.clone()]));
     }
     let name = args.conn.profile.as_deref().unwrap_or("kafka");
-    crate::cmd_policy::check_direct_connect(&args.policy, &args.conn.dir, name, "kafka", &values)
-        .await?;
+    crate::cmd_policy::check_direct_connect(
+        &args.policy,
+        &args.conn.dir,
+        name,
+        "kafka",
+        &values,
+        !profile.weakens_tls(),
+    )
+    .await?;
     Ok(profile)
 }
 

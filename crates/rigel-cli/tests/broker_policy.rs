@@ -332,3 +332,76 @@ fn rigel_isolated() -> Command {
         .env("RIGEL_CACHE_DIR", base.join("cache"));
     c
 }
+
+/// RIGEL-AUDIT-099: `forbid_insecure_tls` refuses the broker commands' `--insecure` before
+/// anything is dialed; without the flag that rule does not refuse them.
+#[test]
+fn forbid_insecure_tls_refuses_insecure_broker_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let policy = write_policy(
+        dir.path(),
+        "version = 1\n[[rule]]\nid = \"tls\"\nforbid_insecure_tls = true\n",
+    );
+    let cases: [&[&str]; 5] = [
+        &["mqtt", "--host", "mq.blocked.invalid", "pub", "t", "x"],
+        &[
+            "amqp",
+            "--url",
+            "amqps://rabbit.blocked.invalid:5671/%2f",
+            "pub",
+            "x",
+            "--routing-key",
+            "q",
+        ],
+        &[
+            "nats",
+            "--server",
+            "nats://n.blocked.invalid:4222",
+            "pub",
+            "s",
+            "x",
+        ],
+        &[
+            "redis",
+            "--url",
+            "rediss://r.blocked.invalid:6380",
+            "cmd",
+            "PING",
+        ],
+        &["kafka", "--brokers", "k.blocked.invalid:9093", "topics"],
+    ];
+    for args in cases {
+        let (head, tail) = args.split_at(1);
+        let o = rigel_in(dir.path())
+            .args(head)
+            .arg("--insecure")
+            .args(tail)
+            .env("RIGEL_POLICY", &policy)
+            .output()
+            .unwrap();
+        assert_refused(&o, "refused by policy", "verify_tls = false is forbidden");
+        let o = rigel_in(dir.path())
+            .args(args)
+            .env("RIGEL_POLICY", &policy)
+            .output()
+            .unwrap();
+        assert!(
+            !all(&o).contains("refused by policy"),
+            "{args:?}: {}",
+            all(&o)
+        );
+    }
+    // A `rediss://...#insecure` URL turns checks off without the flag (review of 099).
+    let o = rigel_in(dir.path())
+        .args([
+            "redis",
+            "--url",
+            "rediss://r.blocked.invalid:6380/#insecure",
+            "cmd",
+            "PING",
+        ])
+        .env("RIGEL_POLICY", &policy)
+        .output()
+        .unwrap();
+    assert_refused(&o, "refused by policy", "verify_tls = false is forbidden");
+}

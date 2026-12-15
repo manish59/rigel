@@ -419,6 +419,32 @@ pub struct ConnectionSpec {
 }
 
 impl ConnectionSpec {
+    /// Whether the connection uses TLS without checking the server certificate fully
+    /// (`tls.verify = "none"`; `"ca"` on Postgres and MySQL, which skips the host name; a
+    /// Redis `rediss://...#insecure` URL), for the policy's
+    /// `forbid_insecure_tls` (RIGEL-AUDIT-099).
+    pub fn skips_tls_verification(&self) -> bool {
+        // `ca` skips only the host name, and only Postgres and MySQL treat it so; the
+        // others verify fully with it.
+        let ca_weak = matches!(
+            self.kind.as_str(),
+            "postgres" | "postgresql" | "mysql" | "mariadb"
+        );
+        let by_tls = self.tls.as_ref().is_some_and(|t| match t.verify {
+            TlsVerify::None => true,
+            TlsVerify::Ca => ca_weak,
+            _ => false,
+        });
+        // A Redis store's `rediss://...#insecure` URL turns checks off by itself.
+        let redis_url = self.kind == "redis"
+            && self.url.as_deref().is_some_and(|u| {
+                // As redis-rs parses it: the `url` crate drops tabs and line breaks.
+                url::Url::parse(u.trim())
+                    .is_ok_and(|u| u.scheme() == "rediss" && u.fragment() == Some("insecure"))
+            });
+        by_tls || redis_url
+    }
+
     /// A spec with only a kind (tests, programmatic use).
     pub fn new(kind: impl Into<String>) -> Self {
         let c = ConnectionConfig::new(kind);
@@ -537,6 +563,36 @@ pub fn save_connection(root: &Path, name: &str, config: &ConnectionConfig) -> Db
 
 #[cfg(test)]
 mod tests {
+
+    /// RIGEL-AUDIT-099 review: `ca` counts as skipping checks only where the driver then
+    /// skips the host name (Postgres, MySQL); a Redis `rediss://...#insecure` URL counts.
+    #[test]
+    fn skips_tls_verification_by_driver() {
+        let spec = |kind: &str, verify: TlsVerify| {
+            let mut s = ConnectionSpec::new(kind);
+            s.tls = Some(TlsSpec {
+                verify,
+                ca: None,
+                cert: None,
+                key: None,
+            });
+            s
+        };
+        assert!(spec("postgres", TlsVerify::None).skips_tls_verification());
+        assert!(spec("postgres", TlsVerify::Ca).skips_tls_verification());
+        assert!(spec("mysql", TlsVerify::Ca).skips_tls_verification());
+        assert!(!spec("mssql", TlsVerify::Ca).skips_tls_verification());
+        assert!(!spec("mongodb", TlsVerify::Ca).skips_tls_verification());
+        assert!(!spec("postgres", TlsVerify::Full).skips_tls_verification());
+        let mut r = ConnectionSpec::new("redis");
+        r.url = Some("rediss://h:6380/#insecure".into());
+        assert!(r.skips_tls_verification());
+        r.url = Some("rediss://h:6380/#in\tsecure".into());
+        assert!(r.skips_tls_verification());
+        r.url = Some("rediss://h:6380/".into());
+        assert!(!r.skips_tls_verification());
+    }
+
     use super::*;
     use rigel_secrets::MemoryStore;
 

@@ -4515,6 +4515,10 @@ impl SendGuard for McpGuard {
                 self.known_endpoint("CONNECT", target)?;
                 self.policy_check("TCP", target)
             }
+            // Whether a connection may skip TLS certificate checks: the agent policy has no
+            // such rule; its host was judged by the op before it, and the governance guard
+            // judges `forbid_insecure_tls` (RIGEL-AUDIT-099).
+            "connect-insecure" => Ok(()),
             // A GraphQL schema fetch is an HTTP send: it stays on the session-start HTTP
             // origins, like `check`.
             "introspect" => {
@@ -4968,5 +4972,31 @@ mod conn_tests {
             s.saved_vars.environment.get("db_host").map(String::as_str),
             Some("db.local")
         );
+    }
+}
+
+#[cfg(test)]
+mod insecure_tls_tests {
+    use super::*;
+
+    /// RIGEL-AUDIT-099: `connect-insecure` asks only about `forbid_insecure_tls`, which the
+    /// agent policy has no rule for (the governance guard judges it). It is never judged as
+    /// a method, so a confirm-everything production rule does not refuse it; the item op
+    /// before it still is.
+    #[test]
+    fn connect_insecure_is_not_judged_as_a_method() {
+        let p: crate::policy::Policy = toml::from_str("[[confirm]]\nenvs = [\"prod\"]\n").unwrap();
+        let mut policy = EffectivePolicy::default();
+        policy.add(p).unwrap();
+        let g = McpGuard {
+            policy,
+            env: Some("prod".into()),
+            approved: BTreeSet::new(),
+            scope: Mutex::new(WriteScope::default()),
+            denials: Mutex::default(),
+            hosts: None,
+        };
+        assert!(g.check_op("connect-insecure", "wss://a.test:443/").is_ok());
+        assert!(g.check_op("item:websocket", "wss://a.test:443/").is_err());
     }
 }

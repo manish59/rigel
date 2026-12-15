@@ -286,6 +286,22 @@ pub fn check_connect(
     Ok(())
 }
 
+/// Ask the guard's `forbid_insecure_tls` about connection `name` to `addrs` when it skips
+/// TLS certificate checks (RIGEL-AUDIT-099); call it after [`check_connect`] passed the
+/// hosts, and only for such a connection.
+pub fn check_insecure_tls(
+    guard: Option<&dyn SendGuard>,
+    name: &str,
+    addrs: &[(String, u16)],
+) -> Result<(), String> {
+    let Some(g) = guard else { return Ok(()) };
+    for (h, p) in addrs {
+        g.check_op("connect-insecure", &connect_url(h, *p))
+            .map_err(|e| format!("connection `{name}` to {h}:{p} refused by policy: {e}"))?;
+    }
+    Ok(())
+}
+
 /// Ask the guard's address rules (`no_private_networks`, `deny_cidrs`) about every IP
 /// connection `name` will dial (RIGEL-AUDIT-081). `dialed` are the addresses after `[hosts]`
 /// aliases; a name in it is resolved here (literal IPs are judged as they are), and an
