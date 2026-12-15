@@ -153,6 +153,12 @@ impl SendGuard for PolicyGuard {
             // (`read_only`) do not; writes are governed by the connection's own settings.
             return self.decide("GET", "CONNECT", target);
         }
+        if op == "connect-insecure" {
+            // The same connection with TLS certificate checks turned off (`rigel grpc
+            // --insecure`, `rigel ws -k`, a desktop window's insecure option), so
+            // `forbid_insecure_tls` applies as it does to `verify_tls = false` (RIGEL-AUDIT-098).
+            return self.decide_tls("GET", "CONNECT (INSECURE TLS)", target, false);
+        }
         if op == "introspect" {
             // A GraphQL schema fetch reads; it is a POST on the wire only by protocol.
             return self.decide("GET", "POST (GRAPHQL INTROSPECTION)", target);
@@ -165,7 +171,19 @@ impl SendGuard for PolicyGuard {
 impl PolicyGuard {
     /// Evaluate a send as `method`, recording it in the audit log as `shown`.
     fn decide(&self, method: &str, shown: &str, url: &str) -> Result<(), String> {
+        self.decide_tls(method, shown, url, true)
+    }
+
+    /// [`Self::decide`] for a send whose TLS certificates are checked only when `verify_tls`.
+    fn decide_tls(
+        &self,
+        method: &str,
+        shown: &str,
+        url: &str,
+        verify_tls: bool,
+    ) -> Result<(), String> {
         let mut ctx = SendContext::new(method, url);
+        ctx.verify_tls = verify_tls;
         ctx.environment = self.environment.as_deref();
         ctx.collection = self.collection.as_deref();
         let decision = self.policy.evaluate_send(&ctx);
@@ -241,6 +259,28 @@ mod tests {
         assert_eq!(g.audit()[0].method, "CONNECT");
         // Other operations keep their legacy names and method rules.
         assert!(g.check_op("publish", "kafka://ok:9092/").is_err());
+    }
+
+    /// RIGEL-AUDIT-098: a connection with certificate checks off is held to
+    /// `forbid_insecure_tls`; a checked one, and an unchecked one without the rule, pass.
+    #[test]
+    fn insecure_connections_follow_forbid_insecure_tls() {
+        let g = guard("[[rule]]\nid=\"tls\"\nforbid_insecure_tls=true", None);
+        assert!(g.check_op("connect", "grpcs://api.example:443/").is_ok());
+        let e = g
+            .check_op("connect-insecure", "grpcs://api.example:443/")
+            .unwrap_err();
+        assert!(e.contains("verify_tls = false is forbidden"), "{e}");
+        assert_eq!(g.audit()[1].method, "CONNECT (INSECURE TLS)");
+        let open = guard("[[rule]]\nid=\"h\"\ndeny_hosts=[\"evil.com\"]", None);
+        assert!(
+            open.check_op("connect-insecure", "wss://ok.example:443/")
+                .is_ok()
+        );
+        assert!(
+            open.check_op("connect-insecure", "wss://evil.com:443/")
+                .is_err()
+        );
     }
 
     /// RIGEL-AUDIT-083: a GraphQL schema fetch is held to host rules, not `read_only`.

@@ -108,7 +108,14 @@ async fn open(
     } else {
         format!("https://{addr}")
     };
-    crate::cmd_policy::check_direct_url(policy, std::path::Path::new("."), "grpc", &url).await?;
+    crate::cmd_policy::check_direct_url(
+        policy,
+        std::path::Path::new("."),
+        "grpc",
+        &url,
+        !c.insecure,
+    )
+    .await?;
     if c.insecure {
         eprintln!(
             "WARNING: --insecure disables TLS server certificate verification; \
