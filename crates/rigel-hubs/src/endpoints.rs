@@ -293,7 +293,7 @@ pub fn check_connect(
 /// still apply. Fails closed when a name cannot be resolved. Without an address rule
 /// nothing is looked up. The driver resolves again when it dials: a DNS answer that changes
 /// in between is not seen (aliases and literal IPs do not change).
-pub(crate) async fn check_dialed(
+pub async fn check_dialed(
     guard: Option<&dyn SendGuard>,
     name: &str,
     configured: &[(String, u16)],

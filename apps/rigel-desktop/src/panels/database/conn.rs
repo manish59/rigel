@@ -254,6 +254,23 @@ pub async fn open(
     let addrs = rigel_hubs::db::connection_addresses(&spec).map_err(DbError::Config)?;
     crate::panels::safety::connect::check_in(&ctx.root, ctx.trusted, &spec.kind, &addrs)
         .map_err(DbError::Config)?;
+    // The address rules judge what the driver dials (RIGEL-AUDIT-081): this window applies
+    // no `[hosts]` aliases, so the hosts as configured, resolved. Through an SSH tunnel only
+    // the tunnel's host is dialed here.
+    let dialed = match &spec.ssh {
+        Some(ssh) => vec![(ssh.host.clone(), ssh.port)],
+        None => addrs.clone(),
+    };
+    crate::panels::safety::connect::check_dialed_in(
+        &ctx.root,
+        ctx.trusted,
+        &spec.kind,
+        &addrs,
+        dialed,
+        &Default::default(),
+    )
+    .await
+    .map_err(DbError::Config)?;
     let hook: ConfirmHook = Arc::new(move |_| confirmed.load(Ordering::SeqCst));
     let policy = WritePolicy {
         allow_writes,
@@ -373,5 +390,36 @@ pub async fn run_statements(
             truncated: stream.truncated(),
             ms: t.elapsed().as_millis() as u64,
         });
+    }
+}
+
+#[cfg(test)]
+mod address_rule_tests {
+    use super::*;
+
+    /// RIGEL-AUDIT-081: the Database window checks the address the driver dials. It applies
+    /// no `[hosts]` aliases, so that is the host as configured, resolved: `localhost`
+    /// passes a `deny_cidrs` rule by name but resolves to loopback. A literal IP was already
+    /// refused by name. Port 1 on this machine: nothing outside it is dialed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn dialed_addresses_follow_the_address_rules() {
+        use crate::panels::safety::connect::tests::{DENY_LOCAL_CIDRS, address_rules};
+        let d = address_rules(DENY_LOCAL_CIDRS);
+        let ctx = DbContext {
+            root: d.path().to_owned(),
+            trusted: true,
+            ..DbContext::default()
+        };
+        for host in ["localhost", "127.0.0.1"] {
+            let cfg = ConnectionConfig::from_toml(&format!(
+                "kind = \"postgres\"\nhost = \"{host}\"\nport = 1\nuser = \"u\"\ndatabase = \"d\"\n"
+            ))
+            .unwrap();
+            let e = match open(&ctx, &cfg, false, false, Arc::new(AtomicBool::new(false))).await {
+                Err(e) => e.to_string(),
+                Ok(_) => panic!("{host}: connected"),
+            };
+            assert!(e.contains("refused by policy"), "{host}: {e}");
+        }
     }
 }

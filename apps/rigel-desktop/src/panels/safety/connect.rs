@@ -61,6 +61,41 @@ pub fn check_in(
     rigel_hubs::endpoints::check_connect(g.as_deref(), name, addrs)
 }
 
+/// [`check`], then the address rules (`no_private_networks`, `deny_cidrs`) on `addrs` as
+/// dialed, for a window that applies no `[hosts]` aliases (RIGEL-AUDIT-081).
+pub async fn check_resolved(name: &str, addrs: &[(String, u16)]) -> Result<(), String> {
+    check(name, addrs)?;
+    check_dialed(name, addrs, addrs.to_vec(), &Default::default()).await
+}
+
+/// The policy's address rules on the addresses connection `name` dials (`dialed`, after the
+/// environment's `[hosts]` `aliases` applied to `configured`), names resolved off the async
+/// threads; nothing is looked up without such a rule (RIGEL-AUDIT-081). The open
+/// workspace's policy, as [`check`].
+pub async fn check_dialed(
+    name: &str,
+    configured: &[(String, u16)],
+    dialed: Vec<(String, u16)>,
+    aliases: &rigel_model::hosts::HostAliases,
+) -> Result<(), String> {
+    let (root, trusted) = active().unwrap_or_else(|| (PathBuf::from("."), false));
+    check_dialed_in(&root, trusted, name, configured, dialed, aliases).await
+}
+
+/// [`check_dialed`] against the policy of `root`.
+pub async fn check_dialed_in(
+    root: &Path,
+    trusted: bool,
+    name: &str,
+    configured: &[(String, u16)],
+    dialed: Vec<(String, u16)>,
+    aliases: &rigel_model::hosts::HostAliases,
+) -> Result<(), String> {
+    let g = guard_for(root, trusted)?;
+    rigel_hubs::endpoints::check_dialed(g.as_deref(), name, configured, move || Ok(dialed), aliases)
+        .await
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -99,5 +134,72 @@ pub(crate) mod tests {
         .unwrap();
         TEST_ACTIVE.with(|t| *t.borrow_mut() = Some((d.path().to_owned(), true)));
         d
+    }
+
+    /// The `deny_cidrs` rule of [`address_rules`]: loopback and 10/8 are refused once
+    /// resolved, while a host name (`localhost`) passes the name check.
+    pub(crate) const DENY_LOCAL_CIDRS: &str =
+        "deny_cidrs = [\"127.0.0.0/8\", \"::1/128\", \"10.0.0.0/8\"]\n";
+
+    /// A `no_private_networks` rule scoped to `*.example` names.
+    pub(crate) const NO_PRIVATE_EXAMPLE: &str =
+        "hosts = [\"*.example\"]\nno_private_networks = true\n";
+
+    /// A trusted workspace whose policy has one address `rule` (RIGEL-AUDIT-081), active on
+    /// this thread.
+    pub(crate) fn address_rules(rule: &str) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join(".rigel")).unwrap();
+        std::fs::write(
+            d.path().join(".rigel/policy.toml"),
+            format!("version = 1\n[[rule]]\nid = \"addr\"\n{rule}"),
+        )
+        .unwrap();
+        TEST_ACTIVE.with(|t| *t.borrow_mut() = Some((d.path().to_owned(), true)));
+        d
+    }
+
+    /// RIGEL-AUDIT-081: a name that resolves to a refused address, or an alias to one, is
+    /// refused after the name check passed it. Without an address rule nothing is looked
+    /// up, so a name that does not resolve still passes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn dialed_addresses_follow_the_address_rules() {
+        let none = rigel_model::hosts::HostAliases::default();
+        let d = address_rules(DENY_LOCAL_CIDRS);
+        let local = [("localhost".to_owned(), 1)];
+        assert!(
+            check_in(d.path(), true, "orders-db", &local).is_ok(),
+            "passes by name"
+        );
+        let e = check_dialed_in(d.path(), true, "orders-db", &local, local.to_vec(), &none)
+            .await
+            .unwrap_err();
+        assert!(
+            e.contains("orders-db") && e.contains("localhost:1 refused by policy"),
+            "{e}"
+        );
+        // An alias: the address dialed is judged under the configured name.
+        let d = address_rules(NO_PRIVATE_EXAMPLE);
+        let mut hosts = std::collections::BTreeMap::new();
+        hosts.insert("broker.example".to_owned(), "127.0.0.1".parse().unwrap());
+        let aliases = rigel_model::hosts::HostAliases::new(&hosts);
+        let configured = [("broker.example".to_owned(), 1)];
+        let dialed = vec![("127.0.0.1".to_owned(), 1)];
+        assert!(
+            check_in(d.path(), true, "kafka", &dialed).is_ok(),
+            "passes by name"
+        );
+        let e = check_dialed_in(d.path(), true, "kafka", &configured, dialed, &aliases)
+            .await
+            .unwrap_err();
+        assert!(e.contains("broker.example:1 refused by policy"), "{e}");
+        // No address rule: no lookup, so an unresolvable name is not refused here.
+        let d = deny_evil();
+        let nothing = [("nothing.invalid".to_owned(), 1)];
+        assert!(
+            check_dialed_in(d.path(), true, "x", &nothing, nothing.to_vec(), &none)
+                .await
+                .is_ok()
+        );
     }
 }

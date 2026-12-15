@@ -640,7 +640,7 @@ impl KafkaView {
                 return;
             }
         }
-        let (mut profile, secrets) = match self.profile(cx) {
+        let (profile, secrets) = match self.profile(cx) {
             Ok(p) => p,
             Err(e) => {
                 self.status = Some(e);
@@ -650,27 +650,20 @@ impl KafkaView {
         };
         self.log.update(cx, |l, _| l.set_secrets(secrets.clone()));
         self.produced.update(cx, |l, _| l.set_secrets(secrets));
-        // The environment's `[hosts]` aliases apply to the bootstrap servers.
         self.bootstrap = profile
             .brokers
             .split(',')
             .map(|a| rigel_model::hosts::split_host_port(a).0.to_owned())
             .collect();
-        profile.brokers = self.host_aliases().map_list(&profile.brokers).0;
-        let client = match session::client(&profile, self.trusted) {
-            Ok(c) => c,
-            Err(e) => {
-                self.state = ConnState::Failed(e);
-                cx.notify();
-                return;
-            }
-        };
         self.status = profile.warnings().into_iter().next();
-        self.client = Some(client.clone());
+        self.client = None;
         self.state = ConnState::Connecting;
-        let job = session::cluster(client);
+        // The environment's `[hosts]` aliases apply to the bootstrap servers; the client is
+        // built after the policy checks, off the UI thread (they may resolve names).
+        let job = session::connect(profile, self.trusted, self.host_aliases());
         self.fetch(job, cx, |t, r, cx| match r {
-            Ok(c) => {
+            Ok((client, c)) => {
+                t.client = Some(client);
                 t.state = ConnState::Connected;
                 t.cluster = Some(c);
                 if let Some(next) = t.then.take() {
