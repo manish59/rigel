@@ -128,8 +128,13 @@ async fn form_addresses(form: &Form) -> Result<Vec<(String, u16)>, String> {
 /// its address rules on what the client dials (RIGEL-AUDIT-081; no `[hosts]` aliases here).
 pub(crate) async fn check_form(form: &Form) -> Result<(), String> {
     let addrs = form_addresses(form).await?;
-    if form.insecure {
-        // Certificate checks off: `forbid_insecure_tls` applies (RIGEL-AUDIT-099).
+    // Certificate checks off, by the option or a Redis `rediss://...#insecure` address:
+    // `forbid_insecure_tls` applies (RIGEL-AUDIT-099).
+    let redis_url = form.source == Source::Redis
+        && form
+            .redis_config()
+            .is_ok_and(|c| c.skips_tls_verification());
+    if form.insecure || redis_url {
         crate::panels::safety::connect::check_insecure(form.source.name(), &addrs)?;
     }
     crate::panels::safety::connect::check_resolved(form.source.name(), &addrs).await
@@ -773,6 +778,11 @@ mod tests {
                 assert!(!e.contains("refused by policy"), "checked TLS refused: {e}");
             }
         }
+        // A Redis `rediss://...#insecure` address turns checks off without the option.
+        let mut f = Form::new(Source::Redis);
+        f.addr = "rediss://127.0.0.1:1/#insecure".into();
+        let e = check_form(&f).await.expect_err("#insecure allowed");
+        assert!(e.contains("verify_tls = false is forbidden"), "{e}");
     }
 
     #[test]

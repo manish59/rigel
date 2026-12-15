@@ -391,4 +391,17 @@ fn forbid_insecure_tls_refuses_insecure_broker_commands() {
             all(&o)
         );
     }
+    // A `rediss://...#insecure` URL turns checks off without the flag (review of 099).
+    let o = rigel_in(dir.path())
+        .args([
+            "redis",
+            "--url",
+            "rediss://r.blocked.invalid:6380/#insecure",
+            "cmd",
+            "PING",
+        ])
+        .env("RIGEL_POLICY", &policy)
+        .output()
+        .unwrap();
+    assert_refused(&o, "refused by policy", "verify_tls = false is forbidden");
 }

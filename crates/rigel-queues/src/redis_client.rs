@@ -103,7 +103,22 @@ pub fn redact_url(url: &str) -> String {
     }
 }
 
+/// Whether a Redis URL turns TLS certificate checks off by itself: a `rediss://` URL whose
+/// fragment is `insecure` (redis-rs reads `#insecure` that way), RIGEL-AUDIT-099 review.
+pub fn url_skips_tls_verification(url: &str) -> bool {
+    let u = url.trim();
+    u.get(..9)
+        .is_some_and(|s| s.eq_ignore_ascii_case("rediss://"))
+        && u.rsplit_once('#').is_some_and(|(_, f)| f == "insecure")
+}
+
 impl RedisConfig {
+    /// Whether this connection skips TLS certificate checks: `insecure`, or a `rediss://`
+    /// URL ending in `#insecure` (for the policy's `forbid_insecure_tls`, RIGEL-AUDIT-099).
+    pub fn skips_tls_verification(&self) -> bool {
+        self.insecure || url_skips_tls_verification(&self.url)
+    }
+
     /// The URL with overrides (and a Sentinel-resolved host) applied.
     fn effective_url(&self, host_port: Option<(&str, u16)>) -> Result<url::Url> {
         let mut u = url::Url::parse(&self.url).context("invalid Redis URL")?;
@@ -777,6 +792,24 @@ fn parse_stream_reply(v: Resp) -> Vec<Message> {
 
 #[cfg(test)]
 mod tests {
+
+    /// RIGEL-AUDIT-099 review: a `rediss://` URL ending in `#insecure` skips certificate
+    /// checks in redis-rs, so it counts as insecure; nothing else in a URL does.
+    #[test]
+    fn rediss_insecure_fragment_counts_as_skipping_checks() {
+        assert!(url_skips_tls_verification("rediss://h:6380/#insecure"));
+        assert!(url_skips_tls_verification(" REDISS://h/0#insecure"));
+        assert!(!url_skips_tls_verification("rediss://h:6380/"));
+        assert!(!url_skips_tls_verification("redis://h/#insecure"));
+        assert!(!url_skips_tls_verification("rediss://h/#other"));
+        let c = RedisConfig {
+            url: "rediss://h/".into(),
+            insecure: true,
+            ..Default::default()
+        };
+        assert!(c.skips_tls_verification());
+    }
+
     use super::*;
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};

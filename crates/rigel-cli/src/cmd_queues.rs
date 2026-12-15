@@ -298,7 +298,13 @@ pub async fn redis(args: RedisArgs, json: bool) -> Result<bool> {
     let sentinels = cfg.sentinel.as_ref().map(|s| s.addrs.clone());
     let mut values = vec![("url", vec![cfg.url.clone()])];
     values.extend(sentinels.map(|a| ("address", a)));
-    check_policy(&args.policy, "redis", &values, !args.insecure).await?;
+    check_policy(
+        &args.policy,
+        "redis",
+        &values,
+        !cfg.skips_tls_verification(),
+    )
+    .await?;
     let c = RedisClient::connect(&cfg).await?;
     match args.command {
         RedisCommand::Cmd { args } => out(

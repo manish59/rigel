@@ -211,11 +211,17 @@ impl MessageHub {
             &addrs,
         )
         .map_err(|e| anyhow!("{e}"))?;
-        // A Kafka profile with certificate checks off: `forbid_insecure_tls` (RIGEL-AUDIT-099).
-        if kind == "kafka"
-            && kafka_profile_with(&t, &self.root, &interp, ctx.env_name.as_deref())
-                .is_ok_and(|p| p.weakens_tls())
-        {
+        // Certificate checks off: `forbid_insecure_tls` (RIGEL-AUDIT-099). A setting that
+        // cannot be read fails here, before anything connects.
+        let skips_tls = match kind {
+            "kafka" => {
+                kafka_profile_with(&t, &self.root, &interp, ctx.env_name.as_deref())?.weakens_tls()
+            }
+            "redis" => redis_config(&t)?.skips_tls_verification(),
+            "smtp" => t.get("insecure").and_then(toml::Value::as_bool) == Some(true),
+            _ => false,
+        };
+        if skips_tls {
             crate::endpoints::check_insecure_tls(
                 self.guard.get().map(|g| g.as_ref()),
                 &conn.info.name,
@@ -1692,9 +1698,44 @@ pub(crate) mod connection_tests {
 
     /// RIGEL-AUDIT-099: a Kafka connection that turns certificate checks off (`[tls]
     /// insecure_skip_verify` or a TLS-weakening property) asks the guard before connecting,
+    /// RIGEL-AUDIT-099 review: a Redis connection whose `rediss://` URL ends in `#insecure`,
+    /// and an SMTP connection with `insecure = true`, ask the guard before connecting; the
+    /// same connections with checks on do not. Run from the Kafka test (shared setup).
+    async fn redis_and_smtp_without_certificate_checks_ask_the_guard() {
+        let cases = [
+            ("redis", "url = \"rediss://127.0.0.1:1/#insecure\"\n", true),
+            ("redis", "url = \"rediss://127.0.0.1:1/\"\n", false),
+            (
+                "smtp",
+                "host = \"127.0.0.1\"\nport = 1\ninsecure = true\n",
+                true,
+            ),
+            ("smtp", "host = \"127.0.0.1\"\nport = 1\n", false),
+        ];
+        for (kind, body, insecure) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            write(
+                dir.path(),
+                "connections/messaging/c.toml",
+                &format!("kind = \"{kind}\"\n{body}"),
+            );
+            let store: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
+            let hub = MessageHub::new(dir.path().to_path_buf());
+            hub.set_context(ctx("dev", store));
+            hub.set_guard(Arc::new(NoInsecureTls));
+            let refused = hub
+                .settings(kind, "c", &json!({}))
+                .await
+                .err()
+                .is_some_and(|e| format!("{e:#}").contains("verify_tls = false"));
+            assert_eq!(refused, insecure, "{kind}: {body}");
+        }
+    }
+
     /// to subscribe and to publish; one that keeps them on does not.
     #[tokio::test(flavor = "multi_thread")]
     async fn kafka_connections_without_certificate_checks_ask_the_guard() {
+        redis_and_smtp_without_certificate_checks_ask_the_guard().await;
         let cases = [
             ("[tls]\nenabled = true\ninsecure_skip_verify = true\n", true),
             (
