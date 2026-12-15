@@ -30,15 +30,15 @@ impl std::error::Error for PolicyViolation {}
 pub struct PolicyOpts {
     /// Enforce this policy file (repeatable). `RIGEL_POLICY` may list files
     /// separated like `PATH`. Files merge; later ones only add restrictions.
-    #[arg(long = "policy", value_name = "FILE")]
+    #[arg(long = "policy", value_name = "FILE", global = true)]
     pub policy: Vec<PathBuf>,
     /// Also read the collection's own `.rigel/policy.toml` (it can only
     /// restrict). Same as `RIGEL_TRUST_POLICY_FILES=1`; a policy with
     /// `[discovery] collection_policy = false` still forbids it.
-    #[arg(long = "trust-policy-files")]
+    #[arg(long = "trust-policy-files", global = true)]
     pub trust_policy_files: bool,
     /// Approve sends that a policy marks "needs confirmation".
-    #[arg(long = "policy-approve")]
+    #[arg(long = "policy-approve", global = true)]
     pub policy_approve: bool,
 }
 
@@ -169,6 +169,48 @@ pub fn guard(
         )
         .approving_confirmations(approve),
     )
+}
+
+/// Apply the governance policy to a direct broker command before it connects
+/// (`rigel mqtt|amqp|nats|kafka|redis|sqs|sns|pubsub|servicebus`, RIGEL-AUDIT-093), as
+/// `rigel run` applies it to a connection: every host goes through the host rules, and when
+/// a rule sets `no_private_networks` or `deny_cidrs` the resolved addresses go through the
+/// address rules. `values` are the client's address settings read like a saved connection's
+/// keys (`url`, `brokers`, `servers`, `endpoint`, `address`); `name` is the saved connection
+/// or request the command uses, else `kind`. The policy loads as for `rigel run`, `dir`
+/// being where a trusted `.rigel/policy.toml` is looked for. No policy: nothing is checked.
+pub async fn check_direct_connect(
+    opts: &PolicyOpts,
+    dir: &Path,
+    name: &str,
+    kind: &str,
+    values: &[(&str, Vec<String>)],
+) -> Result<()> {
+    let Some(policy) = load(opts, dir)? else {
+        return Ok(());
+    };
+    let mut t = toml::Table::new();
+    for (key, list) in values {
+        let list = list.iter().cloned().map(toml::Value::String).collect();
+        t.insert((*key).to_owned(), toml::Value::Array(list));
+    }
+    let addrs = rigel_hubs::endpoints::addresses(kind, &t);
+    // No environment and no collection: a rule scoped by `envs` or `collections` applies
+    // only when its globs match everything (`*`).
+    let guard =
+        PolicyGuard::new(Arc::new(policy), None, None).approving_confirmations(opts.policy_approve);
+    rigel_hubs::endpoints::check_connect(Some(&guard), name, &addrs).map_err(PolicyViolation)?;
+    let dialed = addrs.clone();
+    rigel_hubs::endpoints::check_dialed(
+        Some(&guard),
+        name,
+        &addrs,
+        || Ok(dialed),
+        &rigel_model::hosts::HostAliases::default(),
+    )
+    .await
+    .map_err(PolicyViolation)?;
+    Ok(())
 }
 
 #[derive(Serialize)]

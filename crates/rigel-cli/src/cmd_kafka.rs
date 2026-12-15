@@ -19,6 +19,8 @@ pub struct KafkaArgs {
     pub command: KafkaCommand,
     #[command(flatten)]
     pub conn: ConnArgs,
+    #[command(flatten)]
+    pub policy: crate::cmd_policy::PolicyOpts,
 }
 
 /// Connection options shared by every subcommand.
@@ -287,6 +289,21 @@ fn profile_from(c: &ConnArgs) -> Result<KafkaProfile> {
     Ok(p)
 }
 
+/// The connection profile, refused when the governance policy refuses a host it reaches (the
+/// brokers, the Schema Registry), as `rigel run` does (RIGEL-AUDIT-093). It is named after
+/// `--profile`, else `kafka`; a trusted `.rigel/policy.toml` is looked for in `--dir`.
+async fn checked_profile(args: &KafkaArgs) -> Result<KafkaProfile> {
+    let profile = profile_from(&args.conn)?;
+    let mut values = vec![("brokers", vec![profile.brokers.clone()])];
+    if let Some(r) = profile.registry.as_ref().filter(|r| !r.url.is_empty()) {
+        values.push(("url", vec![r.url.clone()]));
+    }
+    let name = args.conn.profile.as_deref().unwrap_or("kafka");
+    crate::cmd_policy::check_direct_connect(&args.policy, &args.conn.dir, name, "kafka", &values)
+        .await?;
+    Ok(profile)
+}
+
 /// What the command line lets a profile do (token commands, weakened TLS).
 fn trust_from(c: &ConnArgs) -> ProfileTrust {
     let env = std::env::var("RIGEL_KAFKA_ALLOW_COMMAND").is_ok_and(|v| v == "1");
@@ -311,7 +328,7 @@ fn split_kv(s: &str, what: &str) -> Result<(String, String)> {
 /// messages than asked for (exit 1, like a failed test).
 pub async fn run(args: KafkaArgs) -> Result<bool> {
     if let KafkaCommand::Consume(_) = &args.command {
-        let profile = profile_from(&args.conn)?;
+        let profile = checked_profile(&args).await?;
         for w in profile.warnings() {
             eprintln!("warning: {w}");
         }
@@ -325,7 +342,7 @@ pub async fn run(args: KafkaArgs) -> Result<bool> {
 }
 
 async fn run_admin(args: KafkaArgs) -> Result<()> {
-    let profile = profile_from(&args.conn)?;
+    let profile = checked_profile(&args).await?;
     for w in profile.warnings() {
         eprintln!("warning: {w}");
     }
