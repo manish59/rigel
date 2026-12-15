@@ -264,23 +264,31 @@ piped, the status line goes to stderr and stdout is the raw body. `--json` print
 the envelope with `data.{status,time_ms,size,headers,body,json,tests,expectations}`. A request
 of a collection also shows `<project> / <env>` on the status line and in `data.scope`.
 
-## Direct broker commands and the policy
+## Direct connection commands and the policy
 
-`rigel mqtt`, `amqp`, `nats`, `kafka`, `redis`, `sqs`, `sns`, `pubsub` and `servicebus`
-follow the governance policy ([policy.md](policy.md)) the way `rigel run` does for a
-connection: `--policy FILE` (anywhere on the line, except after `rigel redis cmd`, whose remaining
-words are the Redis command: put it before `cmd`), `RIGEL_POLICY`, and the project's own
-`.rigel/policy.toml` when trusted (`--trust-policy-files`, `RIGEL_TRUST_POLICY_FILES=1`).
+`rigel mqtt`, `amqp`, `nats`, `kafka`, `redis`, `sqs`, `sns`, `pubsub`, `servicebus`, `db`,
+`grpc`, `ws` (plain, Socket.IO and GraphQL subscriptions) and `sse` follow the governance
+policy ([policy.md](policy.md)) the way `rigel run` does for a connection: `--policy FILE`
+(anywhere on the line, except after `rigel redis cmd`, whose remaining words are the Redis
+command: put it before `cmd`), `RIGEL_POLICY`, and the project's own `.rigel/policy.toml`
+when trusted (`--trust-policy-files`, `RIGEL_TRUST_POLICY_FILES=1`).
 Before connecting, each host the client will dial (the broker, every `--server` / broker,
 Redis sentinels, the Schema Registry, the cloud endpoint, default ones included) is
 checked against the host rules, and against `no_private_networks` / `deny_cidrs` after
-resolving it. A refusal reads ``connection `orders` to k1.example:9092 refused by policy: ...``
+resolving it. For `rigel db` these are the hosts of the saved connection as the driver reads
+them (`host`/`port`, every host of its connection string, an `[ssh]` bastion); through an SSH
+tunnel only the bastion is resolved for the address rules, the database being reached by it.
+For `grpc`, `ws` and `sse` it is the URL's host and port, judged with the URL's own scheme
+(`https`/`http` for gRPC, as the address is dialed: `https` unless `--plaintext`;
+`ws`/`wss`; the Socket.IO and SSE `http`/`https` URL), so `require_tls` and scheme-pinned
+host patterns apply as to a request.
+A refusal reads ``connection `orders` to k1.example:9092 refused by policy: ...``
 and exits 4; nothing is dialed. The name is the saved connection or request
-(`kafka --profile`, `mqtt|amqp|nats --file`), else the command (`mqtt`, `sqs`, ...). There
-is no environment or collection, so a rule scoped by `envs` or `collections` applies only
-when its globs match everything. The trusted policy file is looked for in `--dir` (`kafka`),
-the saved request's collection (`--file`), else the current directory. With no policy
-nothing changes.
+(`db` connection, `kafka --profile`, `mqtt|amqp|nats|ws --file`), else the command (`mqtt`,
+`sqs`, `grpc`, `ws`, `socketio`, `sse`, ...). There is no environment or collection, so a rule
+scoped by `envs` or `collections` applies only when its globs match everything. The trusted
+policy file is looked for in the collection (`db`), `--dir` (`kafka`), the saved request's
+collection (`--file`), else the current directory. With no policy nothing changes.
 
 ## Code-first tests: `rigel test <path>`
 
