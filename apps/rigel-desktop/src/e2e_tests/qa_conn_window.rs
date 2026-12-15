@@ -264,6 +264,7 @@ async fn qa_i11_empty_state(cx: &mut TestAppContext) {
 /// I11.10 (live) Test all across every testenv service: databases and brokers connect,
 /// wrong password and stopped server fail with the driver's message.
 #[gpui::test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh exec cargo test -p rigel-desktop qa_ -- --ignored"]
 async fn qa_i11_live_test_all_services(cx: &mut TestAppContext) {
     if !live("qa_i11_live_test_all_services") {
         return;

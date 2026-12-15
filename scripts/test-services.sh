@@ -159,17 +159,22 @@ run_tests() {
     echo "==> $name" >&2
     if ! "$@"; then rc=1; failed+=("$name"); fi
   }
+  # The live tests are #[ignore]d so a plain `cargo test` reports them as ignored, not
+  # passed (RIGEL-AUDIT-021); --include-ignored runs them, and each fails if its service
+  # variables are missing. OpenSearch is only in the FULL=1 profile.
+  local skip_os=()
+  if [ "${FULL:-0}" != "1" ]; then skip_os=(--skip opensearch); fi
   suite "rigel-db live (pg, mysql, mssql)" \
-    cargo test -p rigel-db --features live-db live_tests -- --test-threads=1
+    cargo test -p rigel-db --features live-db live_tests -- --include-ignored --test-threads=1
   suite "rigel-db-nosql live (mongo)" \
-    env RIGEL_DOCKER_TESTS=1 cargo test -p rigel-db-nosql live_ -- --test-threads=1
+    env RIGEL_DOCKER_TESTS=1 cargo test -p rigel-db-nosql live_ -- --include-ignored --test-threads=1
   suite "rigel-integrations live (s3, loki, jaeger)" \
-    cargo test -p rigel-integrations --test live -- --test-threads=1
+    cargo test -p rigel-integrations --test live -- --include-ignored ${skip_os[@]+"${skip_os[@]}"} --test-threads=1
   suite "rigel-cli kafka publish (unit, live broker)" \
-    cargo test -p rigel-cli --bin rigel kafka_publish_against_a_live_broker
+    cargo test -p rigel-cli --bin rigel kafka_publish_against_a_live_broker -- --include-ignored
   suite "rigel-cli e2e (services, stack, db, db_nosql, queues)" \
     cargo test -p rigel-cli --test e2e_services --test e2e_stack --test db --test db_nosql \
-    --test queues_cli "$@" -- --test-threads=1
+    --test queues_cli "$@" -- --include-ignored --test-threads=1
   suite "demo collection" demo
   if [ "${KEEP_UP:-0}" != "1" ]; then down; fi
   if [ $rc -ne 0 ]; then echo "FAILED: ${failed[*]}" >&2; else echo "all live suites passed" >&2; fi

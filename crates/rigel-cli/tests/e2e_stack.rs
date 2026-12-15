@@ -16,12 +16,14 @@ use std::sync::Once;
 use common::Coll;
 use serde_json::Value;
 
+/// The tests here are `#[ignore]`d, so `cargo test` lists them as ignored. Asked for
+/// (`--ignored`) without the stack, they fail rather than pass unrun (RIGEL-AUDIT-021).
 fn enabled() -> bool {
-    if std::env::var("RIGEL_TEST_SERVICES").as_deref() == Ok("1") {
-        return true;
-    }
-    eprintln!("skipped: set RIGEL_TEST_SERVICES=1 (scripts/test-services.sh test) to run");
-    false
+    assert!(
+        std::env::var("RIGEL_TEST_SERVICES").as_deref() == Ok("1"),
+        "set RIGEL_TEST_SERVICES=1 with the testenv stack running (scripts/test-services.sh test)"
+    );
+    true
 }
 
 fn root() -> PathBuf {
@@ -132,6 +134,7 @@ fn tests_of(report: &Value) -> Vec<(String, String, bool, String)> {
 // ------------------------------------------------------------------ demo collection
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn demo_collection_passes_against_every_service() {
     if !enabled() {
         return;
@@ -172,6 +175,7 @@ fn demo_collection_passes_against_every_service() {
 }
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn demo_trace_check_without_correlate_fails_correctly() {
     if !enabled() {
         return;
@@ -190,6 +194,7 @@ fn demo_trace_check_without_correlate_fails_correctly() {
 // ------------------------------------------------------------------ SQL: params + schema
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn sql_params_and_schema_browse_on_postgres_mysql_and_mssql() {
     if !enabled() {
         return;
@@ -281,6 +286,7 @@ fn assert_fails(c: &Coll, extra: &[&str], envs: &[(&str, &str)], msg: &str) {
 }
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn mongo_find_mismatch_fails_correctly() {
     if !enabled() {
         return;
@@ -295,6 +301,7 @@ fn mongo_find_mismatch_fails_correctly() {
 }
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn mongo_write_on_read_only_connection_fails_correctly() {
     if !enabled() {
         return;
@@ -330,6 +337,7 @@ fn mongo_write_on_read_only_connection_fails_correctly() {
 }
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn redis_and_dynamo_wrong_values_fail_correctly() {
     if !enabled() {
         return;
@@ -361,6 +369,7 @@ fn redis_and_dynamo_wrong_values_fail_correctly() {
 const S3_READ_ONLY: &str = "kind = \"minio\"\nendpoint = \"http://127.0.0.1:19000\"\nregion = \"us-east-1\"\naccess_key = \"rigelminio\"\nsecret_key_var = \"S3_SECRET_KEY\"\n";
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn s3_missing_object_and_read_only_put_fail_correctly() {
     if !enabled() {
         return;
@@ -395,6 +404,7 @@ fn s3_missing_object_and_read_only_put_fail_correctly() {
 }
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn loki_missing_line_and_error_lines_fail_correctly() {
     if !enabled() {
         return;
@@ -427,6 +437,7 @@ fn loki_missing_line_and_error_lines_fail_correctly() {
 }
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn jaeger_span_for_another_service_fails_correctly() {
     if !enabled() {
         return;

@@ -537,9 +537,8 @@ mod tests {
     #[ignore = "needs a generated scale fixture"]
     fn scale_timings() {
         use std::time::Instant;
-        let Some(dir) = std::env::var_os("RIGEL_SCALE_COLLECTION") else {
-            return;
-        };
+        let dir = std::env::var_os("RIGEL_SCALE_COLLECTION")
+            .expect("set RIGEL_SCALE_COLLECTION to a generated scale fixture");
         let root = std::path::PathBuf::from(dir);
         let cache = tempfile::tempdir().unwrap();
         let t = Instant::now();

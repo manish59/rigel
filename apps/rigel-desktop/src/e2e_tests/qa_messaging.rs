@@ -161,6 +161,7 @@ async fn qa_j_broker_down_fails_correctly(cx: &mut TestAppContext) {
 
 /// J3.1 Redis pub/sub (live).
 #[gpui::test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh exec cargo test -p rigel-desktop qa_ -- --ignored"]
 async fn qa_j3_live_redis_pubsub(cx: &mut TestAppContext) {
     if !live("qa_j3_live_redis_pubsub") {
         return;
@@ -181,6 +182,7 @@ async fn qa_j3_live_redis_pubsub(cx: &mut TestAppContext) {
 
 /// J4.1 MQTT (live).
 #[gpui::test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh exec cargo test -p rigel-desktop qa_ -- --ignored"]
 async fn qa_j4_live_mqtt(cx: &mut TestAppContext) {
     if !live("qa_j4_live_mqtt") {
         return;
@@ -201,6 +203,7 @@ async fn qa_j4_live_mqtt(cx: &mut TestAppContext) {
 
 /// J5.2 NATS (live).
 #[gpui::test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh exec cargo test -p rigel-desktop qa_ -- --ignored"]
 async fn qa_j5_live_nats(cx: &mut TestAppContext) {
     if !live("qa_j5_live_nats") {
         return;
@@ -221,6 +224,7 @@ async fn qa_j5_live_nats(cx: &mut TestAppContext) {
 
 /// J1.1 RabbitMQ: subscribe to a queue, publish to it through the default exchange.
 #[gpui::test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh exec cargo test -p rigel-desktop qa_ -- --ignored"]
 async fn qa_j1_live_amqp_queue(cx: &mut TestAppContext) {
     if !live("qa_j1_live_amqp_queue") {
         return;
@@ -255,6 +259,7 @@ async fn qa_j1_live_amqp_queue(cx: &mut TestAppContext) {
 
 /// J1.4 Subscribing to a queue that does not exist names it (Rigel does not create it).
 #[gpui::test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh exec cargo test -p rigel-desktop qa_ -- --ignored"]
 async fn qa_j1_live_amqp_missing_queue_fails_correctly(cx: &mut TestAppContext) {
     if !live("qa_j1_live_amqp_missing_queue_fails_correctly") {
         return;
@@ -276,6 +281,7 @@ async fn qa_j1_live_amqp_missing_queue_fails_correctly(cx: &mut TestAppContext) 
 
 /// J1.3 RabbitMQ with a wrong password: refused, and the error never shows the password.
 #[gpui::test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh exec cargo test -p rigel-desktop qa_ -- --ignored"]
 async fn qa_j1_live_amqp_wrong_password_fails_correctly(cx: &mut TestAppContext) {
     if !live("qa_j1_live_amqp_wrong_password_fails_correctly") {
         return;
