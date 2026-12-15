@@ -30,7 +30,7 @@ anyhow.workspace = true
 base64.workspace = true
 clap.workspace = true
 tempfile.workspace = true
-uuid.workspace = true
+uuid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 wiremock.workspace = true

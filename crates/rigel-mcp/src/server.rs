@@ -87,7 +87,7 @@ pub struct McpConfig {
     /// there is no project at all.
     pub project_root: Option<PathBuf>,
     /// A person set `--allow-agent-writes`: data-changing agent actions run without asking.
-    /// Production stays read-only. Never on by default.
+    /// Writes in a production environment still ask every time. Never on by default.
     pub allow_agent_writes: bool,
 }
 
@@ -161,9 +161,30 @@ struct Inner {
     audit: Audit,
     /// Random id of this MCP session (one `RigelMcp` per session).
     session: String,
-    /// Origins each served collection used when the session started (saved request URLs and
-    /// environment URL values), the hosts a one-off request may go to besides `allowed_hosts`.
-    baseline: BTreeMap<PathBuf, Vec<Origin>>,
+    /// Places each served collection used when the session started: HTTP origins (the hosts a
+    /// send may go to besides `allowed_hosts`) and connection endpoints, kept apart.
+    baseline: BTreeMap<PathBuf, SessionHosts>,
+}
+
+/// The places a collection used when the session started, kept apart by kind so a database
+/// or broker cannot borrow an API's host:port, nor an HTTP send a database's (RIGEL-AUDIT-082).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SessionHosts {
+    /// HTTP origins: saved HTTP/GraphQL request URLs, their OAuth 2.0 endpoints and
+    /// environment values that are `http`/`https` URLs.
+    pub(crate) http: Vec<Origin>,
+    /// Connection endpoints: saved connections, non-HTTP items' addresses, brokers saved on
+    /// items, and environment values that are URLs of any other scheme.
+    pub(crate) endpoints: Vec<Origin>,
+}
+
+/// Add `o` to `set` unless an origin equal to it is already there.
+fn add_origin(set: &mut Vec<Origin>, o: Option<Origin>) {
+    if let Some(o) = o
+        && !set.iter().any(|x| x.same_origin(&o))
+    {
+        set.push(o);
+    }
 }
 
 /// The Rigel MCP server (cheap to clone; one per session).
@@ -987,38 +1008,127 @@ fn env_for(root: &Path, named: Option<&str>) -> Option<String> {
     })
 }
 
-/// The origins a collection uses on disk now: every saved HTTP request's URL resolved in each
-/// environment (secrets excluded), and every environment value that is an absolute URL.
-fn baseline_origins(root: &Path) -> Vec<Origin> {
+/// The places a collection uses on disk now. HTTP origins: every saved HTTP request's URL
+/// resolved in each environment and its OAuth 2.0 endpoints, and every environment value that
+/// is an `http`/`https` URL. Connection endpoints: saved connections' hosts, non-HTTP items'
+/// addresses, and every other environment value that is an absolute URL.
+fn baseline_origins(root: &Path) -> SessionHosts {
     let Ok(c) = load_collection(root) else {
-        return Vec::new();
+        return SessionHosts::default();
     };
-    let mut out: Vec<Origin> = Vec::new();
-    let mut add = |o: Option<Origin>| {
-        if let Some(o) = o
-            && !out.iter().any(|x| x.same_origin(&o))
-        {
-            out.push(o);
-        }
-    };
+    let mut out = SessionHosts::default();
+    let ctx = rigel_model::project::context_for(root).ok();
     let mut scopes: Vec<VariableScopes> = vec![VariableScopes::default()];
-    for e in &c.environments {
+    for shared in &c.environments {
+        // With the personal overlay (`environments/.local/`), as sends see it.
+        let e = ctx
+            .as_ref()
+            .and_then(|ctx| ctx.with_overlay(shared).ok())
+            .unwrap_or_else(|| shared.clone());
         let mut v = VariableScopes::default();
-        for var in e.variables.iter().filter(|v| v.enabled && !v.secret) {
+        for var in e.variables.iter().filter(|v| v.enabled) {
             v.environment.insert(var.key.clone(), var.value.clone());
-            add(Origin::of_url(&var.value));
+            let o = Origin::of_url(&var.value);
+            let http = o
+                .as_ref()
+                .is_some_and(|o| matches!(o.scheme.as_deref(), Some("http" | "https")));
+            add_origin(
+                if http {
+                    &mut out.http
+                } else {
+                    &mut out.endpoints
+                },
+                o,
+            );
         }
         scopes.push(v);
     }
-    for (_, item) in c.flatten() {
+    for (anc, item) in c.flatten() {
         if !item.request.kind.is_http_like() {
             continue;
         }
+        let eff_auth = Collection::effective_auth(&anc, &item.request);
         for sc in &scopes {
-            add(Origin::of_url(&resolve_url(
-                &script_view(&item.request).url,
-                sc,
-            )));
+            add_origin(
+                &mut out.http,
+                Origin::of_url(&resolve_url(&script_view(&item.request).url, sc)),
+            );
+            // The saved OAuth endpoints (token, authorize, device) are hosts the project uses.
+            for u in auth_urls(&auth::resolve(eff_auth, sc)) {
+                add_origin(&mut out.http, Origin::of_url(&u));
+            }
+        }
+    }
+    // Non-HTTP items (WebSocket URL, gRPC target) and the saved connections' hosts: the
+    // places a run may open a connection to with saved credentials (RIGEL-AUDIT-072).
+    for (_, item) in c.flatten() {
+        let r = &item.request;
+        if r.kind.is_http_like() {
+            continue;
+        }
+        for sc in &scopes {
+            let mut resolved = r.clone();
+            resolved.url = resolve_url(&r.url, sc);
+            if let Some(w) = resolved.websocket.as_mut() {
+                w.url = resolve_url(&w.url, sc);
+            }
+            if let Some(g) = resolved.grpc.as_mut() {
+                g.target = resolve_url(&g.target, sc);
+            }
+            if let Some(u) = resolved.network_url() {
+                add_origin(&mut out.endpoints, Origin::of_url(&endpoint_url(&u)));
+            }
+            // Brokers and addresses saved on the item itself (`[kafka] brokers`,
+            // `[message] address`), which `network_url` does not cover.
+            let inline = match (&r.kafka, &r.message) {
+                (Some(k), _) => Some(("kafka", serde_json::to_value(k).ok())),
+                (_, Some(m)) => Some((
+                    m.source.split(':').next().unwrap_or_default(),
+                    serde_json::to_value(m).ok(),
+                )),
+                _ => None,
+            };
+            if let Some((kind, Some(serde_json::Value::Object(mut m)))) = inline {
+                for v in m.values_mut() {
+                    if let serde_json::Value::String(s) = v {
+                        *s = interpolate(s, sc);
+                    }
+                }
+                for (h, port) in rigel_hubs::messages::inline_addresses(kind, &m) {
+                    add_origin(
+                        &mut out.endpoints,
+                        Origin::of_url(&rigel_hubs::endpoints::connect_url(&h, port)),
+                    );
+                }
+            }
+        }
+    }
+    let (conns, _) = rigel_hubs::project_of(root);
+    let mut dirs = vec![conns.join(rigel_db::config::DATABASES_DIR)];
+    dirs.extend(rigel_model::connection::Family::ALL.map(|f| conns.join(f.dir())));
+    for dir in dirs {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let p = entry.path();
+            if p.extension().is_none_or(|x| x != "toml") {
+                continue;
+            }
+            let Some(t) = std::fs::read_to_string(&p)
+                .ok()
+                .and_then(|s| s.parse::<toml::Table>().ok())
+            else {
+                continue;
+            };
+            let kind = t.get("kind").and_then(toml::Value::as_str).unwrap_or("");
+            for sc in &scopes {
+                let mut t = t.clone();
+                rigel_model::connection::interpolate_table(&mut t, &|s| interpolate(s, sc));
+                for (h, port) in rigel_hubs::endpoints::addresses(kind, &t) {
+                    add_origin(
+                        &mut out.endpoints,
+                        Origin::of_url(&rigel_hubs::endpoints::connect_url(&h, port)),
+                    );
+                }
+            }
         }
     }
     out
@@ -1337,8 +1447,11 @@ impl RigelMcp {
     }
 
     async fn policy(&self, root: &Path) -> Result<EffectivePolicy, String> {
-        let mut paths = vec![root.join(".rigel/agent-policy.toml")];
-        paths.extend(self.inner.cfg.user_policy.clone());
+        let paths = crate::policy::policy_paths(
+            root,
+            self.inner.cfg.project_root.as_deref(),
+            self.inner.cfg.user_policy.as_deref(),
+        );
         tokio::task::spawn_blocking(move || {
             let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
             EffectivePolicy::load(&refs)
@@ -1392,19 +1505,21 @@ impl RigelMcp {
     }
 
     /// Ask the person before the agent changes data (MCP elicitation), unless they set
-    /// `--allow-agent-writes`. Refuses when the client cannot ask; audit-logs the decision.
+    /// `--allow-agent-writes`. In a production environment the person is always asked, flag
+    /// or not (RIGEL-AUDIT-004). Refuses when the client cannot ask; audit-logs the decision.
     async fn approve_writes(
         &self,
         peer: &Peer<RoleServer>,
         call: &mut Call,
         actions: &[WriteAction],
         env: Option<&str>,
+        production: bool,
         scope: &str,
     ) -> Result<(), String> {
         if actions.is_empty() {
             return Ok(());
         }
-        if self.inner.cfg.allow_agent_writes {
+        if self.inner.cfg.allow_agent_writes && !production {
             note_decision(call, "allow: agent writes (--allow-agent-writes)");
             return Ok(());
         }
@@ -1422,6 +1537,19 @@ impl RigelMcp {
                 note_decision(call, "confirm: agent write declined");
                 Err("the user declined this data-changing action; nothing was sent".into())
             }
+            Err(_) if production => {
+                note_decision(
+                    call,
+                    "deny: production write needs approval (client cannot ask)",
+                );
+                Err(
+                    "this action changes data in a production environment, which always \
+                     needs the user's approval in the chat (`--allow-agent-writes` does not \
+                     cover production), but this client does not support elicitation, so it \
+                     cannot ask; nothing was sent."
+                        .into(),
+                )
+            }
             Err(_) => {
                 note_decision(call, "deny: agent write needs approval (client cannot ask)");
                 Err(
@@ -1430,7 +1558,7 @@ impl RigelMcp {
                      user can allow agent writes for this server by adding \
                      `--allow-agent-writes` to the MCP server arguments themselves (for \
                      example `rigel mcp install --client <client> --allow-agent-writes \
-                     --write`). Production stays read-only either way."
+                     --write`). Writes in a production environment still ask every time."
                         .into(),
                 )
             }
@@ -2286,7 +2414,7 @@ impl RigelMcp {
 
     /// Verify an evidence folder.
     #[tool(
-        description = "Check an evidence folder against its SHA256SUMS: result OK or MISMATCH, the files that differ, are missing or were added, and the fingerprint (sha256 of SHA256SUMS) to compare with the one recorded outside the folder."
+        description = "Check an evidence folder against its SHA256SUMS: integrity OK or MISMATCH, the files that differ, are missing or were added, and the fingerprint (sha256 of SHA256SUMS) to compare with the one recorded outside the folder. Integrity is not the run's result: also read verdict (pass|fail|incomplete) and dry_run (a dry run is not evidence) before calling the evidence good."
     )]
     async fn verify_evidence(
         &self,
@@ -2699,6 +2827,39 @@ impl RigelMcp {
         ))
     }
 
+    /// Like [`Self::origin_known`] for a connection or non-HTTP item address: the host and
+    /// port must match a session-start connection endpoint (the scheme is not compared:
+    /// `tcp://db:5432/` and `postgres://db:5432` are the same place).
+    fn endpoint_known(
+        baseline: &[Origin],
+        policy: &EffectivePolicy,
+        target: &str,
+    ) -> Result<(), String> {
+        let Some(t) = Origin::of_url(&endpoint_url(target)) else {
+            return Err(format!(
+                "`{}` is not an address this server can check",
+                redact_url(target)
+            ));
+        };
+        if policy.restricts_hosts() && policy.origin_allowed(&t) {
+            return Ok(());
+        }
+        if baseline
+            .iter()
+            .any(|o| o.host.eq_ignore_ascii_case(&t.host) && o.port == t.port)
+        {
+            return Ok(());
+        }
+        Err(format!(
+            "{}:{} is not a host this project used when the session started (no saved \
+             connection, item or environment value pointed there; files written during the \
+             session do not count). Ask the user to list it in an `allowed_hosts` agent \
+             policy; this stops saved credentials from going to a host the agent just chose",
+            t.host,
+            t.port.unwrap_or(0)
+        ))
+    }
+
     /// Send, following redirects by hand so every hop passes the policy and
     /// credentials never cross an origin boundary.
     #[allow(clippy::too_many_arguments)]
@@ -2838,11 +2999,9 @@ impl RigelMcp {
         check_agent_vars(&agent_vars)?;
         // The environment the request really uses (the project's selected one when none is
         // named): policy, the prompt and the advisory all see this one.
-        let baseline: Vec<Origin> = if one_off {
-            self.inner.baseline.get(root).cloned().unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        // Hosts the project used when the session started (see `check_origin` below).
+        let session_baseline = self.inner.baseline.get(root);
+        let baseline: Vec<Origin> = session_baseline.map(|h| h.http.clone()).unwrap_or_default();
         let env_owned = env_for(root, env_arg);
         let env_arg = env_owned.as_deref();
         call.env = env_owned.clone();
@@ -2872,6 +3031,12 @@ impl RigelMcp {
 
         // Guardrails run on the fully resolved request, before any network use.
         let policy = self.policy(root).await?;
+        // A one-off send is always held to the session-start hosts. A saved request is too
+        // when its project existed at session start and no `allowed_hosts` policy decides
+        // hosts instead, so an agent cannot rewrite `base_url` (set_env_var, create_item, ...)
+        // and then send the saved credentials there (RIGEL-AUDIT-003). Projects created
+        // during the session have no baseline: everything in them was written by the agent.
+        let check_origin = one_off || (session_baseline.is_some() && !policy.restricts_hosts());
         let saved_url = resolve_url(&script_view(req).url, &scopes.saved_vars);
         Self::check_origin_change(
             &policy,
@@ -2885,6 +3050,8 @@ impl RigelMcp {
         })?;
         if one_off {
             unresolved_variables(&prepared, env_arg)?;
+        }
+        if check_origin {
             Self::origin_known(&baseline, &policy, &prepared.url).inspect_err(|e| {
                 call.decision = format!("deny: {e}");
             })?;
@@ -2901,6 +3068,12 @@ impl RigelMcp {
             writes::writes_of(req, &prepared.method, &headers, &prepared.url, flags);
         let resolved = auth::resolve(eff_auth, &scopes.vars);
         for u in auth_urls(&resolved) {
+            // The token endpoint receives the client secret: same hosts rule (RIGEL-AUDIT-003).
+            if check_origin {
+                Self::origin_known(&baseline, &policy, &u).inspect_err(|e| {
+                    call.decision = format!("deny: {e}");
+                })?;
+            }
             let d = policy.decide_url(env_arg, "POST", &u);
             self.enforce(peer, call, d).await?;
         }
@@ -2928,7 +3101,11 @@ impl RigelMcp {
             } else {
                 "This request"
             };
-            self.approve_writes(peer, call, &write_actions, env_arg, what)
+            let production = scopes
+                .env
+                .as_ref()
+                .is_some_and(rigel_model::env::is_production_env);
+            self.approve_writes(peer, call, &write_actions, env_arg, production, what)
                 .await?;
         }
         let token_scope = auth::token_scope(root);
@@ -2943,6 +3120,8 @@ impl RigelMcp {
                     tokens: &inner.tokens,
                     interactive: false,
                     scope: &scope,
+                    // Auth URLs are held to the session hosts before the send.
+                    guard: None,
                 };
                 auth::apply(&resolved, &mut p, &ctx)
                     .await
@@ -2953,7 +3132,7 @@ impl RigelMcp {
         };
         let mut wire = vec![prepared.clone()];
         let hops = HopRules {
-            baseline: one_off.then_some(baseline.as_slice()),
+            baseline: check_origin.then_some(baseline.as_slice()),
         };
         let env = env_arg;
         let (mut resp, last) = self
@@ -2978,6 +3157,7 @@ impl RigelMcp {
                         tokens: &inner.tokens,
                         interactive: false,
                         scope: &scope,
+                        guard: None,
                     };
                     auth::challenge(&resolved, &last, &resp2, &ctx).await
                 })
@@ -3493,12 +3673,20 @@ impl RigelMcp {
         let _resolver = resolve_refs(&mut scopes, Trust::Full).await?;
         call.redactor = scopes.redactor.clone();
         let policy = self.policy(&root).await?;
+        // A connection the agent wrote or redirected this session must not log in with the
+        // user's stored secret somewhere new: same session-start hosts as runs (RIGEL-AUDIT-072).
+        let hosts = if policy.restricts_hosts() {
+            None
+        } else {
+            self.inner.baseline.get(&root).cloned()
+        };
         let guard = Arc::new(McpGuard {
             policy,
             env: env_name.clone(),
             approved: BTreeSet::new(),
             scope: Mutex::new(WriteScope::default()),
             denials: Mutex::new(Vec::new()),
+            hosts,
         });
         let t0 = Instant::now();
         let mut out = match place {
@@ -3559,7 +3747,11 @@ impl RigelMcp {
                     let mut results = Vec::new();
                     let mut all_open = true;
                     for (h, p) in addrs {
-                        if let Err(e) = guard.check("TCP", &format!("tcp://{h}:{p}/")) {
+                        // A TCP probe sends no credentials: only the policy's host rules
+                        // apply (the database branch logs in, so it is held to the
+                        // session-start hosts).
+                        let url = rigel_hubs::endpoints::connect_url(&h, p);
+                        if let Err(e) = guard.check("TCP", &url) {
                             call.decision = format!("deny: {e}");
                             return Err(e);
                         }
@@ -3840,6 +4032,16 @@ impl RigelMcp {
             let resolved =
                 auth::resolve(Collection::effective_auth(anc, &item.request), &scopes.vars);
             for u in auth_urls(&resolved) {
+                // The run fetches tokens before its guard sees a URL, so the token endpoint
+                // is held to the session-start hosts here (RIGEL-AUDIT-003).
+                if !policy.restricts_hosts()
+                    && let Some(hosts) = self.inner.baseline.get(&root)
+                {
+                    Self::origin_known(&hosts.http, &policy, &u).map_err(|e| {
+                        call.decision = format!("deny: {e}");
+                        format!("blocked by agent policy: {e}")
+                    })?;
+                }
                 let d = policy.decide_url(env_name.as_deref(), "POST", &u);
                 if let d @ Decision::Deny(_) = d {
                     self.enforce(peer, call, d).await?;
@@ -3861,7 +4063,12 @@ impl RigelMcp {
         self.take_rate(&policy, selected.len() * iterations as usize)
             .inspect_err(|e| call.decision = format!("deny: {e}"))?;
         // One question for the whole run, with how many writes it contains.
-        let flag = self.inner.cfg.allow_agent_writes;
+        // `--allow-agent-writes` does not cover a production environment (RIGEL-AUDIT-004).
+        let production = scopes
+            .env
+            .as_ref()
+            .is_some_and(rigel_model::env::is_production_env);
+        let flag = self.inner.cfg.allow_agent_writes && !production;
         let scope = if let Some(given) = writes_given {
             given
         } else if flag || write_actions.is_empty() {
@@ -3878,8 +4085,15 @@ impl RigelMcp {
                     "{what} (prove may send these writes up to {n} times, once per fault run)"
                 ),
             };
-            self.approve_writes(peer, call, &write_actions, env_name.as_deref(), &what)
-                .await?;
+            self.approve_writes(
+                peer,
+                call,
+                &write_actions,
+                env_name.as_deref(),
+                production,
+                &what,
+            )
+            .await?;
             WriteScope::of(&write_actions, false).with_script_flags(&script_flags)
         };
         // A prove baseline is approved for its replays: every fault run gets a fresh budget.
@@ -3899,6 +4113,13 @@ impl RigelMcp {
             approved,
             scope: Mutex::new(scope),
             denials: Mutex::new(Vec::new()),
+            // Same rule as run_request: hold saved requests to the session-start hosts when
+            // the project existed then and no `allowed_hosts` policy decides hosts.
+            hosts: if policy.restricts_hosts() {
+                None
+            } else {
+                self.inner.baseline.get(&root).cloned()
+            },
         });
         let opts = RunOptions {
             guard: Some(guard.clone()),
@@ -4210,6 +4431,10 @@ pub(crate) struct McpGuard {
     /// What the person approved this run to write; every write send takes from it.
     pub(crate) scope: Mutex<WriteScope>,
     pub(crate) denials: Mutex<Vec<String>>,
+    /// Session-start places sends must stay on: HTTP sends on `http`, connections and
+    /// non-HTTP items on `endpoints` (`None`: no such check, e.g. an `allowed_hosts` policy
+    /// decides hosts, or the project was created this session).
+    pub(crate) hosts: Option<SessionHosts>,
 }
 
 impl McpGuard {
@@ -4242,6 +4467,11 @@ impl SendGuard for McpGuard {
         // DNS, TCP and TLS probes (pm.dns/pm.tcp/pm.tls, test_connection) send no data:
         // only the policy's host rules apply to them.
         let probe = matches!(method, "DNS" | "TCP" | "TLS");
+        // A real HTTP send stays on the session-start hosts (RIGEL-AUDIT-003).
+        if !probe && let Some(hosts) = &self.hosts {
+            RigelMcp::origin_known(&hosts.http, &self.policy, url)
+                .map_err(|e| self.deny(method, url, e))?;
+        }
         // A real HTTP send: a data-changing one must be inside what was approved.
         if !probe && writes::http_is_write(method) && !self.scope().take_http(method, url) {
             return Err(self.deny(
@@ -4278,9 +4508,53 @@ impl SendGuard for McpGuard {
                     ))
                 }
             }
-            // A non-HTTP item: classified and approved up front.
-            other => self.policy_check(&rigel_engine::single::legacy_op_name(other), target),
+            // Opening a database or broker connection: it stays on the session-start hosts
+            // (a rewritten connection file or `{{db_host}}` cannot carry the saved password
+            // elsewhere), and the policy's host rules apply (RIGEL-AUDIT-018/072).
+            "connect" => {
+                self.known_endpoint("CONNECT", target)?;
+                self.policy_check("TCP", target)
+            }
+            // A GraphQL schema fetch is an HTTP send: it stays on the session-start HTTP
+            // origins, like `check`.
+            "introspect" => {
+                if let Some(hosts) = &self.hosts {
+                    RigelMcp::origin_known(&hosts.http, &self.policy, target)
+                        .map_err(|e| self.deny("INTROSPECT", target, e))?;
+                }
+                self.policy_check("INTROSPECT", target)
+            }
+            // A non-HTTP item: classified and approved up front; its address (WebSocket URL,
+            // gRPC target) stays on the session-start hosts too.
+            other => {
+                let label = rigel_engine::single::legacy_op_name(other);
+                self.known_endpoint(&label, target)?;
+                self.policy_check(&label, target)
+            }
         }
+    }
+}
+
+impl McpGuard {
+    /// With session-start hosts, refuse a non-HTTP `target` whose host and port are not
+    /// among the connection endpoints (nor allowed by an `allowed_hosts` policy); an HTTP
+    /// origin alone does not count (RIGEL-AUDIT-082).
+    fn known_endpoint(&self, label: &str, target: &str) -> Result<(), String> {
+        let Some(hosts) = &self.hosts else {
+            return Ok(());
+        };
+        RigelMcp::endpoint_known(&hosts.endpoints, &self.policy, target)
+            .map_err(|e| self.deny(label, target, e))
+    }
+}
+
+/// `target` as a URL: a bare `host:port` (gRPC targets) becomes `tcp://host:port/`.
+pub(crate) fn endpoint_url(target: &str) -> String {
+    let t = target.trim();
+    if t.contains("://") {
+        t.to_owned()
+    } else {
+        format!("tcp://{t}/")
     }
 }
 
@@ -4493,7 +4767,7 @@ impl ServerHandler for RigelMcp {
              write_rigel_tests), call project_overview, then create_item or create_cross_test \
              (HTTP -> database -> Kafka/Redis steps passing values), validate, and run. The user \
              sees and edits the files in the Rigel app. Credentials are applied inside Rigel and \
-             never shown; refer to variables as {{name}} and never write secret values. Calls are \
+             known secret values are masked in results; refer to variables as {{name}} and never write secret values. Calls are \
              subject to the user's agent policy and are logged. Validation protocols (GxP / SOX): \
              call the tool validation_guide (also a prompt and a resource), then list_requirements, add_requirement, \
              create_test_case, traceability; a person reviews the files in a pull request and \

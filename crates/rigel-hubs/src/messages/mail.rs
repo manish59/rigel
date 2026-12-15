@@ -103,7 +103,7 @@ impl MessageHub {
             .filter(|c| !c.is_empty())
             .or_else(|| text(arg, "profile").filter(|c| !c.is_empty()))
             .unwrap_or_else(|| "smtp".to_owned());
-        let (conn, t) = self.settings("smtp", &name, arg)?;
+        let (conn, t) = self.settings("smtp", &name, arg).await?;
         if t.get("allow_publish").and_then(toml::Value::as_bool) == Some(false) {
             bail!(
                 "sending is not allowed on the `{name}` connection (`allow_publish = false`); \

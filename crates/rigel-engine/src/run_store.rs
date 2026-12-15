@@ -215,16 +215,25 @@ fn ensure_ignored(root: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Replace every secret value in `s` with `***` (short secrets only where
+/// Replace every secret value in `s`, in any of its encoded forms
+/// ([`rigel_secretscan::secret_forms`]), with `***` (short secrets only where
 /// they stand as a whole token, see [`replace_secret`]).
 pub fn mask(s: &str, secrets: &[String]) -> String {
     let mut out = s.to_owned();
-    for v in secrets {
-        if let Some(m) = replace_secret(&out, v) {
-            out = m;
-        }
-    }
+    mask_in_place(&mut out, &all_forms(secrets));
     out
+}
+
+/// Every encoded form of every secret, longest first.
+fn all_forms(secrets: &[String]) -> Vec<String> {
+    let mut forms: Vec<String> = secrets
+        .iter()
+        .filter(|v| !v.is_empty())
+        .flat_map(|v| rigel_secretscan::secret_forms(v))
+        .collect();
+    forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
+    forms.dedup();
+    forms
 }
 
 /// Secrets shorter than this are masked only as whole tokens: a short value
@@ -262,14 +271,16 @@ pub fn replace_secret(text: &str, secret: &str) -> Option<String> {
     Some(out)
 }
 
-fn mask_in_place(s: &mut String, secrets: &[String]) {
-    for v in secrets {
-        if let Some(m) = replace_secret(s, v) {
+/// Mask `forms` (from [`all_forms`]) in `s`.
+fn mask_in_place(s: &mut String, forms: &[String]) {
+    for f in forms {
+        if let Some(m) = replace_secret(s, f) {
             *s = m;
         }
     }
 }
 
+/// Mask `forms` (from [`all_forms`]) in every string of `r`.
 fn mask_result(r: &mut RequestResult, secrets: &[String]) {
     if secrets.is_empty() {
         return;
@@ -296,6 +307,7 @@ fn mask_result(r: &mut RequestResult, secrets: &[String]) {
 
 /// Mask `secrets` in every string of the summary.
 pub fn mask_summary(s: &mut RunSummary, secrets: &[String]) {
+    let secrets = &all_forms(secrets);
     for r in &mut s.results {
         mask_result(r, secrets);
     }
@@ -371,6 +383,8 @@ pub struct RunWriter {
     id: String,
     started_ms: u64,
     secrets: Vec<String>,
+    /// Every encoded form of `secrets` ([`all_forms`]), for streamed results.
+    forms: Vec<String>,
     stream: Option<BufWriter<std::fs::File>>,
     responses: Option<Arc<ResponseStore>>,
 }
@@ -419,6 +433,7 @@ impl RunWriter {
             dir,
             id,
             started_ms,
+            forms: all_forms(&secrets),
             secrets,
             stream: Some(stream),
             responses: None,
@@ -450,7 +465,7 @@ impl RunWriter {
             return;
         };
         let mut r = r.clone();
-        mask_result(&mut r, &self.secrets);
+        mask_result(&mut r, &self.forms);
         cap_result(&mut r);
         let ok = serde_json::to_writer(&mut *w, &r).is_ok() && w.write_all(b"\n").is_ok();
         if !ok {

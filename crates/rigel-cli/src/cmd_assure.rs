@@ -35,6 +35,9 @@ pub struct ProveArgs {
     /// Run scripts and db/message steps even if the folder is not trusted.
     #[arg(long)]
     pub trust: bool,
+    /// Policy files and options, as `rigel run` takes them.
+    #[command(flatten)]
+    pub policy: crate::cmd_policy::PolicyOpts,
 }
 
 /// Arguments of `rigel coverage`.
@@ -74,7 +77,18 @@ pub async fn prove(a: ProveArgs, json: bool) -> Result<bool> {
             root.display()
         );
     }
+    // The policy applies to every send of every fault run, as in `rigel run` (RIGEL-AUDIT-001).
+    let guard = crate::cmd_policy::load(&a.policy, &root)?.map(|p| {
+        crate::cmd_policy::guard(
+            &std::sync::Arc::new(p),
+            environment.as_ref().map(|e| e.name.as_str()),
+            &collection.meta.name,
+            a.policy.policy_approve,
+        ) as std::sync::Arc<dyn rigel_engine::single::SendGuard>
+    });
     let local = LocalRun {
+        guard,
+        secret_resolver: None,
         overrides: secrets_from_process_env(environment.as_ref()),
         root: root.clone(),
         environment,

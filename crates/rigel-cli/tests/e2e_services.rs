@@ -1,5 +1,5 @@
 //! Real-service end-to-end tests: Kafka, Postgres, MySQL, SQL Server, Redis, NATS, RabbitMQ
-//! (AMQP) and MQTT in Docker. Opt-in: every test prints a note and returns unless `RIGEL_TEST_SERVICES=1`.
+//! (AMQP) and MQTT in Docker. Opt-in: every test is `#[ignore]`d and needs `RIGEL_TEST_SERVICES=1`.
 //! Start the stack and run the suite with `scripts/test-services.sh test`.
 //!
 //! Each behaviour is a `_passes` / `_fails_correctly` pair like `e2e_negative.rs`: the failing
@@ -17,12 +17,14 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use common::{Coll, request};
 use rigel_testkit::fixture::Fixture;
 
+/// The tests here are `#[ignore]`d, so `cargo test` lists them as ignored. Asked for
+/// (`--ignored`) without the stack, they fail rather than pass unrun (RIGEL-AUDIT-021).
 fn enabled() -> bool {
-    if std::env::var("RIGEL_TEST_SERVICES").as_deref() == Ok("1") {
-        return true;
-    }
-    eprintln!("skipped: set RIGEL_TEST_SERVICES=1 (scripts/test-services.sh test) to run");
-    false
+    assert!(
+        std::env::var("RIGEL_TEST_SERVICES").as_deref() == Ok("1"),
+        "set RIGEL_TEST_SERVICES=1 with the testenv stack running (scripts/test-services.sh test)"
+    );
+    true
 }
 
 /// A name that is unique per test run, so topics, queues and tables never collide.
@@ -93,6 +95,7 @@ fn pubsub_js(source: &str, value: &str, want: &str, timeout_ms: u32) -> String {
 // ------------------------------------------------------------------ Redis
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn redis_real_publish_and_wait_passes() {
     if !enabled() {
         return;
@@ -102,6 +105,7 @@ fn redis_real_publish_and_wait_passes() {
 }
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn redis_real_wait_for_a_missing_message_fails_correctly() {
     if !enabled() {
         return;
@@ -116,6 +120,7 @@ fn redis_real_wait_for_a_missing_message_fails_correctly() {
 // ------------------------------------------------------------------ NATS
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn nats_real_publish_and_wait_passes() {
     if !enabled() {
         return;
@@ -134,6 +139,7 @@ fn nats_real_publish_and_wait_passes() {
 }
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn nats_real_wait_for_a_wrong_value_fails_correctly() {
     if !enabled() {
         return;
@@ -153,6 +159,7 @@ fn nats_real_wait_for_a_wrong_value_fails_correctly() {
 // ------------------------------------------------------------------ MQTT
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn mqtt_real_publish_and_wait_passes() {
     if !enabled() {
         return;
@@ -162,6 +169,7 @@ fn mqtt_real_publish_and_wait_passes() {
 }
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn mqtt_real_wait_for_a_missing_message_fails_correctly() {
     if !enabled() {
         return;
@@ -173,6 +181,7 @@ fn mqtt_real_wait_for_a_missing_message_fails_correctly() {
 // ------------------------------------------------------------------ RabbitMQ (AMQP)
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn amqp_real_publish_and_wait_passes() {
     if !enabled() {
         return;
@@ -182,6 +191,7 @@ fn amqp_real_publish_and_wait_passes() {
 }
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn amqp_real_wait_for_a_missing_message_fails_correctly() {
     if !enabled() {
         return;
@@ -222,6 +232,7 @@ fn kafka_js(topic: &str, want: &str, timeout_ms: u32) -> String {
 }
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn kafka_real_produce_and_wait_passes() {
     if !enabled() {
         return;
@@ -231,6 +242,7 @@ fn kafka_real_produce_and_wait_passes() {
 }
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn kafka_real_wait_for_a_missing_message_fails_correctly() {
     if !enabled() {
         return;
@@ -240,6 +252,7 @@ fn kafka_real_wait_for_a_missing_message_fails_correctly() {
 }
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn kafka_real_cli_produce_then_consume_passes() {
     if !enabled() {
         return;
@@ -275,6 +288,7 @@ fn kafka_real_cli_produce_then_consume_passes() {
 
 /// The filter must hide a message that does not match.
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn kafka_real_cli_consume_filter_hides_non_matching_messages() {
     if !enabled() {
         return;
@@ -300,6 +314,7 @@ fn kafka_real_cli_consume_filter_hides_non_matching_messages() {
 }
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn kafka_real_cli_consume_a_missing_message_fails_correctly() {
     if !enabled() {
         return;
@@ -376,7 +391,7 @@ impl Sql {
             if writes {
                 args.push("--allow-writes");
             }
-            let o = std::process::Command::new(env!("CARGO_BIN_EXE_rigel"))
+            let o = rigel_isolated()
                 .args(&args)
                 .env("RIGEL_TRUST", "1")
                 .env(k, v)
@@ -458,7 +473,7 @@ impl Sql {
 
     fn drop_table(&self, c: &Coll, table: &str) {
         let (k, v) = self.password_env;
-        let _ = std::process::Command::new(env!("CARGO_BIN_EXE_rigel"))
+        let _ = rigel_isolated()
             .args([
                 "db",
                 "query",
@@ -512,48 +527,56 @@ impl Sql {
 }
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn postgres_real_query_passes() {
     if enabled() {
         PG.query_passes();
     }
 }
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn postgres_real_row_mismatch_fails_correctly() {
     if enabled() {
         PG.row_mismatch_fails();
     }
 }
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn postgres_real_read_only_guard_passes() {
     if enabled() {
         PG.read_only_guard_passes();
     }
 }
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn postgres_real_read_only_guard_fails_correctly() {
     if enabled() {
         PG.read_only_guard_fails();
     }
 }
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn mysql_real_query_passes() {
     if enabled() {
         MYSQL.query_passes();
     }
 }
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn mysql_real_row_mismatch_fails_correctly() {
     if enabled() {
         MYSQL.row_mismatch_fails();
     }
 }
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn mysql_real_read_only_guard_passes() {
     if enabled() {
         MYSQL.read_only_guard_passes();
     }
 }
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn mysql_real_read_only_guard_fails_correctly() {
     if enabled() {
         MYSQL.read_only_guard_fails();
@@ -561,24 +584,28 @@ fn mysql_real_read_only_guard_fails_correctly() {
 }
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn mssql_real_query_passes() {
     if enabled() {
         MSSQL.query_passes();
     }
 }
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn mssql_real_row_mismatch_fails_correctly() {
     if enabled() {
         MSSQL.row_mismatch_fails();
     }
 }
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn mssql_real_read_only_guard_passes() {
     if enabled() {
         MSSQL.read_only_guard_passes();
     }
 }
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn mssql_real_read_only_guard_fails_correctly() {
     if enabled() {
         MSSQL.read_only_guard_fails();
@@ -602,6 +629,7 @@ fn items_collection(db: Option<&Sql>) -> Coll {
 }
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn saved_kafka_items_passes() {
     if !enabled() {
         return;
@@ -630,6 +658,7 @@ fn saved_kafka_items_passes() {
 }
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn saved_kafka_item_consume_nothing_fails_correctly() {
     if !enabled() {
         return;
@@ -656,6 +685,7 @@ fn saved_kafka_item_consume_nothing_fails_correctly() {
 }
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn saved_message_items_passes() {
     if !enabled() {
         return;
@@ -688,6 +718,7 @@ fn saved_message_items_passes() {
 }
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn saved_message_item_wait_timeout_fails_correctly() {
     if !enabled() {
         return;
@@ -711,6 +742,7 @@ fn saved_message_item_wait_timeout_fails_correctly() {
 }
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn saved_db_items_pass() {
     if !enabled() {
         return;
@@ -738,6 +770,7 @@ fn saved_db_items_pass() {
 }
 
 #[test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh test"]
 fn saved_db_item_wrong_row_fails_correctly() {
     if !enabled() {
         return;
@@ -768,4 +801,15 @@ fn saved_db_item_wrong_row_fails_correctly() {
         );
         d.drop_table(&seeded, &table);
     }
+}
+
+/// `rigel` with config, data and cache directories of this test process only, so tests never
+/// write to the developer's trust store, history or vault (RIGEL-AUDIT-053).
+fn rigel_isolated() -> std::process::Command {
+    let base = std::env::temp_dir().join(format!("rigel-cli-test-{}", std::process::id()));
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_rigel"));
+    c.env("RIGEL_CONFIG_DIR", base.join("config"))
+        .env("RIGEL_DATA_DIR", base.join("data"))
+        .env("RIGEL_CACHE_DIR", base.join("cache"));
+    c
 }

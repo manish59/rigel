@@ -63,10 +63,11 @@ crate = "rustpython-doc"
 expression = "Python-2.0.1"
 license-files = [{ path = "LICENSE", hash = 0x89e6df3c }]
 
-# OWNER DECISION NEEDED: the `malachite` big-integer crates are LGPL-3.0-only and are linked
-# statically into rigel-cli / rigel-desktop through rustpython-vm (the `python` feature, on by
-# default). Scoped to exactly these crates so no other LGPL dependency passes unnoticed.
-# Alternatives: build without `python`, or replace the Python engine.
+# The `malachite` big-integer crates are LGPL-3.0-only and are linked statically into
+# rigel-cli / rigel-desktop through rustpython-vm (the `python` feature, on by default).
+# Owner decision 2026-12-14 (ADR 0043): keep Python and comply (notices, FSF texts and the
+# crates' source in every release; docs/legal/lgpl.md). Scoped to exactly these crates so no
+# other LGPL dependency passes unnoticed.
 [[licenses.exceptions]]
 allow = ["LGPL-3.0-only"]
 crate = "malachite-base"

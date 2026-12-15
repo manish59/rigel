@@ -436,6 +436,13 @@ pub struct AuthArgs {
     /// Where to write the HTML report.
     #[arg(long, value_name = "PATH", default_value = "rigel-auth-report.html")]
     report_html: PathBuf,
+    /// Trust the collection for this invocation only (also `RIGEL_TRUST=1`). Untrusted
+    /// collections run without their request-level proxy/TLS overrides, `[hosts]` aliases
+    /// and file reads.
+    #[arg(long)]
+    trust: bool,
+    #[command(flatten)]
+    policy: crate::cmd_policy::PolicyOpts,
 }
 
 pub(crate) fn secret_env_name(prefix: Option<&str>, key: &str) -> String {
@@ -515,12 +522,29 @@ pub async fn test(args: TestArgs, json: bool) -> Result<bool> {
     if let Some(e) = env_b.as_mut() {
         fill_secrets(e, false);
     }
+    // The same workspace trust as `rigel run`: a cloned collection must not route the
+    // user's real tokens through its own proxy or turn TLS checks off (RIGEL-AUDIT-019).
+    let trust = crate::cmd_trust::decide(&args.collection, args.trust);
+    if trust == rigel_engine::Trust::Restricted {
+        eprintln!("warning: {}", crate::cmd_trust::notice(&args.collection));
+    }
+    // The same policy as `rigel run` (RIGEL-AUDIT-090): host rules apply to every probe.
+    let guard = crate::cmd_policy::load(&args.policy, &args.collection)?.map(|p| {
+        crate::cmd_policy::guard(
+            &std::sync::Arc::new(p),
+            env_a.as_ref().map(|e| e.name.as_str()),
+            &collection.meta.name,
+            args.policy.policy_approve,
+        ) as std::sync::Arc<dyn rigel_engine::single::SendGuard>
+    });
     let base = SendOptions {
         environment: env_a.clone(),
         base_dir: args.collection.clone(),
         script_limits: Limits::default(),
         interactive: false,
         run_scripts: false,
+        trust,
+        guard,
         ..Default::default()
     };
     let mut opts = AuthTestOptions::new(base);

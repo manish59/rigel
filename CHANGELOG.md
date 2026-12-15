@@ -6,11 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0-beta.3] - 2026-12-14
+
 ### Added
 - Scripts: a global `rigel`, Rigel's own name for the scripting API. It is the same object as
   `pm` (`rigel === pm` in JavaScript, `rigel is pm` in Python), so `rigel.test`,
   `rigel.expect`, `rigel.response`, `rigel.db`, ... work everywhere `pm.*` does, and one script
-  can use both. `pm` stays, unchanged, so imported Postman collections run as they are.
+  can use both. `pm` stays, unchanged, so imported Postman scripts keep running (the differences from Postman are
+  listed in `docs/file-format.md`).
   `rigel.send`, `rigel.setVar` and `rigel.getVar` reach the code-first client (still also at
   `pm.rigel` / `rigel.rigel`); in `rigel test` files `rigel.request(...)` stays callable.
 
@@ -25,14 +28,39 @@ All notable changes to this project are documented here. The format follows
   `rigel.messages`, `rigel.sendRequest` and the code-first `rigel.send` / `rigel.request`;
   summaries, coverage and `prove` read `rigel.test` / `rigel.expect` like the `pm.` forms.
 
-## [0.9.0-beta.3] - 2026-12-11
+### Security (pre-1.0 audit)
+- Policy host rules now apply to desktop Runs/Runner/Load, the Database window, messaging,
+  Kafka and cloud-queue panels, connection tests, GraphQL schema fetches and OAuth token
+  requests; database and messaging checks use the host the driver or client really dials.
+- Trust: `rigel new` and the app trust only what they create; ad-hoc sends and `rigel test
+  auth` in untrusted collections ignore collection network settings.
+- MCP: no credentials on cross-origin redirects; project `agent-policy.toml` is read;
+  `--http` tokens must be at least 32 characters.
+- Validation evidence: verify detects deleted files and reports dry run and verdict; steps
+  without checks fail; incomplete runs exit 1; evidence records build, executable, targets.
+- Secret masking covers encoded forms everywhere; Python import machinery closed; MySQL
+  `--` comment rule fixed; SSH tunnels refuse bypassing connection strings; install script
+  runs only when fully downloaded. Details: `docs/audits/1.0/findings.md`.
+- Policy: `rigel db`, `rigel grpc`, `rigel ws` and `rigel sse` check the policy before they
+  connect, with rules scoped to the environment and collection; the desktop checks gRPC,
+  WebSocket, Socket.IO, SSE and GraphQL subscriptions too. URL connections are judged by
+  their own scheme (`wss://host:443/`), brokers and databases as `tcp://host:port/`.
+- Desktop Kafka: host rules are judged against the configured brokers, not only the address
+  they resolve to.
+- MCP and evidence wording: secret masking is described as best effort, and a signed manual
+  step reads "name as typed; not an electronic signature".
+
+### Known issues
+- Desktop: after a collection folder is copied by hand into another project's folder, that
+  project may not open from the project menu on some machines. Removing the copied folder
+  restores it. Under investigation.
 
 ### Changed (breaking)
 - MCP: every data-changing action an agent starts (HTTP methods other than GET/HEAD/OPTIONS,
   database writes, message publishes, e-mail, gRPC and WebSocket sends) asks the user in the
   chat first (MCP elicitation). A client that cannot ask is refused unless the server was
-  started with `--allow-agent-writes`, which a person sets in the MCP config. Production stays
-  read-only either way.
+  started with `--allow-agent-writes`, which a person sets in the MCP config. In a
+  production environment Rigel asks every time, even with that flag.
 - MCP: `rigel mcp --http` listens only on a loopback address; pass `--allow-remote` to listen
   elsewhere.
 
@@ -47,7 +75,8 @@ All notable changes to this project are documented here. The format follows
   `set_folder_order`, and not-equals assertions and unique step names in `create_cross_test`.
 - Validation protocols (GxP / SOX, ADR 0041): requirements, linked automated and manual test
   cases with IQ/OQ/PQ phases, traceability, protocol runs that write a hashed evidence folder,
-  `rigel protocol sign-step`, `verify` and `freeze` (a git tag recorded in the evidence). The
+  `rigel protocol sign-step` (records a manual step with the tester's name as typed; not an
+  electronic signature), `verify` and `freeze` (a git tag recorded in the evidence). The
   same backend runs in the desktop (Requirements screen, Freeze button, evidence viewer), the
   CLI and MCP (`validation_guide`, `list_requirements`, `add_requirement`,
   `update_requirement`, `create_test_case`, `traceability`, `run_protocol`, `protocol_status`,
@@ -174,5 +203,7 @@ All notable changes to this project are documented here. The format follows
 - gRPC, WebSocket, SSE, Socket.IO, GraphQL subscription and Kafka clients.
 - Request-level git commands in the CLI (`rigel git`: status, diff, pull, merge, pull requests).
 - MCP server for AI agents with policies, secret masking and an audit trail.
-- Self-hosted team server: orgs, RBAC, API tokens, OIDC SSO and a hash-chained audit log.
+- Team server code (`crates/rigel-server`: orgs, RBAC, API tokens, OIDC SSO, hash-chained audit
+  log). Not shipped: the release has no server package, the server is paused and out of 1.0
+  scope (ADR 0019), and `main`'s version should not be deployed.
 - Desktop app (gpui) with light and dark themes, command palette and session restore.

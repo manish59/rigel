@@ -35,7 +35,7 @@ Rigel has no telemetry, no account and no analytics. It sends requests only to t
 you test, when you send or run them.
 
 One exception is automatic: the desktop app checks for a new version of Rigel on GitHub
-(`github.com/manish59/rigel`) 30 seconds after it starts and then once a day. The check is an
+(`github.com/manish59/rigel`) 30 seconds after it starts when a day has passed since the last check, and then daily while it runs. The check is an
 HTTPS request for the release information. It sends nothing about you or your projects; like
 any web request it carries your IP address, and its `User-Agent` names the Rigel program,
 version, operating system and processor type (for example `rigel-desktop/0.9.0 (windows;

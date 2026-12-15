@@ -46,6 +46,7 @@ fn unique(prefix: &str) -> String {
 
 /// J2.1 Connect; J2.2 Produce with a key; J2.3 Consume from Earliest receives it.
 #[gpui::test]
+#[ignore = "needs the testenv stack; run with scripts/test-services.sh exec cargo test -p rigel-desktop qa_ -- --ignored"]
 async fn qa_j2_live_kafka_produce_consume(cx: &mut TestAppContext) {
     if !live("qa_j2_live_kafka_produce_consume") {
         return;

@@ -328,6 +328,27 @@ pub fn resolver() -> Result<Arc<SecretsResolver>, String> {
     Ok(r)
 }
 
+/// A resolver that could not start: every reference fails with why, so a send or run that
+/// needs one stops with the reason instead of sending the reference text (RIGEL-AUDIT-075).
+#[derive(Debug)]
+struct Unavailable(String);
+
+impl rigel_engine::SecretResolver for Unavailable {
+    fn resolve<'a>(&'a self, _reference: &'a str) -> rigel_engine::secret_refs::ResolveFuture<'a> {
+        let e = format!("the secret resolver could not start: {}", self.0);
+        Box::pin(async move { Err(e) })
+    }
+}
+
+/// The resolver for a trusted send or run: [`resolver`], or one that reports why it could
+/// not start whenever a reference needs it. Sends with no references are unaffected.
+pub fn send_resolver() -> Arc<dyn rigel_engine::SecretResolver> {
+    match resolver() {
+        Ok(r) => r,
+        Err(e) => Arc::new(Unavailable(e)),
+    }
+}
+
 /// A resolved reference. `value` is for an explicit reveal only.
 #[derive(Clone)]
 pub struct Resolved {
@@ -350,6 +371,18 @@ pub async fn resolve(resolver: &SecretsResolver, reference: &str) -> Result<Reso
 
 #[cfg(test)]
 mod tests {
+    /// RIGEL-AUDIT-075: a resolver that could not start fails each reference with the reason.
+    #[tokio::test]
+    async fn unavailable_resolver_fails_references_with_the_reason() {
+        use rigel_engine::SecretResolver;
+        let r = super::Unavailable("keychain locked".into());
+        let e = r.resolve("vault://kv/app#token").await.unwrap_err();
+        assert!(
+            e.contains("could not start") && e.contains("keychain locked"),
+            "{e}"
+        );
+    }
+
     use super::*;
     use rigel_secrets::{MemoryStore, resolver::Config as Cfg};
 

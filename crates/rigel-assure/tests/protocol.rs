@@ -79,10 +79,32 @@ fn project(root: &Path, base: &str) {
 }
 
 fn git_available() -> bool {
-    std::process::Command::new("git")
+    let found = std::process::Command::new("git")
         .arg("--version")
         .output()
-        .is_ok_and(|o| o.status.success())
+        .is_ok_and(|o| o.status.success());
+    tool_present(found, "git")
+}
+
+/// Whether `tool` can run (`found`). A missing tool fails the test when `RIGEL_REQUIRE_TOOLS`
+/// names it (CI lists the tools its runners have); otherwise it prints a skip note that
+/// `cargo test` shows, so a missing tool is never a silent pass (RIGEL-AUDIT-056).
+fn tool_present(found: bool, tool: &str) -> bool {
+    if found {
+        return true;
+    }
+    let required = std::env::var("RIGEL_REQUIRE_TOOLS").unwrap_or_default();
+    assert!(
+        !required.split([' ', ',']).any(|t| t == tool),
+        "{tool} is not installed, but RIGEL_REQUIRE_TOOLS lists it"
+    );
+    // Straight to the stderr handle: libtest hides `eprintln!` output of passing tests.
+    use std::io::Write as _;
+    let _ = writeln!(
+        std::io::stderr(),
+        "SKIPPED, not run: {tool} is not installed"
+    );
+    false
 }
 
 fn git(root: &Path, args: &[&str]) {
@@ -398,4 +420,241 @@ async fn folder_filter_and_default_location() {
     o.environment = Some("qa".into());
     o.folder = Some("nothing".into());
     assert!(run_protocol(o).await.is_err());
+}
+
+/// Rewrite `evidence.json` with `edit` and regenerate `SHA256SUMS` the way `sha256sum` would:
+/// what someone with write access to the folder can do.
+fn rewrite_and_reseal(out: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
+    use sha2::{Digest, Sha256};
+    let p = out.join(EVIDENCE_FILE);
+    let mut v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    edit(&mut v);
+    std::fs::write(&p, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+    let mut sums = String::new();
+    for l in std::fs::read_to_string(out.join(SUMS_FILE))
+        .unwrap()
+        .lines()
+    {
+        let (_, rel) = l.split_once("  ").unwrap();
+        let h: String = Sha256::digest(std::fs::read(out.join(rel)).unwrap())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        sums.push_str(&format!("{h}  {rel}\n"));
+    }
+    std::fs::write(out.join(SUMS_FILE), sums).unwrap();
+}
+
+/// Every failed step becomes a pass and the deviations disappear.
+fn pass_everything(v: &mut serde_json::Value) {
+    for st in v["steps"].as_array_mut().unwrap() {
+        if st["result"] == "fail" {
+            st["result"] = "pass".into();
+        }
+    }
+    v["deviations"] = serde_json::json!([]);
+}
+
+fn sign(out: &Path, tester: &str) -> Result<rigel_assure::protocol::Evidence, String> {
+    sign_step(
+        out,
+        SignOptions {
+            step: "03-check.manual.toml".into(),
+            result: ManualResult::Pass,
+            tester: tester.into(),
+            comment: None,
+            screenshot: None,
+        },
+    )
+}
+
+/// RIGEL-AUDIT-006: signing a manual step keeps the run-time fingerprint provable.
+#[tokio::test]
+async fn signed_folder_still_proves_the_run_fingerprint() {
+    let s = server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    project(&root, &s.uri());
+    let out = tmp.path().join("evidence");
+    let fp_run = run(&root, &out).await.fingerprint;
+    sign(&out, "Grace").unwrap();
+    let v = verify(&out).unwrap();
+    assert!(v.ok(), "{}", v.to_text());
+    assert_ne!(v.fingerprint, fp_run, "signing changes the folder");
+    assert_eq!(v.run_fingerprint.as_deref(), Some(fp_run.as_str()));
+    assert_eq!(v.signatures, 1);
+    assert!(v.to_text().contains(&fp_run), "{}", v.to_text());
+}
+
+/// RIGEL-AUDIT-006: a folder rewritten before a signature no longer shows the run-time
+/// fingerprint, so the rewrite is caught by comparing it with the one recorded at run time.
+#[tokio::test]
+async fn rewrite_before_signing_breaks_the_run_fingerprint() {
+    let s = server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    project(&root, &s.uri());
+    let out = tmp.path().join("evidence");
+    let fp_run = run(&root, &out).await.fingerprint;
+    rewrite_and_reseal(&out, pass_everything);
+    // The report no longer matches the edited record, so signing refuses the folder; a
+    // rewrite that also re-rendered the report would sign, but under another run fingerprint.
+    match sign(&out, "Anyone") {
+        Err(e) => assert!(e.contains("fails verification"), "{e}"),
+        Ok(_) => {
+            let v = verify(&out).unwrap();
+            assert_ne!(v.run_fingerprint.as_deref(), Some(fp_run.as_str()));
+        }
+    }
+    let v = verify(&out).unwrap();
+    assert!(!v.ok() || v.run_fingerprint.as_deref() != Some(fp_run.as_str()));
+}
+
+/// RIGEL-AUDIT-006: after a signature, an automated result can no longer be rewritten and
+/// re-sealed: the signature's history shows what changed.
+#[tokio::test]
+async fn rewrite_after_signing_is_detected() {
+    let s = server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    project(&root, &s.uri());
+    let out = tmp.path().join("evidence");
+    run(&root, &out).await;
+    sign(&out, "Grace").unwrap();
+    rewrite_and_reseal(&out, pass_everything);
+    let v = verify(&out).unwrap();
+    assert!(
+        !v.ok(),
+        "a rewritten automated result verified: {}",
+        v.to_text()
+    );
+    assert!(!v.chain.is_empty(), "{}", v.to_text());
+}
+
+/// Regenerate `SHA256SUMS` over the files it lists (after a hand edit).
+fn reseal(out: &Path) {
+    rewrite_and_reseal(out, |_| {});
+}
+
+/// RIGEL-AUDIT-006 follow-up: the report a reviewer reads cannot be edited apart from the
+/// record, even when the history is intact.
+#[tokio::test]
+async fn edited_report_is_detected() {
+    let s = server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    project(&root, &s.uri());
+    let out = tmp.path().join("evidence");
+    let fp_run = run(&root, &out).await.fingerprint;
+    sign(&out, "Grace").unwrap();
+    let html = std::fs::read_to_string(out.join(REPORT_FILE)).unwrap();
+    std::fs::write(
+        out.join(REPORT_FILE),
+        html.replace("FAIL", "PASS").replace("fail", "pass"),
+    )
+    .unwrap();
+    reseal(&out);
+    let v = verify(&out).unwrap();
+    assert_eq!(v.run_fingerprint.as_deref(), Some(fp_run.as_str()));
+    assert!(!v.ok(), "an edited report verified: {}", v.to_text());
+}
+
+/// RIGEL-AUDIT-006 follow-up: an old-format sign-step line cannot switch the history check off.
+#[tokio::test]
+async fn legacy_log_line_cannot_downgrade_the_history_check() {
+    let s = server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    project(&root, &s.uri());
+    let out = tmp.path().join("evidence");
+    run(&root, &out).await;
+    rewrite_and_reseal(&out, pass_everything);
+    let mut log = std::fs::read_to_string(out.join(LOG_FILE)).unwrap();
+    log.push_str("{\"what\":\"sign-step\",\"who\":\"x\"}\n");
+    std::fs::write(out.join(LOG_FILE), log).unwrap();
+    reseal(&out);
+    let v = verify(&out).unwrap();
+    assert!(!v.ok(), "a downgraded folder verified: {}", v.to_text());
+}
+
+/// RIGEL-AUDIT-076: the latest sign-step log line (who, at, detail) is covered too. Editing
+/// any of them and regenerating `SHA256SUMS` must not verify.
+#[tokio::test]
+async fn edited_latest_sign_step_line_is_detected() {
+    let s = server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    project(&root, &s.uri());
+    let out = tmp.path().join("evidence");
+    run(&root, &out).await;
+    sign(&out, "Grace").unwrap();
+    assert!(verify(&out).unwrap().ok());
+    let log = std::fs::read_to_string(out.join(LOG_FILE)).unwrap();
+    let sums = std::fs::read(out.join(SUMS_FILE)).unwrap();
+    let edits: [(&str, serde_json::Value); 3] = [
+        ("who", "Mallory".into()),
+        ("at", "2020-01-01T00:00:00Z".into()),
+        ("detail", "03-check.manual.toml = fail".into()),
+    ];
+    for (field, value) in edits {
+        let mut lines: Vec<String> = log.lines().map(str::to_owned).collect();
+        let last = lines.last_mut().unwrap();
+        let mut e: serde_json::Value = serde_json::from_str(last).unwrap();
+        assert_eq!(e["what"], "sign-step", "the latest line is the signature");
+        assert_ne!(e[field], value);
+        e[field] = value;
+        *last = e.to_string();
+        std::fs::write(out.join(LOG_FILE), lines.join("\n") + "\n").unwrap();
+        reseal(&out);
+        let v = verify(&out).unwrap();
+        assert!(
+            !v.ok(),
+            "an edited `{field}` in the latest sign-step line verified: {}",
+            v.to_text()
+        );
+        assert!(!v.chain.is_empty(), "{}", v.to_text());
+        std::fs::write(out.join(LOG_FILE), &log).unwrap();
+        std::fs::write(out.join(SUMS_FILE), &sums).unwrap();
+        assert!(verify(&out).unwrap().ok(), "restored");
+    }
+}
+
+/// Review of RIGEL-AUDIT-076: an extra key on the latest sign-step line, or a line appended
+/// after it, was covered only by the regenerable `SHA256SUMS`.
+#[tokio::test]
+async fn added_keys_or_lines_after_the_latest_signature_are_detected() {
+    let s = server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj");
+    project(&root, &s.uri());
+    let out = tmp.path().join("evidence");
+    run(&root, &out).await;
+    sign(&out, "Grace").unwrap();
+    assert!(verify(&out).unwrap().ok());
+    let log = std::fs::read_to_string(out.join(LOG_FILE)).unwrap();
+    let sums = std::fs::read(out.join(SUMS_FILE)).unwrap();
+    let mut lines: Vec<String> = log.lines().map(str::to_owned).collect();
+    let mut e: serde_json::Value = serde_json::from_str(lines.last().unwrap()).unwrap();
+    e["comment"] = "reviewed and approved by QA Lead".into();
+    *lines.last_mut().unwrap() = e.to_string();
+    let extra_key = lines.join("\n") + "\n";
+    let appended = format!(
+        "{log}{}\n",
+        serde_json::json!({"what": "approve", "who": "QA Lead", "detail": "release approved"})
+    );
+    for (what, edited) in [("an extra key", extra_key), ("an appended line", appended)] {
+        std::fs::write(out.join(LOG_FILE), &edited).unwrap();
+        reseal(&out);
+        let v = verify(&out).unwrap();
+        assert!(
+            !v.ok(),
+            "{what} after the latest signature verified: {}",
+            v.to_text()
+        );
+        assert!(!v.chain.is_empty(), "{}", v.to_text());
+        std::fs::write(out.join(LOG_FILE), &log).unwrap();
+        std::fs::write(out.join(SUMS_FILE), &sums).unwrap();
+        assert!(verify(&out).unwrap().ok(), "restored");
+    }
 }

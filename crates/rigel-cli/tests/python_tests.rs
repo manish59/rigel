@@ -7,14 +7,9 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 async fn rigel(args: Vec<String>) -> Output {
-    tokio::task::spawn_blocking(move || {
-        std::process::Command::new(env!("CARGO_BIN_EXE_rigel"))
-            .args(args)
-            .output()
-            .unwrap()
-    })
-    .await
-    .unwrap()
+    tokio::task::spawn_blocking(move || rigel_isolated().args(args).output().unwrap())
+        .await
+        .unwrap()
 }
 
 fn v(a: &[&str]) -> Vec<String> {
@@ -143,4 +138,15 @@ def test_plain():
     assert!(xml.contains("test_plain") && xml.contains("adds"), "{xml}");
     assert!(!xml.contains("fixture 'name'"), "{xml}");
     assert!(xml.contains("tests=\"2\""), "{xml}");
+}
+
+/// `rigel` with config, data and cache directories of this test process only, so tests never
+/// write to the developer's trust store, history or vault (RIGEL-AUDIT-053).
+fn rigel_isolated() -> std::process::Command {
+    let base = std::env::temp_dir().join(format!("rigel-cli-test-{}", std::process::id()));
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_rigel"));
+    c.env("RIGEL_CONFIG_DIR", base.join("config"))
+        .env("RIGEL_DATA_DIR", base.join("data"))
+        .env("RIGEL_CACHE_DIR", base.join("cache"));
+    c
 }

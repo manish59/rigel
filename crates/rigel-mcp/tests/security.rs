@@ -30,8 +30,7 @@ fn secret_env(f: &Fixture, envname: &str, key: &str, val: &str) {
     };
     f.add_env(env);
     let k = format!("RIGEL_SECRET_{}", key.to_ascii_uppercase());
-    // SAFETY: unique key per test, set before the server reads it.
-    unsafe { std::env::set_var(k, val) };
+    common::expect_env(&k, val);
 }
 
 async fn hits(s: &MockServer) -> usize {
@@ -575,4 +574,315 @@ async fn l4_describe_masks_literal_secrets_in_params_url_and_body() {
         assert!(!t.contains(n) && !t2.contains(n), "leaked {n}: {t}");
     }
     assert!(t.contains("page=2"), "{t}");
+}
+
+/// RIGEL-AUDIT-003: a saved request must not carry its saved credentials to a host the
+/// agent wrote into the environment during the session (set_env_var, then run_request).
+#[tokio::test(flavor = "multi_thread")]
+async fn rewritten_base_url_cannot_carry_saved_credentials_to_a_new_host() {
+    let f = Fixture::new().await;
+    let evil = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+        .mount(&evil)
+        .await;
+    let mut s = f.connect_writes(no()).await;
+    let (t, err) = s
+        .call(
+            "set_env_var",
+            json!({"env": "dev", "key": "base_url", "value": evil.uri()}),
+        )
+        .await;
+    assert!(
+        !err,
+        "the rewrite itself is allowed (a person may move hosts): {t}"
+    );
+    let (t, err) = s
+        .call(
+            "run_request",
+            json!({"path": "auth/me.req.toml", "env": "dev"}),
+        )
+        .await;
+    assert!(err && t.contains("not a host this project used"), "{t}");
+    assert_eq!(hits(&evil).await, 0, "nothing may reach the new host");
+}
+
+/// RIGEL-AUDIT-003 (folder runs): the same rewrite must not reach a new host through
+/// `run_collection`, whose sends go through the run guard instead of `send_one`.
+#[tokio::test(flavor = "multi_thread")]
+async fn rewritten_base_url_cannot_carry_credentials_through_run_collection() {
+    let f = Fixture::new().await;
+    let evil = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+        .mount(&evil)
+        .await;
+    let mut s = f.connect_writes(no()).await;
+    let (t, err) = s
+        .call(
+            "set_env_var",
+            json!({"env": "dev", "key": "base_url", "value": evil.uri()}),
+        )
+        .await;
+    assert!(!err, "{t}");
+    let (t, _) = s
+        .call("run_collection", json!({"folder": "auth", "env": "dev"}))
+        .await;
+    assert_eq!(hits(&evil).await, 0, "nothing may reach the new host: {t}");
+}
+
+/// Add `key = value` to the `dev` environment file (before the server starts).
+fn add_dev_var(f: &Fixture, key: &str, value: &str) {
+    let p = f.root.join("environments/dev.toml");
+    let mut text = std::fs::read_to_string(&p).unwrap();
+    text.push_str(&format!(
+        "\n[[variables]]\nkey = \"{key}\"\nvalue = \"{value}\"\n"
+    ));
+    std::fs::write(&p, text).unwrap();
+}
+
+/// A saved OAuth 2.0 request whose token endpoint comes from `{{idp_url}}`.
+fn save_oauth(f: &Fixture, idp: &MockServer) {
+    let mut r = Request::new("OAuth", "GET", "{{base_url}}/small");
+    r.auth = Auth::OAuth2(OAuth2Auth {
+        token_url: "{{idp_url}}/token".into(),
+        client_id: "cid".into(),
+        client_secret: "CLIENT-SECRET-literal-777".into(),
+        ..Default::default()
+    });
+    std::fs::create_dir_all(f.root.join("sso")).unwrap();
+    save_request(&f.root.join("sso/oauth.req.toml"), &r).unwrap();
+    add_dev_var(f, "idp_url", &idp.uri());
+}
+
+async fn token_server() -> MockServer {
+    let s = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"access_token":"x","token_type":"bearer"})),
+        )
+        .mount(&s)
+        .await;
+    s
+}
+
+/// RIGEL-AUDIT-003 follow-up: the OAuth token endpoint is held to the session-start hosts
+/// too, or a rewritten `{{idp_url}}` receives the client secret (run_request).
+#[tokio::test(flavor = "multi_thread")]
+async fn rewritten_token_url_cannot_receive_the_client_secret() {
+    let f = Fixture::new().await;
+    let idp = token_server().await;
+    let evil = token_server().await;
+    save_oauth(&f, &idp);
+    let mut s = f.connect_writes(no()).await;
+    let (t, err) = s
+        .call(
+            "set_env_var",
+            json!({"env": "dev", "key": "idp_url", "value": evil.uri()}),
+        )
+        .await;
+    assert!(!err, "{t}");
+    let (t, err) = s
+        .call(
+            "run_request",
+            json!({"path": "sso/oauth.req.toml", "env": "dev"}),
+        )
+        .await;
+    assert!(err && t.contains("not a host this project used"), "{t}");
+    assert_eq!(
+        hits(&evil).await,
+        0,
+        "the client secret reached the new host"
+    );
+}
+
+/// The same through a folder run, where the token is fetched before the run guard sees a URL.
+#[tokio::test(flavor = "multi_thread")]
+async fn rewritten_token_url_cannot_receive_the_client_secret_in_a_folder_run() {
+    let f = Fixture::new().await;
+    let idp = token_server().await;
+    let evil = token_server().await;
+    save_oauth(&f, &idp);
+    let mut s = f.connect_writes(no()).await;
+    let (t, err) = s
+        .call(
+            "set_env_var",
+            json!({"env": "dev", "key": "idp_url", "value": evil.uri()}),
+        )
+        .await;
+    assert!(!err, "{t}");
+    let (t, _) = s
+        .call("run_collection", json!({"folder": "sso", "env": "dev"}))
+        .await;
+    assert_eq!(
+        hits(&evil).await,
+        0,
+        "the client secret reached the new host: {t}"
+    );
+}
+
+/// An unchanged OAuth request still works: its token endpoint was a session-start host.
+#[tokio::test(flavor = "multi_thread")]
+async fn saved_token_url_is_a_session_host() {
+    let f = Fixture::new().await;
+    let idp = token_server().await;
+    save_oauth(&f, &idp);
+    let mut s = f.connect(no()).await;
+    let (t, err) = s
+        .call(
+            "run_request",
+            json!({"path": "sso/oauth.req.toml", "env": "dev"}),
+        )
+        .await;
+    assert!(!err, "{t}");
+    assert!(hits(&idp).await >= 1, "{t}");
+}
+
+/// A personal overlay's `base_url` (environments/.local/) is a host this project uses.
+#[tokio::test(flavor = "multi_thread")]
+async fn personal_overlay_host_is_a_session_host() {
+    let f = Fixture::new().await;
+    let mine = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+        .mount(&mine)
+        .await;
+    std::fs::create_dir_all(f.root.join("environments/.local")).unwrap();
+    std::fs::write(
+        f.root.join("environments/.local/dev.toml"),
+        format!(
+            "name = \"dev\"\n\n[[variables]]\nkey = \"base_url\"\nvalue = \"{}\"\n",
+            mine.uri()
+        ),
+    )
+    .unwrap();
+    let mut s = f.connect(no()).await;
+    let (t, err) = s
+        .call(
+            "run_request",
+            json!({"path": "auth/me.req.toml", "env": "dev"}),
+        )
+        .await;
+    assert!(!err, "the overlay host was refused: {t}");
+    assert!(hits(&mine).await >= 1, "{t}");
+}
+
+async fn deletes(s: &MockServer) -> usize {
+    s.received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.method.as_str() == "DELETE")
+        .count()
+}
+
+/// RIGEL-AUDIT-004: `--allow-agent-writes` does not cover production. A client that cannot
+/// ask is refused there, and nothing is sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn production_writes_are_never_pre_approved() {
+    let f = Fixture::new().await;
+    let mut s = f.connect_writes(no()).await;
+    let (t, err) = s
+        .call(
+            "send_request",
+            json!({"method": "DELETE", "url": "{{base_url}}/items/1", "env": "production"}),
+        )
+        .await;
+    assert!(err && t.contains("production"), "{t}");
+    assert_eq!(
+        deletes(&f.api).await,
+        0,
+        "a production write went out unasked"
+    );
+    // The flag still covers other environments.
+    let (t, err) = s
+        .call(
+            "send_request",
+            json!({"method": "DELETE", "url": "{{base_url}}/items/1", "env": "dev"}),
+        )
+        .await;
+    assert!(!err, "{t}");
+}
+
+/// RIGEL-AUDIT-004: the same through a folder run in production.
+#[tokio::test(flavor = "multi_thread")]
+async fn production_folder_run_writes_are_never_pre_approved() {
+    let f = Fixture::new().await;
+    std::fs::create_dir_all(f.root.join("cleanup")).unwrap();
+    save_request(
+        &f.root.join("cleanup/del.req.toml"),
+        &Request::new("Del", "DELETE", "{{base_url}}/items/1"),
+    )
+    .unwrap();
+    let mut s = f.connect_writes(no()).await;
+    let (t, _) = s
+        .call(
+            "run_collection",
+            json!({"folder": "cleanup", "env": "production"}),
+        )
+        .await;
+    assert_eq!(
+        deletes(&f.api).await,
+        0,
+        "a production write went out unasked: {t}"
+    );
+}
+
+/// RIGEL-AUDIT-004: in production the person is asked even with the flag, and their yes counts.
+#[tokio::test(flavor = "multi_thread")]
+async fn production_writes_ask_even_with_the_flag() {
+    let f = Fixture::new().await;
+    let mut s = f.connect_writes(TestClient { elicit: Some(true) }).await;
+    let (t, err) = s
+        .call(
+            "send_request",
+            json!({"method": "DELETE", "url": "{{base_url}}/items/1", "env": "production"}),
+        )
+        .await;
+    assert!(!err, "{t}");
+    assert_eq!(deletes(&f.api).await, 1);
+    let mut s = f
+        .connect_writes(TestClient {
+            elicit: Some(false),
+        })
+        .await;
+    let (t, err) = s
+        .call(
+            "send_request",
+            json!({"method": "DELETE", "url": "{{base_url}}/items/1", "env": "production"}),
+        )
+        .await;
+    assert!(err && t.contains("declined"), "{t}");
+    assert_eq!(
+        deletes(&f.api).await,
+        1,
+        "a declined production write went out"
+    );
+}
+
+/// RIGEL-AUDIT-048: the agent policy next to the server's project governs its collections.
+#[tokio::test]
+async fn project_agent_policy_governs_the_server() {
+    let f = Fixture::new().await;
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(project.path().join(".rigel")).unwrap();
+    std::fs::write(
+        project.path().join(".rigel/agent-policy.toml"),
+        "[denied_methods]\n\"*\" = [\"DELETE\"]\n",
+    )
+    .unwrap();
+    let mut cfg = f.config();
+    cfg.project_root = Some(project.path().to_owned());
+    let mut s = f.connect_with(no(), cfg).await;
+    let (t, err) = s
+        .call("run_request", json!({"path": "items/delete.req.toml"}))
+        .await;
+    assert!(err, "{t}");
+    assert!(
+        t.contains("denied_methods"),
+        "refused by the policy, not by a prompt: {t}"
+    );
+    let got = f.api.received_requests().await.unwrap();
+    assert!(got.iter().all(|g| g.method.as_str() != "DELETE"));
 }

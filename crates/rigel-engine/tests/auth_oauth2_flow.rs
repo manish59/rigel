@@ -105,6 +105,7 @@ async fn run(
             tokens,
             interactive,
             scope: "",
+            guard: None,
         },
     )
     .await?;

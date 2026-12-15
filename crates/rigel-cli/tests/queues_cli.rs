@@ -6,7 +6,7 @@ use wiremock::matchers::{header, method};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn rigel() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_rigel"))
+    rigel_isolated()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -80,4 +80,15 @@ async fn servicebus_receive_times_out_with_exit_code_1() {
     );
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["data"]["timed_out"], true);
+}
+
+/// `rigel` with config, data and cache directories of this test process only, so tests never
+/// write to the developer's trust store, history or vault (RIGEL-AUDIT-053).
+fn rigel_isolated() -> Command {
+    let base = std::env::temp_dir().join(format!("rigel-cli-test-{}", std::process::id()));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_rigel"));
+    c.env("RIGEL_CONFIG_DIR", base.join("config"))
+        .env("RIGEL_DATA_DIR", base.join("data"))
+        .env("RIGEL_CACHE_DIR", base.join("cache"));
+    c
 }

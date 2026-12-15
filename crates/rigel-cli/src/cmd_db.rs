@@ -73,6 +73,8 @@ struct Common {
     /// Trust the collection for this command (or set RIGEL_TRUST=1; see `rigel trust`).
     #[arg(long)]
     trust: bool,
+    #[command(flatten)]
+    policy: crate::cmd_policy::PolicyOpts,
 }
 
 #[derive(clap::Args)]
@@ -251,6 +253,17 @@ async fn open(
         config.max_rows = m;
     }
     let spec = config.resolve(&ctx)?;
+    // The governance policy, as `rigel run` applies it to a connection (RIGEL-AUDIT-094):
+    // every host the driver dials, before the password goes there.
+    crate::cmd_policy::check_db_connect(
+        &c.policy,
+        &c.collection,
+        &c.connection,
+        &spec,
+        env_name.as_deref(),
+        &collection.meta.name,
+    )
+    .await?;
     let hook: Option<ConfirmHook> = confirm.then(|| {
         let h: ConfirmHook = Arc::new(prompt_confirm);
         h

@@ -940,12 +940,12 @@ mod tests {
 
     #[test]
     fn init_creates_a_repository() {
-        if std::process::Command::new("git")
+        let found = std::process::Command::new("git")
             .arg("--version")
             .output()
-            .is_err()
-        {
-            return; // no git on this machine
+            .is_ok();
+        if !crate::stage::tests::tool_present(found, "git") {
+            return;
         }
         let d = tempfile::tempdir().unwrap();
         let dir = d.path().join("new collection");
@@ -966,8 +966,9 @@ mod tests {
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .status()
             .is_ok_and(|s| s.success());
-        if !ok {
-            return; // no git on this machine
+        // `git init` fails only without git (a fresh temp dir): that is a skip, not a pass.
+        if !crate::stage::tests::tool_present(ok, "git") {
+            return;
         }
         let r = super::Repo::open(d.path()).unwrap();
         r.set_identity(" Ann ", "ann@example.com", false).unwrap();

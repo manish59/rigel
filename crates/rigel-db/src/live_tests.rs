@@ -1,15 +1,14 @@
 //! Opt-in tests against real servers: `cargo test -p rigel-db --features live-db`.
 //!
-//! Each test reads a connection string from the environment and silently passes when it
-//! is unset: `RIGEL_TEST_PG_URL`, `RIGEL_TEST_MYSQL_URL`, `RIGEL_TEST_MSSQL_URL` (ADO form).
+//! Each test is `#[ignore]`d and reads a connection string from the environment; asked for
+//! (`-- --ignored`, as `scripts/test-services.sh test` does) without it, it fails rather than
+//! passing unrun (RIGEL-AUDIT-021): `RIGEL_TEST_PG_URL`, `RIGEL_TEST_MYSQL_URL`,
+//! `RIGEL_TEST_MSSQL_URL` (ADO form).
 
 use crate::{ConnectionSpec, Database, DbValue, Registry, WritePolicy};
 
 async fn smoke(kind: &str, var: &str, series_sql: &str) {
-    let Ok(url) = std::env::var(var) else {
-        eprintln!("skipped: {var} not set");
-        return;
-    };
+    let url = std::env::var(var).unwrap_or_else(|_| panic!("set {var}"));
     let mut spec = ConnectionSpec::new(kind);
     spec.url = Some(url);
     spec.max_rows = 5;
@@ -30,6 +29,7 @@ async fn smoke(kind: &str, var: &str, series_sql: &str) {
 }
 
 #[tokio::test]
+#[ignore = "needs the testenv databases; run with scripts/test-services.sh test"]
 async fn postgres_live() {
     smoke(
         "postgres",
@@ -40,6 +40,7 @@ async fn postgres_live() {
 }
 
 #[tokio::test]
+#[ignore = "needs the testenv databases; run with scripts/test-services.sh test"]
 async fn mysql_live() {
     smoke(
         "mysql",
@@ -50,6 +51,7 @@ async fn mysql_live() {
 }
 
 #[tokio::test]
+#[ignore = "needs the testenv databases; run with scripts/test-services.sh test"]
 async fn mssql_live() {
     smoke(
         "mssql",
@@ -62,10 +64,7 @@ async fn mssql_live() {
 /// Bound parameters whose placeholder type the server infers (`g = $1` is `int4`, `x > $1` is
 /// `numeric`), sent as numbers, text and floats through the same cached statement.
 async fn params(kind: &str, var: &str, eq_sql: &str, gt_sql: &str) {
-    let Ok(url) = std::env::var(var) else {
-        eprintln!("skipped: {var} not set");
-        return;
-    };
+    let url = std::env::var(var).unwrap_or_else(|_| panic!("set {var}"));
     let mut spec = ConnectionSpec::new(kind);
     spec.url = Some(url);
     spec.timeout_ms = 10_000;
@@ -94,6 +93,7 @@ async fn params(kind: &str, var: &str, eq_sql: &str, gt_sql: &str) {
 }
 
 #[tokio::test]
+#[ignore = "needs the testenv databases; run with scripts/test-services.sh test"]
 async fn postgres_live_params() {
     params(
         "postgres",
@@ -105,6 +105,7 @@ async fn postgres_live_params() {
 }
 
 #[tokio::test]
+#[ignore = "needs the testenv databases; run with scripts/test-services.sh test"]
 async fn mysql_live_params() {
     params(
         "mysql",
@@ -116,6 +117,7 @@ async fn mysql_live_params() {
 }
 
 #[tokio::test]
+#[ignore = "needs the testenv databases; run with scripts/test-services.sh test"]
 async fn mssql_live_params() {
     params(
         "mssql",
@@ -129,11 +131,9 @@ async fn mssql_live_params() {
 /// MySQL 8 returns information_schema names with the binary collation: they must read as
 /// text, while a real binary value keeps its bytes.
 #[tokio::test]
+#[ignore = "needs the testenv databases; run with scripts/test-services.sh test"]
 async fn mysql_live_binary_collation_text() {
-    let Ok(url) = std::env::var("RIGEL_TEST_MYSQL_URL") else {
-        eprintln!("skipped: RIGEL_TEST_MYSQL_URL not set");
-        return;
-    };
+    let url = std::env::var("RIGEL_TEST_MYSQL_URL").expect("set RIGEL_TEST_MYSQL_URL");
     let mut spec = ConnectionSpec::new("mysql");
     spec.url = Some(url);
     spec.timeout_ms = 10_000;

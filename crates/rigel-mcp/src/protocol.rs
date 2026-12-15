@@ -132,6 +132,8 @@ impl PolicyHook for AgentProtocolPolicy {
             // The person approved this protocol run in the chat (run_protocol).
             scope: Mutex::new(crate::writes::WriteScope::unlimited()),
             denials: Mutex::default(),
+            // A protocol run is approved by a person in the chat for its whole scope.
+            hosts: None,
         });
         if let Ok(mut g) = self.mcp_guards.lock() {
             g.push(mcp.clone());
@@ -174,7 +176,15 @@ impl SendGuard for Both {
             return Ok(());
         }
         match &self.gov {
-            Some(g) => g.check(&rigel_engine::single::legacy_op_name(op), target),
+            Some(g) => g.check_op(op, target),
+            None => Ok(()),
+        }
+    }
+
+    fn check_token(&self, url: &str) -> Result<(), String> {
+        self.mcp.check_token(url)?;
+        match &self.gov {
+            Some(g) => g.check_token(url),
             None => Ok(()),
         }
     }

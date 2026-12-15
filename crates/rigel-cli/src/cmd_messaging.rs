@@ -5,7 +5,7 @@
 //! only read from environment variables (`--password-env`), never from argv.
 
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -179,6 +179,48 @@ where
     }
 }
 
+/// Refuse the connection when the governance policy refuses `addr` (`host:port`, or server
+/// URLs), as `rigel run` does (RIGEL-AUDIT-093). It is named after the saved request
+/// (`--file`), else the protocol; a trusted `.rigel/policy.toml` is looked for in the saved
+/// request's collection, else the current directory.
+async fn check_policy(
+    common: &CommonOpts,
+    policy: &crate::cmd_policy::PolicyOpts,
+    saved_name: &str,
+    kind: &str,
+    key: &str,
+    addrs: Vec<String>,
+) -> Result<()> {
+    let dir = common
+        .file
+        .as_deref()
+        .and_then(Path::parent)
+        .map(|d| {
+            if d.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                d
+            }
+        })
+        .and_then(crate::cmd_send::find_collection_root)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let name = if common.file.is_some() && !saved_name.is_empty() {
+        saved_name
+    } else {
+        kind
+    };
+    crate::cmd_policy::check_direct_connect(policy, &dir, name, kind, &[(key, addrs)]).await
+}
+
+/// `host:port`, the host in brackets when it is an IPv6 address.
+fn host_port(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
 // ---- MQTT ----------------------------------------------------------------------------------
 
 /// `rigel mqtt` arguments.
@@ -188,6 +230,8 @@ pub struct MqttArgs {
     pub command: MqttCommand,
     #[command(flatten)]
     pub common: CommonOpts,
+    #[command(flatten)]
+    pub policy: crate::cmd_policy::PolicyOpts,
     /// Broker host.
     #[arg(long, global = true)]
     pub host: Option<String>,
@@ -291,6 +335,8 @@ async fn mqtt_request(a: &MqttArgs) -> Result<MqttRequest> {
 /// Run `rigel mqtt`.
 pub async fn mqtt(a: MqttArgs) -> Result<()> {
     let mut r = mqtt_request(&a).await?;
+    let addr = vec![host_port(&r.host, r.port)];
+    check_policy(&a.common, &a.policy, &r.name, "mqtt", "address", addr).await?;
     let json = a.common.json;
     match a.command {
         MqttCommand::Pub {
@@ -348,6 +394,8 @@ pub struct AmqpArgs {
     pub command: AmqpCommand,
     #[command(flatten)]
     pub common: CommonOpts,
+    #[command(flatten)]
+    pub policy: crate::cmd_policy::PolicyOpts,
     /// Broker URL: `amqp[s]://user@host:port/vhost` (password via --password-env).
     #[arg(long, global = true)]
     pub url: Option<String>,
@@ -466,6 +514,8 @@ async fn amqp_request(a: &AmqpArgs) -> Result<AmqpRequest> {
 /// Run `rigel amqp`.
 pub async fn amqp(a: AmqpArgs) -> Result<()> {
     let mut r = amqp_request(&a).await?;
+    let addr = vec![host_port(&r.host, r.port)];
+    check_policy(&a.common, &a.policy, &r.name, "amqp", "address", addr).await?;
     let json = a.common.json;
     match a.command {
         AmqpCommand::Pub {
@@ -577,6 +627,8 @@ pub struct NatsArgs {
     pub command: NatsCommand,
     #[command(flatten)]
     pub common: CommonOpts,
+    #[command(flatten)]
+    pub policy: crate::cmd_policy::PolicyOpts,
     /// Server URL (repeatable; default 127.0.0.1:4222).
     #[arg(long = "server", global = true)]
     pub servers: Vec<String>,
@@ -715,6 +767,8 @@ fn header_pairs(r: &NatsRequest) -> Vec<(String, String)> {
 /// Run `rigel nats`.
 pub async fn nats(a: NatsArgs) -> Result<()> {
     let mut r = nats_request(&a).await?;
+    let servers = r.servers.clone();
+    check_policy(&a.common, &a.policy, &r.name, "nats", "servers", servers).await?;
     let json = a.common.json;
     let vars = scopes(&a.common.vars)?;
     match a.command {
@@ -900,20 +954,21 @@ mod tests {
 
     #[tokio::test]
     async fn password_comes_from_env_not_argv() {
-        // SAFETY: no other test reads or writes this variable.
-        unsafe { std::env::set_var("RIGEL_TEST_MQ_PW", "pw-from-env") };
+        // A variable the test process already has: tests never write the environment, since
+        // another test thread may be reading it (RIGEL-AUDIT-064).
+        let want = std::env::var("PATH").unwrap();
         let m = M::try_parse_from([
             "t",
             "--username",
             "bob",
             "--password-env",
-            "RIGEL_TEST_MQ_PW",
+            "PATH",
             "sub",
             "a/#",
         ])
         .unwrap();
         let r = mqtt_request(&m.a).await.unwrap();
-        assert_eq!(r.password.as_deref(), Some("pw-from-env"));
+        assert_eq!(r.password.as_deref(), Some(want.as_str()));
         let m =
             M::try_parse_from(["t", "--password-env", "RIGEL_NOPE_NOT_SET", "sub", "a"]).unwrap();
         let e = mqtt_request(&m.a).await.unwrap_err().to_string();

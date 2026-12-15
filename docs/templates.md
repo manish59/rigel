@@ -20,7 +20,7 @@ CLI:
 
 ```sh
 rigel new --list-templates                 # id, description, what it needs
-rigel new my-tests --template crud-flow    # create it (and trust it)
+rigel new my-tests --template crud-flow    # create it (a new folder: trusted)
 rigel --json new --list-templates          # {"templates":[{id,name,description,offline,needs}]}
 ```
 

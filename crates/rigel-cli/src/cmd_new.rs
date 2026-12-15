@@ -161,6 +161,10 @@ fn create(
             .unwrap_or_else(|| "My API".into())
     });
     let new_project = rigel_model::project::find_project(path).is_none();
+    // Trust only what this command creates (RIGEL-AUDIT-020): a folder that held nothing
+    // before. An existing project, or a folder with someone else's files, keeps its own
+    // trust; adding a collection to a cloned project must not trust the whole project.
+    let fresh = std::fs::read_dir(path).map_or(true, |mut d| d.next().is_none());
     let root = scaffold::create_collection(path, &name, template)?;
     // Only the `local` environment the new project started with takes the address; a
     // template's own environment keeps its value.
@@ -170,9 +174,27 @@ fn create(
     {
         rigel_model::project::set_local_base_url(path, url)?;
     }
-    cmd_trust::trust_new(path);
-    if root != path {
-        cmd_trust::trust_new(&root);
+    if new_project && fresh {
+        cmd_trust::trust_new(path);
+    } else if new_project {
+        // The folder held files before: they become the project's environments and
+        // connections, which the new collection would use under its trust. Trust nothing.
+        if !json {
+            eprintln!(
+                "note: {} already held files, so the new project is not trusted; review them, \
+                 then run `rigel trust {}`",
+                path.display(),
+                path.display()
+            );
+        }
+    } else if cmd_trust::decide(&root, false) == rigel_engine::Trust::Restricted && !json {
+        eprintln!(
+            "note: the project is not trusted, so neither is the new collection; review it, \
+             then run `rigel trust {}`",
+            rigel_model::project::find_project(&root)
+                .unwrap_or_else(|| root.clone())
+                .display()
+        );
     }
     let offline = template.needs().is_none() && root.join("api.yaml").is_file();
     if json {

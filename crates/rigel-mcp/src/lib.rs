@@ -46,7 +46,8 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// Axum router serving MCP at `/mcp`, protected by a bearer token.
+/// Axum router serving MCP at `/mcp`, protected by a bearer token. A token that fails
+/// [`check_token`] protects nothing, so every request is then refused.
 pub fn http_router(cfg: McpConfig, token: String, ct: CancellationToken) -> axum::Router {
     let mut http_cfg = StreamableHttpServerConfig::default();
     http_cfg.cancellation_token = ct;
@@ -57,7 +58,9 @@ pub fn http_router(cfg: McpConfig, token: String, ct: CancellationToken) -> axum
         Default::default(),
         http_cfg,
     );
-    let expected = format!("Bearer {token}");
+    let expected = check_token(&token)
+        .is_ok()
+        .then(|| format!("Bearer {token}"));
     axum::Router::new()
         .nest_service("/mcp", service)
         .layer(middleware::from_fn(move |req: HttpRequest, next: Next| {
@@ -67,7 +70,8 @@ pub fn http_router(cfg: McpConfig, token: String, ct: CancellationToken) -> axum
                     .headers()
                     .get(header::AUTHORIZATION)
                     .and_then(|v| v.to_str().ok())
-                    .is_some_and(|v| ct_eq(v.as_bytes(), expected.as_bytes()));
+                    .zip(expected.as_deref())
+                    .is_some_and(|(v, e)| ct_eq(v.as_bytes(), e.as_bytes()));
                 if ok {
                     next.run(req).await
                 } else {
@@ -109,8 +113,25 @@ pub async fn resolve_bind(addr: &str, allow_remote: bool) -> Result<SocketAddr> 
     Ok(first)
 }
 
+/// Shortest bearer token `serve_http` accepts.
+pub const MIN_TOKEN_LEN: usize = 32;
+
+/// Refuse a bearer token that does not protect the endpoint: empty, containing whitespace
+/// (an empty token makes the expected header `Bearer `), or shorter than
+/// [`MIN_TOKEN_LEN`] characters (RIGEL-AUDIT-062).
+pub fn check_token(token: &str) -> Result<()> {
+    if token.chars().any(char::is_whitespace) || token.chars().count() < MIN_TOKEN_LEN {
+        anyhow::bail!(
+            "the --http bearer token must be at least {MIN_TOKEN_LEN} characters with no \
+             spaces (leave --token and RIGEL_MCP_TOKEN unset to generate one)"
+        );
+    }
+    Ok(())
+}
+
 /// Serve streamable HTTP on `addr` (bearer-protected) until Ctrl-C.
 pub async fn serve_http(cfg: McpConfig, addr: SocketAddr, token: String) -> Result<()> {
+    check_token(&token)?;
     let ct = CancellationToken::new();
     let router = http_router(cfg, token, ct.clone());
     let listener = tokio::net::TcpListener::bind(addr)
@@ -132,6 +153,22 @@ pub async fn serve_http(cfg: McpConfig, addr: SocketAddr, token: String) -> Resu
 #[cfg(test)]
 mod tests {
     use super::resolve_bind;
+
+    /// RIGEL-AUDIT-062: an empty, spaced or short token is refused before listening.
+    #[test]
+    fn weak_bearer_tokens_are_refused() {
+        let short = "x".repeat(31);
+        for bad in [
+            "",
+            " ",
+            "abc",
+            "a b c d e f g h i j k l m n o p q r s",
+            &short,
+        ] {
+            assert!(super::check_token(bad).is_err(), "{bad:?}");
+        }
+        assert!(super::check_token(&"x".repeat(32)).is_ok());
+    }
 
     #[tokio::test]
     async fn loopback_is_accepted() {

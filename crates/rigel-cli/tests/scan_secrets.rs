@@ -3,10 +3,7 @@
 use std::process::{Command, Output};
 
 fn rigel(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_rigel"))
-        .args(args)
-        .output()
-        .unwrap()
+    rigel_isolated().args(args).output().unwrap()
 }
 
 #[test]
@@ -50,4 +47,15 @@ fn finds_secrets_redacts_them_and_sets_the_exit_code() {
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     let o = rigel(&["scan", "secrets", dir]);
     assert_eq!(o.status.code(), Some(1));
+}
+
+/// `rigel` with config, data and cache directories of this test process only, so tests never
+/// write to the developer's trust store, history or vault (RIGEL-AUDIT-053).
+fn rigel_isolated() -> Command {
+    let base = std::env::temp_dir().join(format!("rigel-cli-test-{}", std::process::id()));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_rigel"));
+    c.env("RIGEL_CONFIG_DIR", base.join("config"))
+        .env("RIGEL_DATA_DIR", base.join("data"))
+        .env("RIGEL_CACHE_DIR", base.join("cache"));
+    c
 }

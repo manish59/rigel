@@ -391,21 +391,42 @@ async fn response_body_is_capped() {
     assert_eq!(r.body, Bytes::from("x".repeat(5000)));
 }
 
-// B2: fail-before: no connect timeout setter/behaviour. (An unroutable
-// address may also fail fast offline; either way it must not hang.)
+// B2: fail-before: no connect timeout setter/behaviour. A local server accepts the TCP
+// connection and never answers the TLS ClientHello, so the connect phase (TCP + TLS) can
+// only end by the connect timeout: 200 ms here, 30 s by default. Nothing leaves the
+// machine (RIGEL-AUDIT-055).
 #[tokio::test]
 async fn connect_timeout_applies() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let keep = held.clone();
+    tokio::spawn(async move {
+        // Hold each connection open; never read or write.
+        while let Ok((s, _)) = listener.accept().await {
+            keep.lock().unwrap().push(s);
+        }
+    });
     let http = HttpClient::default();
     http.set_connect_timeout(Duration::from_millis(200));
     let t = Instant::now();
-    let res = http
-        .send(
-            &req("http://10.255.255.1:81/", &[]),
+    let res = tokio::time::timeout(
+        Duration::from_secs(10),
+        http.send(
+            &req(&format!("https://127.0.0.1:{port}/"), &[]),
             &RequestSettings::default(),
-        )
-        .await;
-    assert!(res.is_err());
-    assert!(t.elapsed() < Duration::from_secs(10));
+        ),
+    )
+    .await
+    .expect("still connecting after 10 s: the connect timeout was not applied");
+    let took = t.elapsed();
+    let err = res.unwrap_err().to_string();
+    assert!(err.contains("timed out"), "not a connect timeout: {err}");
+    assert!(
+        took >= Duration::from_millis(150) && took < Duration::from_secs(5),
+        "{took:?}"
+    );
+    assert!(!held.lock().unwrap().is_empty(), "never reached the server");
 }
 
 // B8: fail-before: `set_base_dir` did not exist; relative paths were read

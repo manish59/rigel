@@ -34,3 +34,10 @@ Please do **not** use public issues. Use GitHub's private
 ## No telemetry
 
 Rigel sends no telemetry about you or your usage.
+
+The desktop app's only automatic network call is an update check on GitHub, 30 seconds after
+it starts when a day has passed since the last check, and then daily while it runs; turn it off in **Settings → Updates**. The check sends no
+information about you or your projects; like any web request it carries your IP address, and its
+`User-Agent` names the Rigel version, operating system and processor type. Organizations can
+turn it off or point it at their own mirror with a managed policy
+([details](https://github.com/manish59/rigel/blob/main/docs/code-signing-policy.md#privacy-policy)).

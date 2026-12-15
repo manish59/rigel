@@ -1,0 +1,6 @@
+PASS
+ok: REQ-002 is reported untested: got 1, want 1
+ok: the unknown id REQ-404 is reported: got 1, want 1
+ok: requirements.toml has REQ-003: "REQ-003" in "[[requirement]]\nid = \"REQ-001\"\ntext = \"Totals on the dashboard are correct.\"\nrisk = \"high\"\n\n[[requirement]]\nid = \"REQ-002\"\ntext = \"Orders never repeat an order id.\"\nrisk = \"medium\"\n\n[[requirement]]\nid = \"REQ-003\"\ntext = \"Refunds are posted within one day.\"\nrisk = \"medium\"\n"
+ok: with the typed text: "Refunds are posted" in "[[requirement]]\nid = \"REQ-001\"\ntext = \"Totals on the dashboard are correct.\"\nrisk = \"high\"\n\n[[requirement]]\nid = \"REQ-002\"\ntext = \"Orders never repeat an order id.\"\nrisk = \"medium\"\n\n[[requirement]]\nid = \"REQ-003\"\ntext = \"Refunds are posted within one day.\"\nrisk = \"medium\"\n"
+ok: the requirements window closed

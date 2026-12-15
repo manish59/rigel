@@ -398,9 +398,17 @@ impl RunnerView {
             return;
         }
         let capture = self.options.capture;
+        let name = collection.meta.name.clone();
         let root = self.base_dir.clone();
         let n = files.len();
         crate::exec::runtime().spawn_blocking(move || {
+            // The policy guard and secret references, as Send has them (RIGEL-AUDIT-001).
+            if let Err(e) = crate::panels::safety::apply_run_safety(&root, &name, &mut base) {
+                let _ = tx.send(super::Msg::Error(format!(
+                    "The safety policy could not load: {e}"
+                )));
+                return;
+            }
             let _ = tx.send(super::Msg::Started(n));
             tokio::runtime::Handle::current().block_on(async move {
                 let _cap = if capture {

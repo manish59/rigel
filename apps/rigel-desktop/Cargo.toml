@@ -110,6 +110,12 @@ assets = [
     ["../../packaging/icons/rigel-256.png", "usr/share/icons/hicolor/256x256/apps/dev.rigel.Rigel.png", "644"],
     ["../../packaging/icons/rigel-512.png", "usr/share/icons/hicolor/512x512/apps/dev.rigel.Rigel.png", "644"],
     ["../../README.md", "usr/share/doc/rigel-desktop/README.md", "644"],
+    # Third-party notices (RIGEL-AUDIT-002): scripts/third_party_notices.py --out target/notices
+    ["../../NOTICE", "usr/share/doc/rigel-desktop/NOTICE", "644"],
+    ["../../target/notices/THIRD_PARTY_NOTICES.txt", "usr/share/doc/rigel-desktop/THIRD_PARTY_NOTICES.txt", "644"],
+    ["../../target/notices/LGPL-NOTICE.txt", "usr/share/doc/rigel-desktop/LGPL-NOTICE.txt", "644"],
+    ["../../target/notices/licenses/LGPL-3.0.txt", "usr/share/doc/rigel-desktop/licenses/LGPL-3.0.txt", "644"],
+    ["../../target/notices/licenses/GPL-3.0.txt", "usr/share/doc/rigel-desktop/licenses/GPL-3.0.txt", "644"],
 ]
 
 [package.metadata.generate-rpm]
@@ -128,6 +134,11 @@ assets = [
     { source = "packaging/icons/rigel-256.png", dest = "/usr/share/icons/hicolor/256x256/apps/dev.rigel.Rigel.png", mode = "644" },
     { source = "packaging/icons/rigel-512.png", dest = "/usr/share/icons/hicolor/512x512/apps/dev.rigel.Rigel.png", mode = "644" },
     { source = "LICENSE", dest = "/usr/share/licenses/rigel-desktop/LICENSE", mode = "644", doc = true },
+    { source = "NOTICE", dest = "/usr/share/licenses/rigel-desktop/NOTICE", mode = "644", doc = true },
+    { source = "target/notices/THIRD_PARTY_NOTICES.txt", dest = "/usr/share/licenses/rigel-desktop/THIRD_PARTY_NOTICES.txt", mode = "644", doc = true },
+    { source = "target/notices/LGPL-NOTICE.txt", dest = "/usr/share/licenses/rigel-desktop/LGPL-NOTICE.txt", mode = "644", doc = true },
+    { source = "target/notices/licenses/LGPL-3.0.txt", dest = "/usr/share/licenses/rigel-desktop/LGPL-3.0.txt", mode = "644", doc = true },
+    { source = "target/notices/licenses/GPL-3.0.txt", dest = "/usr/share/licenses/rigel-desktop/GPL-3.0.txt", mode = "644", doc = true },
 ]
 
 [package.metadata.generate-rpm.requires]

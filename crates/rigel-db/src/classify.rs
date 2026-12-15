@@ -190,7 +190,14 @@ fn lex(sql: &str, d: Dialect) -> Option<Vec<Tok>> {
         let next = c.get(i + 1).copied();
         if ch.is_whitespace() {
             i += 1;
-        } else if (ch == '-' && next == Some('-')) || (ch == '#' && my) {
+        } else if (ch == '-'
+            && next == Some('-')
+            // MySQL/MariaDB start a comment only at `--` followed by an ASCII space or
+            // control character, or the end: `a--1` is `a - -1` and `--\u{3000}x` is not a
+            // comment either (RIGEL-AUDIT-063). `Generic` is classified both ways.
+            && (!my || c.get(i + 2).is_none_or(|n| n.is_ascii_whitespace() || n.is_ascii_control())))
+            || (ch == '#' && my)
+        {
             while i < c.len() && c[i] != '\n' {
                 i += 1;
             }
@@ -328,8 +335,20 @@ fn lex(sql: &str, d: Dialect) -> Option<Vec<Tok>> {
     Some(out)
 }
 
-/// Classify `sql` for `dialect`.
+/// Classify `sql` for `dialect`. The unknown dialect takes the stricter of its own reading
+/// and MySQL's, since the two disagree on where a `--` comment starts.
 pub fn classify(sql: &str, dialect: Dialect) -> SqlClass {
+    if dialect == Dialect::Generic {
+        let generic = classify_as(sql, Dialect::Generic);
+        return match generic {
+            SqlClass::ReadOnly => classify_as(sql, Dialect::MySql),
+            w => w,
+        };
+    }
+    classify_as(sql, dialect)
+}
+
+fn classify_as(sql: &str, dialect: Dialect) -> SqlClass {
     let Some(tokens) = lex(sql, dialect) else {
         return SqlClass::Write("unterminated string or comment".into());
     };
@@ -545,6 +564,36 @@ mod tests {
         assert!(classify("SELECT 1 /* unterminated DROP", Dialect::Generic).is_write());
         // `#` is not a comment outside MySQL
         assert!(classify("SELECT 1 # x\n; DROP TABLE t", Dialect::Postgres).is_write());
+    }
+
+    #[test]
+    fn mysql_double_dash_needs_whitespace_to_start_a_comment() {
+        // RIGEL-AUDIT-063: `a--1` is arithmetic in MySQL, so what follows is code.
+        assert!(classify("SELECT a--1 INTO OUTFILE '/tmp/x' FROM t", Dialect::MySql).is_write());
+        assert!(classify("SELECT a--1 INTO OUTFILE '/tmp/x' FROM t", Dialect::Generic).is_write());
+        assert_eq!(
+            classify("SELECT 1-- note\n", Dialect::MySql),
+            SqlClass::ReadOnly
+        );
+        assert_eq!(
+            classify("SELECT 1 --\n", Dialect::MySql),
+            SqlClass::ReadOnly
+        );
+        assert_eq!(classify("SELECT 1 --", Dialect::MySql), SqlClass::ReadOnly);
+        // Unicode spaces do not start a MySQL comment.
+        for sp in ['\u{3000}', '\u{a0}', '\u{85}'] {
+            let q = format!("SELECT 1 FROM t WHERE 1--{sp}x INTO OUTFILE '/tmp/x'");
+            assert!(classify(&q, Dialect::MySql).is_write(), "{q:?}");
+        }
+        // The unknown dialect stays the stricter reading: both comment rules.
+        let q = "SELECT 1 --'\n; DELETE FROM t; SELECT 1 --'";
+        assert!(classify(q, Dialect::Generic).is_write());
+        assert!(classify(q, Dialect::Postgres).is_write());
+        // Postgres keeps `--x` as a comment.
+        assert_eq!(
+            classify("SELECT 1 --x DELETE\n", Dialect::Postgres),
+            SqlClass::ReadOnly
+        );
     }
 
     #[test]

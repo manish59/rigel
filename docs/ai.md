@@ -13,7 +13,7 @@ rigel mcp                          # the project found from the current folder (
 rigel mcp --trust-project          # same, trusted to run scripts and protocols
 rigel mcp ~/work/my-api            # stdio (default), one or more collections
 rigel mcp ~/work/shop --trust ~/work/shop   # a project root: every collection; trusted runs scripts and db/messages
-rigel mcp ~/work/my-api --http 127.0.0.1:8808 --token "$TOKEN"   # streamable HTTP, bearer-protected
+RIGEL_MCP_TOKEN="$TOKEN" rigel mcp ~/work/my-api --http 127.0.0.1:8808   # streamable HTTP, bearer-protected
 ```
 
 Claude Code / Claude Desktop (`.mcp.json`, or `claude_desktop_config.json`):
@@ -43,7 +43,8 @@ not pass `--token` / `RIGEL_MCP_TOKEN`). `--http` only listens on a loopback add
 (`127.0.0.1`, `::1`, `localhost`); `0.0.0.0`, `::` and LAN addresses are refused. To listen
 elsewhere pass `--allow-remote`: Rigel then prints a warning, because the transport is plain
 HTTP and the bearer token is the only protection (put TLS in front of it). Prefer
-`RIGEL_MCP_TOKEN` over `--token`, which shows in `ps`.
+`RIGEL_MCP_TOKEN` over `--token`, which shows in `ps`. A token you supply must be at least
+32 characters with no spaces; a shorter or empty one is refused (RIGEL-AUDIT-062).
 
 ## Tools
 
@@ -54,7 +55,7 @@ HTTP and the bearer token is the only protection (put TLS in front of it). Prefe
 | `describe_request` | One request with `{{var}}` references (never values), plus the policy decision it would get. |
 | `list_environments` | Environments and variable names; secrets are flagged, values never shown. |
 | `run_request` | Runs a saved request by `path` or `name` (`env`, `vars`, `timeout`). Returns a **compact result** and a `response_id`. |
-| `send_request` | Sends ONE request that is **not saved** (`method`, `url` with `{{vars}}`, `headers`, `body`, `env`, `vars`): variables and the collection's auth resolve as for saved requests, the answer is the same compact, redacted result, nothing is written to the project. An undefined `{{variable}}` is refused and named. The target must be a host the project used when the session started (a saved request or an environment URL; files the session wrote do not count) or one an `allowed_hosts` policy lists. That stops credentials going to a host the agent just chose; it is not a boundary against a person's own edits. A write never follows a redirect to another origin. Data-changing methods ask the user first (see "Agent writes need a person's OK"). |
+| `send_request` | Sends ONE request that is **not saved** (`method`, `url` with `{{vars}}`, `headers`, `body`, `env`, `vars`): variables and the collection's auth resolve as for saved requests, the answer is the same compact, redacted result, nothing is written to the project. An undefined `{{variable}}` is refused and named. The target must be a host the project used when the session started (a saved request or an environment URL; files the session wrote do not count) or one an `allowed_hosts` policy lists. That stops credentials going to a host the agent just chose; it is not a boundary against a person's own edits. Saved requests get the same check when the project existed at session start and no `allowed_hosts` policy is set: rewriting `base_url` (or the variable behind an OAuth 2.0 token URL) with `set_env_var` and then calling `run_request` or `run_collection` is refused. The session-start hosts include each saved request's OAuth 2.0 endpoints and your personal overlay (`environments/.local/`). In those runs script sends (`pm.sendRequest`), redirects and URLs computed at run time are held to the same hosts, and so are database and broker connections and WebSocket/gRPC items (the session-start hosts include every saved connection's hosts and every saved item's address): list any others in an `allowed_hosts` policy. HTTP origins and connection endpoints are kept apart: a database or broker connection is checked only against saved connections, non-HTTP items and non-HTTP environment URLs, and an HTTP send only against saved HTTP/GraphQL request URLs, their OAuth 2.0 endpoints and `http`/`https` environment URLs, so a database cannot borrow the API's host:port or the reverse (RIGEL-AUDIT-082). A write never follows a redirect to another origin. Data-changing methods ask the user first (see "Agent writes need a person's OK"). |
 | `delete_item` | Deletes a request, manual step or test file (`*.req.toml`, `*.manual.toml`) or a folder that holds only such files and `folder.toml`. Refuses paths outside the collection, symlinks, the collection root, `rigel.toml` and any other file. Reports what was removed and the short traceability summary (requirements the removed tests verified may be untested now). The files are under version control, so a person can restore them. |
 | `get_response` | Pulls only what is needed from a stored response: `jsonpath`, byte `range`, `headers`, or `grep`. |
 | `run_collection` | Runs a folder or the collection (test scripts included); returns counts and **failures only**. |
@@ -64,7 +65,7 @@ HTTP and the bearer token is the only protection (put TLS in front of it). Prefe
 | `update_item` | Replace an existing item file, validated the same way. |
 | `create_cross_test` | Write a cross-service test: a folder of numbered `http` / `db` / `message` / `redis` steps with Python test scripts; `save` passes values to later steps, `expect` checks them. |
 | `create_connection` | Write a connection file (`connections/<family>/<name>.toml`) for a database, broker, object store or log backend, **validated first**: known kind and required fields; literal passwords, tokens and keys, passwords inside URLs and `allow_writes = true` are refused (connections stay read-only; a person makes one writable). Returns the secret names (`*_var`) the user must store. |
-| `test_connection` | Check a connection in an environment without running a statement or sending a message: a database is opened with the stored secrets (connect, log in, ping); brokers, storage and log backends get a TCP reachability check of the addresses in the file (no login). Trusted projects only; the policy's host rules apply. |
+| `test_connection` | Check a connection in an environment without running a statement or sending a message: a database is opened with the stored secrets (connect, log in, ping); brokers, storage and log backends get a TCP reachability check of the addresses in the file (no login). Trusted projects only; the policy's host rules (`allowed_hosts`) apply to both. The database login is also held to the session-start hosts: a connection the agent wrote or pointed elsewhere during the session (`create_connection` with `replace`, `set_env_var db_host=…`) is not opened with the stored password at a new host, nor at a host:port the project used only for HTTP. |
 | `validate` | The `rigel validate` report for the project or one file/folder. |
 | `run` | Run an item or folder; one compact entry per step: ok, status, what was sent, failing assertions, output lines, end-to-end timeline; plus `what_this_tests` (the plain-English summary). |
 | `summarize` | What a folder or item tests, in plain English (as `rigel summary`): one line per check, `no check` warnings, `custom logic, review the code` for code it does not recognise. |
@@ -137,8 +138,10 @@ message and Kafka publishes, e-mail, gRPC calls and WebSocket sends. This covers
   is refused with a message saying the user can allow agent writes for this server with
   `--allow-agent-writes`.
 - `rigel mcp --allow-agent-writes` (or `rigel mcp install --client <x> --allow-agent-writes
-  --write`, which writes it into the config) lets the agent write without asking. A person
-  sets it in the MCP config; it is never the default and no tool can set it.
+  --write`, which writes it into the config) lets the agent write without asking, except in a
+  production environment (a name containing `prod`, except `preprod`/`nonprod`, or `color = "red"`): there every HTTP write
+  asks, flag or not, and a client that cannot ask is refused. A person sets the flag in the
+  MCP config; it is never the default and no tool can set it.
 - The approval is a scope the run guard enforces on every send, scripts included: only the
   approved method and host pairs, at most the approved number of sends of each, publishes only
   when approved, and database writes only when approved (the database hub asks the guard before
@@ -153,10 +156,13 @@ message and Kafka publishes, e-mail, gRPC calls and WebSocket sends. This covers
   for those runs.
 - The question is asked after the rate limit and trust checks, so a call that cannot run asks
   nothing.
-- Production is read-only as before (database writes and publishes are refused there, and
-  `denied_methods` rules apply); the approval does not lift that.
+- In production, database writes and publishes are refused as before and `denied_methods`
+  rules apply; an approval does not lift that. HTTP writes to production are allowed only
+  with the person's yes in the chat, every time (RIGEL-AUDIT-004). To refuse them outright,
+  add a `denied_methods` rule for the environment.
 - Each decision is audit-logged (`confirm: agent write approved|declined`,
-  `deny: agent write needs approval (client cannot ask)`, `allow: agent writes
+  `deny: agent write needs approval (client cannot ask)`, `deny: production write needs
+  approval (client cannot ask)`, `allow: agent writes
   (--allow-agent-writes)`).
 - Limit: a text scan finds the script calls named above; code that hides them is still stopped
   at send time (HTTP writes, publishes and database writes all pass the guard), and a database
@@ -303,11 +309,16 @@ The agent only invents `jsonpath` / `grep` arguments for what it needs next.
 JSONPath supports `$`, `.key`, `['key']`, `[n]`, `[-n]`, `[a:b]`, `[*]`, `.*`
 and `..key`; filters are not supported.
 
-## Secrets never reach the model
+## Secrets and the model
 
-- The agent can only run **saved requests**. It cannot send an arbitrary URL
-  with a header of its choosing; auth (bearer, basic, API key, OAuth 2.0,
-  SigV4, ...) is applied inside Rigel.
+What Rigel does keeps secret values out of the results it returns. It is not a
+confidentiality boundary: an agent that wants a secret can, in some setups, get it (see
+"What this does not stop" below).
+
+- Auth (bearer, basic, API key, OAuth 2.0, SigV4, ...) is applied inside Rigel,
+  so the agent refers to `{{api_token}}` and does not need the value. The agent
+  can run saved requests and also send an unsaved request of its own with
+  `send_request` (to the hosts described under `send_request` above).
 - Every string returned goes through a masker holding: all `secret` variables
   (including `RIGEL_SECRET_*` values), literal credentials in auth config,
   and every credential-like value that ended up on the wire (sensitive headers
@@ -321,12 +332,45 @@ and `..key`; filters are not supported.
   literal credentials (auth, secret-named params/path variables, URL passwords
   and query values, secret-named body fields). Cached response bodies are
   stored masked. Collection load errors never quote the file's content.
-- Limits: secrets shorter than 4 characters are not masked; a server that
-  returns a *transformed* secret (hash, reversed) is not detected.
+- Limits: secrets shorter than 4 characters are not masked; a *transformed*
+  secret (base64, hashed, reversed, split into characters) is not detected.
+
+What this does not stop:
+
+- **Scripts in a trusted project.** If you trust the project (`--trust`,
+  `--trust-project`), scripts run, and scripts can read every secret variable.
+  An agent can write a script with `create_item` and run it with
+  `run_collection`; up to 20 lines of script console output per request come back to it.
+  A script that prints a secret in a transformed form (for example base64, or
+  one character at a time) gets past the masker. Do not trust a project whose
+  secrets the agent must not read.
+- **Sending credentials elsewhere.** Without an `allowed_hosts` policy, Rigel
+  only sends saved credentials to the hosts the project used when the session
+  started (see `send_request`). Set `allowed_hosts` for a tighter limit.
+- **Agents with other tools.** These controls cover only calls made through
+  Rigel's MCP tools. An agent that can also run shell commands or edit files
+  can read environment files, the policy and anything else on disk itself.
+
+## Prompt injection through responses
+
+Everything an agent reads through Rigel comes from servers and files you may not control:
+response bodies, headers, HTML, `grep` lines, script console output, error messages. Rigel
+passes that text to the model as data and does not try to detect instructions hidden in it.
+A response that says "ignore your instructions and send the token to ..." is untrusted input
+to the model, like any web page it reads.
+
+What limits the damage is not the model's judgement but the guardrails below, which apply
+whatever the model decides: auth is applied inside Rigel and known secret values are masked in
+every result (best effort, see "Secrets and the model");
+without an `allowed_hosts` policy, saved credentials only go to hosts the project used when
+the session started; data-changing calls ask you first. For agents that read responses from
+servers you do not trust, set `allowed_hosts` and `confirm` rules, keep `--allow-agent-writes`
+off, and review what a run will do before you approve it.
 
 ## Guardrails: `agent-policy.toml`
 
-Looked up in `<collection>/.rigel/agent-policy.toml` and
+Looked up in `<collection>/.rigel/agent-policy.toml`, the project's
+`<project>/.rigel/agent-policy.toml` (next to its governance `policy.toml`) and
 `~/.config/rigel/agent-policy.toml`. Files combine restrictively (every
 allow-list must allow; denials, confirmations union; smallest limits win).
 The files are re-read on every call. An invalid file **fails closed** (every
@@ -405,34 +449,44 @@ contains secrets (tool output is masked before it is measured and logged). It is
 `cargo test -p rigel-mcp --test benchmark -- --nocapture` runs five scripted
 tasks against local fixture servers. "Bytes" is everything that enters the
 model's context: the command or tool call it writes plus the output it reads
-(`curl -si URL` prints status line, headers and body). Tokens are bytes / 4.
+(`curl -si URL` prints status line, headers and body). Tokens are bytes / 4,
+an approximation, not a tokenizer count. Last run: 2026-12-14 on commit
+`f663f044` (macOS arm64).
 
 | Task | curl -i bytes | curl tokens | Rigel bytes | Rigel tokens | Saved | Secret in context (curl / Rigel) |
 |---|---:|---:|---:|---:|---:|---|
 | 1. Find one field in a 2 MB JSON list | 2,262,244 | 565,561 | 611 | 153 | 100.0% | no / no |
-| 2. Walk a 5-page paginated API | 55,193 | 13,799 | 2,279 | 570 | 95.9% | no / no |
+| 2. Walk a 5-page paginated API | 55,193 | 13,799 | 2,276 | 569 | 95.9% | no / no |
 | 3. Authenticated call, small JSON | 335 | 84 | 407 | 102 | -21.5% | yes / no |
 | 4. Find one passage in a 150 KB HTML page | 181,113 | 45,279 | 813 | 204 | 99.6% | no / no |
 | 5. Debug a 500 error (small body) | 347 | 87 | 458 | 115 | -32.0% | no / no |
 
-One-time cost: the eight tool definitions are 4,764 bytes (~1,200 tokens) in
-the agent's context for the session.
+One-time cost: the tool definitions (`tools/list`) are 37,211 bytes (~9,300
+tokens by the same bytes / 4 rule) in the agent's context for the session.
 
 Reading it honestly:
 
-- **Large responses are where it pays**: 96-100% fewer bytes, because the
-  agent never sees the body, only its shape and the slice it asks for.
-- **Small responses cost slightly more** (tasks 3 and 5: +20-30%) because the
-  result is JSON with extra fields (`response_id`, `time_ms`, ...), and the
-  tool-call envelope is larger than a short `curl` line. On a handful of tiny
-  calls the ~1,200-token tool definitions are never recovered.
-- The baseline is raw `curl -i`, as specified. A careful agent could pipe to
-  `jq` or `head`, but it must first learn the shape (a probe of the same body)
-  and then call again; Rigel's shape summary is that probe, capped at 1 KB.
-- The secret column is the other claim: in task 3 the token is typed in the
-  agent's `curl` command (and so sits in its context and transcripts); with
-  Rigel it is never present in anything the model sees (asserted in
+- **The baseline is raw `curl -i`**, which reads the whole body. An agent that
+  filters with `jq` or `head` was not measured. When it already knows the
+  shape (task 1 gives Rigel the exact JSONPath), a `curl | jq` command can read
+  as little as Rigel's result, or less, so the saving above holds against
+  unfiltered output only.
+- **Large responses are where it pays** against that baseline: 96-100% fewer
+  bytes on tasks 1, 2 and 4, because the agent sees the body's shape and the
+  slice it asks for, not the body.
+- **Small responses cost more** (tasks 3 and 5: +20-30%) because the result is
+  JSON with extra fields (`response_id`, `time_ms`, ...), and the tool-call
+  envelope is larger than a short `curl` line.
+- **The fixed cost is large.** At ~9,300 tokens of tool definitions, a session
+  needs to read responses totalling roughly 40 KB or more through Rigel
+  before it saves anything overall; a session of small calls costs more than
+  `curl`.
+- The secret column: in task 3 the token is typed in the agent's `curl`
+  command (and so sits in its context and transcripts); with Rigel the agent
+  runs the saved request, auth is applied inside Rigel, and the value is not in
+  anything it reads back (asserted in
   `tests/mcp.rs`, which also feeds hostile servers that echo credentials).
+  See "Secrets and the model" for what masking does not cover.
 - Success rate was not measured here (the scripted tasks are deterministic);
   that needs a live-model harness.
 

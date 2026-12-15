@@ -14,6 +14,8 @@ use serde_json::Value;
 pub struct GrpcArgs {
     #[command(subcommand)]
     cmd: GrpcCmd,
+    #[command(flatten)]
+    policy: crate::cmd_policy::PolicyOpts,
 }
 
 #[derive(Subcommand)]
@@ -91,7 +93,22 @@ async fn read(p: &Option<PathBuf>) -> Result<Option<Vec<u8>>> {
     }
 }
 
-async fn open(addr: &str, c: &Conn) -> Result<(tonic_channel::Channel, Schema)> {
+async fn open(
+    addr: &str,
+    c: &Conn,
+    policy: &crate::cmd_policy::PolicyOpts,
+) -> Result<(tonic_channel::Channel, Schema)> {
+    // The governance policy, as `rigel run` applies it (RIGEL-AUDIT-094): the URL dialed,
+    // read as `rigel_grpc::connect` reads the address. A trusted `.rigel/policy.toml` is
+    // looked for in the current directory.
+    let url = if addr.starts_with("http://") || addr.starts_with("https://") {
+        addr.to_owned()
+    } else if c.plaintext {
+        format!("http://{addr}")
+    } else {
+        format!("https://{addr}")
+    };
+    crate::cmd_policy::check_direct_url(policy, std::path::Path::new("."), "grpc", &url).await?;
     if c.insecure {
         eprintln!(
             "WARNING: --insecure disables TLS server certificate verification; \
@@ -164,7 +181,7 @@ async fn collect_requests(data: &[String], client_streaming: bool) -> Result<Vec
 pub async fn run(args: GrpcArgs) -> Result<bool> {
     match args.cmd {
         GrpcCmd::List { addr, conn } => {
-            let (_, schema) = open(&addr, &conn).await?;
+            let (_, schema) = open(&addr, &conn, &args.policy).await?;
             for s in schema.services() {
                 println!("{}", s.name);
                 for m in s.methods {
@@ -174,7 +191,7 @@ pub async fn run(args: GrpcArgs) -> Result<bool> {
             Ok(true)
         }
         GrpcCmd::Describe { addr, symbol, conn } => {
-            let (_, schema) = open(&addr, &conn).await?;
+            let (_, schema) = open(&addr, &conn, &args.policy).await?;
             println!("{}", schema.describe(&symbol)?);
             let msg = match schema.find_method(&symbol) {
                 Ok(m) => Some(m.input()),
@@ -197,7 +214,7 @@ pub async fn run(args: GrpcArgs) -> Result<bool> {
             conn,
         } => {
             let timeout = parse_timeout(timeout)?;
-            let (channel, schema) = open(&addr, &conn).await?;
+            let (channel, schema) = open(&addr, &conn, &args.policy).await?;
             let m = schema.find_method(&method)?;
             let mut requests = collect_requests(&data, m.is_client_streaming()).await?;
             if requests.is_empty() && !m.is_client_streaming() {

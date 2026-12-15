@@ -14,7 +14,8 @@ kafka = "127.0.0.1"
 "*.myapp.local" = "127.0.0.2"     # every name below myapp.local; an exact name wins
 ```
 
-Keys are host names (case-insensitive) or `*.suffix`; values are IP addresses (a wrong value
+Keys are host names (case-insensitive) or `*.suffix`, never IP addresses (a key whose last
+label is a number, like `10.0.0.5` or `127.1`, is refused); values are IP addresses (a wrong value
 is a parse error naming the file). A key with a port (`kafka:9092`), a trailing dot, or two
 keys that differ only by case is refused with a message naming the file.
 

@@ -322,3 +322,132 @@ fn the_tree_lists_every_collection_and_opens_a_request_of_another(cx: &mut TestA
         })
     });
 }
+
+/// Two projects used, the app restarted: the project open at quit opens again, and the
+/// other one can still be opened from the recent projects (user report, 2026-12-14).
+#[gpui::test]
+fn after_a_restart_the_other_project_still_opens(cx: &mut TestAppContext) {
+    let (a, a_orders, _) = shop();
+    let b = tempfile::tempdir().unwrap().keep();
+    rigel_model::project::create_project(&b, "Billing").unwrap();
+    let b_coll = b.join("collections").join("invoices");
+    std::fs::create_dir_all(&b_coll).unwrap();
+    std::fs::write(b_coll.join("rigel.toml"), "name = \"invoices\"\n").unwrap();
+    let b_coll = rigel_model::portable::canonicalize(&b_coll).unwrap();
+    let _ = std::fs::remove_file(crate::model::settings_path());
+
+    // First run: A, then B.
+    let (view, vcx) = open_view(cx, |window, cx| AppView::new(window, cx, None, false));
+    open_project(&view, vcx, &a_orders, 2);
+    open_project(&view, vcx, &b_coll, 1);
+    let recents = view.read_with(vcx, |v, _| v.settings.recent_projects.clone());
+    assert_eq!(recents.len(), 2, "both projects are recent: {recents:?}");
+
+    // Restart: a new window reads the saved settings and reopens B.
+    let (view, vcx) = open_view(cx, |window, cx| AppView::new(window, cx, None, false));
+    vcx.update(|window, app| view.update(app, |v, cx| v.restore_last_project(window, cx)));
+    let b_root = rigel_model::portable::canonicalize(&b).unwrap();
+    wait_until(vcx, "B reopened", |c| {
+        view.read_with(c, |v, _| {
+            v.opening.is_none()
+                && v.ws.as_ref().is_some_and(|w| {
+                    rigel_model::portable::canonicalize(&w.project.project_root)
+                        .ok()
+                        .as_ref()
+                        == Some(&b_root)
+                })
+        })
+    });
+    let recents = view.read_with(vcx, |v, _| v.settings.recent_projects.clone());
+    assert_eq!(
+        recents.len(),
+        2,
+        "both projects still recent after restart: {recents:?}"
+    );
+
+    // Switch to A from the project menu.
+    click(vcx, "proj-switch");
+    click(vcx, "coll-recent-0");
+    let a_root = rigel_model::portable::canonicalize(&a).unwrap();
+    wait_until(vcx, "A opened from the recent projects", |c| {
+        view.read_with(c, |v, _| {
+            v.opening.is_none()
+                && v.ws.as_ref().is_some_and(|w| {
+                    rigel_model::portable::canonicalize(&w.project.project_root)
+                        .ok()
+                        .as_ref()
+                        == Some(&a_root)
+                })
+        })
+    });
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let dest = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &dest);
+        } else {
+            std::fs::copy(e.path(), &dest).unwrap();
+        }
+    }
+}
+
+/// A collection copied (in the file manager) from project B into project A: after a
+/// restart both projects still open, and each from the other (user report, 2026-12-14).
+#[gpui::test]
+fn a_collection_copied_into_another_project_keeps_both_projects_openable(cx: &mut TestAppContext) {
+    let mk = |name: &str, coll: &str| {
+        let d = tempfile::tempdir().unwrap().keep();
+        rigel_model::project::create_project(&d, name).unwrap();
+        let c = d.join("collections").join(coll);
+        std::fs::create_dir_all(&c).unwrap();
+        std::fs::write(c.join("rigel.toml"), format!("name = \"{coll}\"\n")).unwrap();
+        std::fs::write(
+            c.join("ping.req.toml"),
+            "name = \"Ping\"\nmethod = \"GET\"\nurl = \"http://127.0.0.1:9/\"\n",
+        )
+        .unwrap();
+        let canon = rigel_model::portable::canonicalize(&d).unwrap();
+        (canon.clone(), canon.join("collections").join(coll))
+    };
+    let (a, a_coll) = mk("Alpha", "a");
+    let (b, b_coll) = mk("Beta", "b");
+    let _ = std::fs::remove_file(crate::model::settings_path());
+
+    let root_is = |v: &AppView, want: &Path| {
+        v.opening.is_none()
+            && v.ws.as_ref().is_some_and(|w| {
+                rigel_model::portable::canonicalize(&w.project.project_root)
+                    .ok()
+                    .as_deref()
+                    == Some(want)
+            })
+    };
+    let (view, vcx) = open_view(cx, |window, cx| AppView::new(window, cx, None, false));
+    open_project(&view, vcx, &b_coll, 1);
+    open_project(&view, vcx, &a_coll, 1);
+    // Copy collection b into project A while A is open.
+    copy_dir(&b_coll, &a.join("collections").join("b"));
+
+    // Restart: A reopens; B must open from the project menu.
+    let (view, vcx) = open_view(cx, |window, cx| AppView::new(window, cx, None, false));
+    vcx.update(|window, app| view.update(app, |v, cx| v.restore_last_project(window, cx)));
+    wait_until(vcx, "A reopened", |c| {
+        view.read_with(c, |v, _| root_is(v, &a))
+    });
+    let recents = view.read_with(vcx, |v, _| v.settings.recent_projects.clone());
+    assert!(recents.iter().any(|r| r == &b), "B is recent: {recents:?}");
+    click(vcx, "proj-switch");
+    click(vcx, "coll-recent-0");
+    wait_until(vcx, "B opened", |c| {
+        view.read_with(c, |v, _| root_is(v, &b))
+    });
+    click(vcx, "proj-switch");
+    click(vcx, "coll-recent-0");
+    wait_until(vcx, "A opened again", |c| {
+        view.read_with(c, |v, _| root_is(v, &a))
+    });
+}

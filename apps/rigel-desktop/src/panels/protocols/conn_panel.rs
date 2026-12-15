@@ -1039,7 +1039,8 @@ pub(crate) async fn test_table(
         "kafka" => {
             let profile =
                 rigel_stream::config::KafkaProfile::from_table(&t).map_err(|e| format!("{e:#}"))?;
-            let client = super::kafka::session::client(&profile, trusted)?;
+            let client =
+                super::kafka::session::client(profile, trusted, &Default::default()).await?;
             let info = super::kafka::session::cluster(client)
                 .await
                 .map_err(|e| e.to_string())??;
@@ -1069,6 +1070,8 @@ pub(crate) async fn test_table(
                 .and_then(toml::Value::as_integer)
                 .and_then(|p| u16::try_from(p).ok())
                 .unwrap_or(default_port);
+            // The policy's host rules before a login is tried (RIGEL-AUDIT-080).
+            crate::panels::safety::connect::check_resolved("smtp", &[(host.clone(), port)]).await?;
             let mut cfg = rigel_messaging::smtp::SmtpConfig::new(host, port);
             cfg.security = security;
             cfg.username = st("username").filter(|u| !u.is_empty());
@@ -1094,6 +1097,16 @@ pub(crate) async fn test_table(
             } else {
                 format!("{host}:443")
             };
+            let target = addr
+                .rsplit_once(':')
+                .and_then(|(h, p)| Some((h.trim_matches(['[', ']']).to_owned(), p.parse().ok()?)))
+                .ok_or_else(|| format!("cannot read the host and port of `{url}`"))?;
+            // An http(s) endpoint is judged with its scheme, as a send to it would be.
+            if url.contains("://") {
+                crate::panels::safety::connect::check_url(&kind, &url).await?;
+            } else {
+                crate::panels::safety::connect::check_resolved(&kind, &[target]).await?;
+            }
             tokio::time::timeout(
                 std::time::Duration::from_secs(5),
                 tokio::net::TcpStream::connect(&addr),
@@ -1123,5 +1136,88 @@ fn example_name(kind: &str) -> &'static str {
         "loki" | "elasticsearch" | "opensearch" => "orders-logs",
         "jaeger" | "tempo" => "orders-traces",
         _ => "orders",
+    }
+}
+
+#[cfg(test)]
+mod connect_policy_tests {
+    /// RIGEL-AUDIT-080: the connection window's Test asks the policy before it dials,
+    /// for every kind of connection.
+    #[tokio::test]
+    async fn connection_tests_follow_the_policy() {
+        let _ws = crate::panels::safety::connect::tests::deny_evil();
+        let table = |s: &str| s.parse::<toml::Table>().unwrap();
+        let cases = [
+            ("smtp", "host = \"evil.example\"\nport = 25\n"),
+            ("s3", "endpoint = \"http://evil.example:9000\"\n"),
+            ("redis", "url = \"redis://evil.example:6379\"\n"),
+            ("mqtt", "host = \"evil.example\"\nport = 1883\n"),
+            ("kafka", "brokers = \"evil.example:9092\"\n"),
+        ];
+        for (kind, t) in cases {
+            let e = super::test_table(kind.into(), table(t), true)
+                .await
+                .unwrap_err();
+            assert!(
+                e.contains("refused by policy") && e.contains("evil.example"),
+                "{kind}: {e}"
+            );
+        }
+    }
+    /// RIGEL-AUDIT-081: Test checks the address each kind dials (no `[hosts]` aliases apply
+    /// here, so the host as configured, resolved): `localhost` passes a `deny_cidrs` rule by
+    /// name but resolves to loopback. A literal IP was already refused by name. Port 1 on
+    /// this machine: nothing outside it is dialed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn connection_tests_follow_the_address_rules() {
+        use crate::panels::safety::connect::tests::{DENY_LOCAL_CIDRS, address_rules};
+        let _ws = address_rules(DENY_LOCAL_CIDRS);
+        let table = |s: &str| s.parse::<toml::Table>().unwrap();
+        for host in ["localhost", "127.0.0.1"] {
+            let cases = [
+                ("smtp", format!("host = \"{host}\"\nport = 1\n")),
+                ("s3", format!("endpoint = \"http://{host}:1\"\n")),
+                ("redis", format!("url = \"redis://{host}:1\"\n")),
+                ("mqtt", format!("host = \"{host}\"\nport = 1\n")),
+                ("kafka", format!("brokers = \"{host}:1\"\n")),
+            ];
+            for (kind, t) in cases {
+                let r = tokio::time::timeout(
+                    std::time::Duration::from_secs(30),
+                    super::test_table(kind.into(), table(&t), true),
+                )
+                .await;
+                let e = match r {
+                    Ok(Err(e)) => e,
+                    Ok(Ok(m)) => panic!("{kind} {host}: {m}"),
+                    Err(_) => panic!("{kind} {host}: timed out dialing"),
+                };
+                assert!(e.contains("refused by policy"), "{kind} {host}: {e}");
+            }
+        }
+    }
+
+    /// An http(s) endpoint's Test is judged with its scheme: `require_tls` lets `https`
+    /// through to the (closed) port and refuses `http` (RIGEL-AUDIT-095 review).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn endpoint_tests_are_judged_by_their_scheme() {
+        use crate::panels::safety::connect::tests::address_rules;
+        let _ws = address_rules("require_tls = true\n");
+        let t = |u: &str| {
+            format!("endpoint = \"{u}\"\n")
+                .parse::<toml::Table>()
+                .unwrap()
+        };
+        let e = super::test_table("s3".into(), t("https://127.0.0.1:1"), true)
+            .await
+            .unwrap_err();
+        assert!(
+            !e.contains("refused by policy"),
+            "https endpoint refused: {e}"
+        );
+        let e = super::test_table("s3".into(), t("http://127.0.0.1:1"), true)
+            .await
+            .unwrap_err();
+        assert!(e.contains("refused by policy"), "http endpoint: {e}");
     }
 }

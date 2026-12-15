@@ -8,6 +8,7 @@
 
 pub mod clients;
 pub mod db;
+pub mod endpoints;
 pub mod messages;
 pub mod publish;
 mod timing;

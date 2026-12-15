@@ -5,10 +5,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 fn rigel(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_rigel"))
-        .args(args)
-        .output()
-        .unwrap()
+    rigel_isolated().args(args).output().unwrap()
 }
 
 fn write(root: &Path, rel: &str, text: &str) {
@@ -118,4 +115,15 @@ fn new_projects_get_agents_notes_that_validate() {
     assert!(notes.contains("rigel validate"), "{notes}");
     let o = rigel(&["validate", dir.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
+}
+
+/// `rigel` with config, data and cache directories of this test process only, so tests never
+/// write to the developer's trust store, history or vault (RIGEL-AUDIT-053).
+fn rigel_isolated() -> Command {
+    let base = std::env::temp_dir().join(format!("rigel-cli-test-{}", std::process::id()));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_rigel"));
+    c.env("RIGEL_CONFIG_DIR", base.join("config"))
+        .env("RIGEL_DATA_DIR", base.join("data"))
+        .env("RIGEL_CACHE_DIR", base.join("cache"));
+    c
 }

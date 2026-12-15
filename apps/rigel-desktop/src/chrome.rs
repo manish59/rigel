@@ -235,12 +235,14 @@ impl AppView {
                     .flex_1()
                     .min_w(s(8.))
                     .h_full()
-                    // Windows/Linux: drag by the empty bar, double-click to maximize.
-                    .when(!cfg!(target_os = "macos"), |d| {
+                    // Linux (client-side decorations): drag by the empty bar, double-click
+                    // to maximize. Windows does both natively for the title bar's `Drag`
+                    // area; zooming here too undid its own maximize on every double-click.
+                    .when(!cfg!(any(target_os = "macos", windows)), |d| {
                         d.on_mouse_down(MouseButton::Left, |e, window, _| {
                             if e.click_count == 2 {
                                 window.zoom_window();
-                            } else if !cfg!(windows) {
+                            } else {
                                 window.start_window_move();
                             }
                         })
@@ -505,33 +507,7 @@ impl AppView {
         }
         let max = window.is_maximized();
         let btn = |id: &'static str, glyph: &'static str, area: WindowControlArea| {
-            crate::qa::idiv(id)
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(s(40.))
-                .h_full()
-                .cursor_pointer()
-                .text_size(s(font::M))
-                .text_color(p.c(p.muted))
-                .hover(move |h| {
-                    if area == WindowControlArea::Close {
-                        h.bg(gpui::rgb(0xe81123)).text_color(gpui::white())
-                    } else {
-                        h.bg(p.c(p.raised)).text_color(p.c(p.text))
-                    }
-                })
-                .window_control_area(area)
-                // Windows hit-tests the control area natively; elsewhere we act on click.
-                .when(!cfg!(windows), |d| {
-                    d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, window, _| match area {
-                            WindowControlArea::Min => window.minimize_window(),
-                            WindowControlArea::Max => window.zoom_window(),
-                            _ => window.remove_window(),
-                        })
-                })
-                .child(glyph)
+            caption_button(id, glyph, area, p)
         };
         Some(
             div()
@@ -1315,5 +1291,107 @@ mod delete_warning_tests {
         assert_eq!(unsaved_under(tabs(), "f/b.req.toml", false), 0);
         // A request path is not treated as a folder prefix.
         assert_eq!(unsaved_under(tabs(), "f", false), 0);
+    }
+}
+
+/// One minimize / maximize / close button of the title bar Rigel draws itself.
+///
+/// It occludes the title bar behind it: gpui reports the first window-control area under the
+/// mouse in paint order, and the title bar's `Drag` area is painted first, so without the
+/// occlusion Windows was told "caption" over every button and the clicks did nothing.
+pub(crate) fn caption_button(
+    id: &'static str,
+    glyph: &'static str,
+    area: WindowControlArea,
+    p: crate::theme::Palette,
+) -> gpui::Stateful<gpui::Div> {
+    crate::qa::idiv(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(s(40.))
+        .h_full()
+        .cursor_pointer()
+        .text_size(s(font::M))
+        .text_color(p.c(p.muted))
+        .hover(move |h| {
+            if area == WindowControlArea::Close {
+                h.bg(gpui::rgb(0xe81123)).text_color(gpui::white())
+            } else {
+                h.bg(p.c(p.raised)).text_color(p.c(p.text))
+            }
+        })
+        .occlude()
+        .window_control_area(area)
+        // Windows hit-tests the control area natively; elsewhere we act on click.
+        .when(!cfg!(windows), |d| {
+            d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, window, _| match area {
+                    WindowControlArea::Min => window.minimize_window(),
+                    WindowControlArea::Max => window.zoom_window(),
+                    _ => window.remove_window(),
+                })
+        })
+        .child(glyph)
+}
+
+#[cfg(test)]
+mod caption_tests {
+    use super::caption_button;
+    use gpui::{
+        Context, InteractiveElement, IntoElement, ParentElement, Render,
+        StatefulInteractiveElement, Styled, TestAppContext, Window, WindowControlArea, div, point,
+        px,
+    };
+    use std::{cell::Cell, rc::Rc};
+
+    /// A title bar (a `Drag` area, like `render_titlebar`) holding a close button.
+    struct Bar {
+        bar_hovered: Rc<Cell<bool>>,
+    }
+
+    impl Render for Bar {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let seen = self.bar_hovered.clone();
+            let p = crate::theme::pal(cx);
+            div().size_full().child(
+                div()
+                    .id("bar")
+                    .flex()
+                    .h(px(40.))
+                    .w(px(400.))
+                    .window_control_area(WindowControlArea::Drag)
+                    .on_hover(move |h, _, _| seen.set(*h))
+                    .child(div().flex_1())
+                    .child(caption_button(
+                        "win-close",
+                        "x",
+                        WindowControlArea::Close,
+                        p,
+                    )),
+            )
+        }
+    }
+
+    /// gpui answers Windows' hit test with the first control area whose hitbox is under the
+    /// mouse, in paint order, and the bar's `Drag` comes first. The bar must therefore not
+    /// count as under the mouse over a button, or every button click becomes a caption drag.
+    #[gpui::test]
+    fn caption_buttons_hide_the_drag_area_behind_them(cx: &mut TestAppContext) {
+        let bar_hovered = Rc::new(Cell::new(false));
+        let seen = bar_hovered.clone();
+        let (_v, vcx) = cx.add_window_view(move |_, _| Bar { bar_hovered: seen });
+        vcx.run_until_parked();
+        let close = vcx.debug_bounds("win-close").expect("close button drawn");
+        // Over the empty bar first: the drag area is under the mouse.
+        vcx.simulate_mouse_move(point(px(20.), px(20.)), None, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        assert!(bar_hovered.get(), "the bar itself is a drag area");
+        vcx.simulate_mouse_move(close.center(), None, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        assert!(
+            !bar_hovered.get(),
+            "over the close button the drag area must not be hit, or Windows sees a caption"
+        );
     }
 }

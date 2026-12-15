@@ -86,6 +86,12 @@ depends = "$auto"
 assets = [
     ["target/release/rigel", "usr/bin/", "755"],
     ["../../README.md", "usr/share/doc/rigel/README.md", "644"],
+    # Third-party notices (RIGEL-AUDIT-002): scripts/third_party_notices.py --out target/notices
+    ["../../NOTICE", "usr/share/doc/rigel/NOTICE", "644"],
+    ["../../target/notices/THIRD_PARTY_NOTICES.txt", "usr/share/doc/rigel/THIRD_PARTY_NOTICES.txt", "644"],
+    ["../../target/notices/LGPL-NOTICE.txt", "usr/share/doc/rigel/LGPL-NOTICE.txt", "644"],
+    ["../../target/notices/licenses/LGPL-3.0.txt", "usr/share/doc/rigel/licenses/LGPL-3.0.txt", "644"],
+    ["../../target/notices/licenses/GPL-3.0.txt", "usr/share/doc/rigel/licenses/GPL-3.0.txt", "644"],
 ]
 
 [package.metadata.generate-rpm]
@@ -96,6 +102,11 @@ license = "Apache-2.0"
 assets = [
     { source = "target/release/rigel", dest = "/usr/bin/rigel", mode = "755" },
     { source = "LICENSE", dest = "/usr/share/licenses/rigel/LICENSE", mode = "644", doc = true },
+    { source = "NOTICE", dest = "/usr/share/licenses/rigel/NOTICE", mode = "644", doc = true },
+    { source = "target/notices/THIRD_PARTY_NOTICES.txt", dest = "/usr/share/licenses/rigel/THIRD_PARTY_NOTICES.txt", mode = "644", doc = true },
+    { source = "target/notices/LGPL-NOTICE.txt", dest = "/usr/share/licenses/rigel/LGPL-NOTICE.txt", mode = "644", doc = true },
+    { source = "target/notices/licenses/LGPL-3.0.txt", dest = "/usr/share/licenses/rigel/LGPL-3.0.txt", mode = "644", doc = true },
+    { source = "target/notices/licenses/GPL-3.0.txt", dest = "/usr/share/licenses/rigel/GPL-3.0.txt", mode = "644", doc = true },
     { source = "README.md", dest = "/usr/share/doc/rigel/README.md", mode = "644", doc = true },
 ]
 

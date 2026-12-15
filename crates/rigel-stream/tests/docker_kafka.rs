@@ -96,16 +96,23 @@ fn spec(topic: &str, start: StartPosition) -> ConsumeSpec {
     }
 }
 
+/// The Docker tests are `#[ignore]`d; asked for without `RIGEL_DOCKER_TESTS=1` they fail
+/// rather than pass unrun (RIGEL-AUDIT-021).
+fn docker_required() {
+    assert!(
+        std::env::var("RIGEL_DOCKER_TESTS").as_deref() == Ok("1"),
+        "set RIGEL_DOCKER_TESTS=1 (Docker) to run this test"
+    );
+}
+
 fn text(m: &StreamMessage) -> String {
     String::from_utf8(m.value.clone().unwrap()).unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker; run with RIGEL_DOCKER_TESTS=1 cargo test -p rigel-stream --test docker_kafka -- --ignored --skip stack_"]
 async fn kafka_end_to_end() {
-    if std::env::var("RIGEL_DOCKER_TESTS").as_deref() != Ok("1") {
-        eprintln!("skipping kafka_end_to_end: set RIGEL_DOCKER_TESTS=1 to run");
-        return;
-    }
+    docker_required();
     let (kp, rp) = (free_port(), free_port());
     let _c = start_redpanda(kp, rp);
     let profile = KafkaProfile {
@@ -407,13 +414,9 @@ async fn register(base: &str, subject: &str, body: Value) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker; run with RIGEL_DOCKER_TESTS=1 cargo test -p rigel-stream --test docker_kafka -- --ignored --skip stack_"]
 async fn kafka_consume_stops_promptly_on_an_idle_topic() {
-    if std::env::var("RIGEL_DOCKER_TESTS").as_deref() != Ok("1") {
-        eprintln!(
-            "skipping kafka_consume_stops_promptly_on_an_idle_topic: set RIGEL_DOCKER_TESTS=1"
-        );
-        return;
-    }
+    docker_required();
     let (kp, rp) = (free_port(), free_port());
     let _c = start_redpanda(kp, rp);
     let profile = KafkaProfile {
@@ -479,13 +482,12 @@ async fn kafka_consume_stops_promptly_on_an_idle_topic() {
 }
 
 /// Same check against an already running broker (`scripts/test-services.sh up`):
-/// runs only when `RIGEL_TEST_KAFKA` names it.
+/// needs `RIGEL_TEST_KAFKA` to name it.
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the testenv Kafka; run with scripts/test-services.sh exec cargo test -p rigel-stream --test docker_kafka stack_ -- --ignored"]
 async fn stack_kafka_consume_stops_promptly_on_an_idle_topic() {
-    let Ok(brokers) = std::env::var("RIGEL_TEST_KAFKA") else {
-        eprintln!("skipping: set RIGEL_TEST_KAFKA (scripts/test-services.sh exec)");
-        return;
-    };
+    let brokers = std::env::var("RIGEL_TEST_KAFKA")
+        .expect("set RIGEL_TEST_KAFKA (scripts/test-services.sh exec)");
     let client = Arc::new(
         KafkaClient::new(&KafkaProfile {
             brokers,

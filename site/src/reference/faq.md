@@ -3,13 +3,14 @@
 ## General
 
 **Does Rigel need an account or send telemetry?**
-No. There is no sign-in and no telemetry.
+No. There is no sign-in and no telemetry. The desktop app does check GitHub for a new version
+once a day; turn that off in **Settings → Updates** ([details](security.md#no-telemetry)).
 
 **Is there a paid edition?**
 No. Rigel is Apache-2.0 and fully open source.
 
 **Can I use my Postman collections?**
-Yes. [Import them](../guides/import.md). Postman scripts run as they are.
+Yes. [Import them](../guides/import.md). Most Postman scripts run as they are; the exceptions are listed under [Differences from Postman](../guides/scripts-and-tests.md#differences-from-postman).
 
 **Does Rigel test web pages in a browser?**
 Rigel tests what your app sends and stores. An optional [browser check](../guides/browser.md) can

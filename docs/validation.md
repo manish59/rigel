@@ -128,21 +128,33 @@ and manual items are **steps** in the evidence. Everything else that ran is list
 of kind `setup-failed`. Manual steps are recorded as `pending` and completed with `sign-step`
 or in the desktop app.
 
+An automated step passes only when a check ran: a test of its own test script or of an
+inherited (folder or collection) one passed and none failed. `expected` is plain text that
+nothing compares with the response, so a step that ran without any check (no test script, or
+only skipped tests) is recorded as `fail` with a deviation of kind `no-check`, and
+`evidence.json` marks it `"no_check": true`.
+
 Everything that can fail without losing results is done before the first request: loading
 the project, resolving the environments, the policy preflight and creating the evidence
 folder. An existing `--out` folder is refused before anything is sent.
 
-Exit code: 0 when no step deviated (failed, errored, not run, manual failed, setup failed),
+Exit code: 0 when no step deviated (failed, errored, no check, not run, manual failed, setup failed),
 1 on any deviation or policy refusal, 2 on a setup error. A clean run with manual steps
 still pending exits 0 but prints `INCOMPLETE: N manual step(s) pending`, and the report's
-verdict says INCOMPLETE. The evidence path and the fingerprint are printed.
+verdict says INCOMPLETE. A run that leaves a requirement untested (no step of the run verifies
+it) or that is limited with `--folder` is never a complete pass: it prints `INCOMPLETE:
+requirement(s) not tested by this run: ...` or `PARTIAL RUN`, the report's verdict says
+INCOMPLETE (never NO DEVIATIONS) and the exit code is 1. `evidence.json` records the folder as
+`scope` (absent for a whole-protocol run) and the report shows a **Scope** row; the MCP
+`run_protocol` verdict is `incomplete` with `scope` and `untested_requirements`. The evidence
+path and the fingerprint are printed.
 
 The evidence folder defaults to `<project>/.rigel/evidence/<UTC time>-<short commit>-<pid>/`
 (retried with a counter when it exists). It is never overwritten.
 
 | File | Content |
 |---|---|
-| `evidence.json` | protocol, commit, `clean_tree`, `dry_run` and its reason, personal overlay, `frozen_tag` / `latest_freeze_tag` / `changed_since_freeze`, policy file hash, environment, tester, `executed_via` (only when an MCP client started the run: `mcp:<client> <version> session <id>`; absent for a run the tester started directly), start/end (UTC), tool version, steps, setup, deviations, traceability |
+| `evidence.json` | protocol, commit, `clean_tree`, `dry_run` and its reason, personal overlay, `scope` (`--folder` runs only), `frozen_tag` / `latest_freeze_tag` / `changed_since_freeze`, policy file hash, environment, tester, `executed_via` (only when an MCP client started the run: `mcp:<client> <version> session <id>`; absent for a run the tester started directly), start/end (UTC), tool version, steps, setup, deviations, traceability |
 | `report.html` | self-contained, printable report (inline CSS, content-security-policy, no external assets): header, traceability matrix, steps, setup steps, deviations, hash of `evidence.json` |
 | `captures/<n>-<step>.json` | request (method, URL, masked headers, body up to 64 KiB) and response (headers, body up to 256 KiB) of each automated step, secrets masked |
 | `log.jsonl` | append-only record of every write (what, who, when) |
@@ -152,6 +164,22 @@ The evidence folder defaults to `<project>/.rigel/evidence/<UTC time>-<short com
 Secrets are masked with the same rules as stored runs: known secret values (including ones the
 run learned later), credential headers and detected credentials.
 
+What ran, and where, is recorded next to the free-text `tester` name (these fields are
+additive: evidence written before them simply lacks them and still reads and verifies):
+
+* `tool_build`: the git commit Rigel was built from (`unknown` for a build without git; a
+  release pipeline sets `RIGEL_GIT_COMMIT`), and `executable_sha256`: the SHA-256 of the
+  running Rigel executable, to compare with the binary you qualified.
+* `targets`: the origins (`scheme://host:port`, user info dropped, secrets masked) every request
+  of the run went to, setup included, so a `qa` environment that pointed somewhere else shows.
+* `environment_sha256`: SHA-256 over the environments as applied (collection, environment name,
+  variable names and non-secret values; secret and process-supplied values only as
+  `<secret>` / `<process>`, so no secret enters the hash).
+* `os_user` and `host`: the operating-system account and machine that ran Rigel. They are
+  what the OS reports, not a verified identity.
+
+The report shows them in its header.
+
 ### Dry runs
 
 The commit is `git rev-parse HEAD` and the tree is clean when
@@ -160,7 +188,13 @@ says `"dry_run": true` and the report shows **DRY RUN - NOT EVIDENCE (reason)** 
 
 * there are uncommitted changes (`uncommitted changes`),
 * the folder is not a git repository (`not a git repository`) or git is missing (`git not installed`),
-* a personal environment overlay (`environments/.local`) was applied (`personal environment overlay applied`).
+* a personal environment overlay (`environments/.local`) was applied (`personal environment overlay applied`),
+* git ignores a file the run loads (`protocol files ignored by git: <files>`): `git status` does
+  not list ignored files, so an ignored item, script, data or environment file in a collection,
+  in `environments/` (personal overlays aside), `requirements.toml` or `rigel-project.toml`
+  would run on a tree that looks clean but is not what the commit holds. `.rigel/` folders and
+  OS clutter (`.DS_Store`, `Thumbs.db`, `desktop.ini`) do not count. `clean_tree` is then
+  false, and `freeze` and `--require-frozen` refuse for the same reason.
 
 The evidence also records whether `.rigel/policy.toml` exists and its SHA-256. Commit first,
 use a clean checkout without personal overlays, then run, to produce evidence.
@@ -229,9 +263,13 @@ rigel protocol sign-step <evidence-dir> <step-path> --result pass|fail --tester 
 
 Records a manual step (time in UTC), copies the screenshot into the folder, updates
 `evidence.json`, `report.html` and the traceability, appends to `log.jsonl` and rewrites
-`SHA256SUMS` last. A step that already has a result cannot be changed, and a folder that
+`SHA256SUMS` last. Before it changes anything it copies the current `SHA256SUMS` and
+`evidence.json` to `history/NNN-SHA256SUMS` and `history/NNN-evidence.json` and logs the
+fingerprint it replaces, so the fingerprint recorded when the run ended stays provable after
+any number of signatures. A step that already has a result cannot be changed, and a folder that
 fails verification is not modified. The folder is locked (`.lock`) while it changes, so two
-testers never overwrite each other.
+testers never overwrite each other. The tester is the name as typed; this is not an electronic
+signature (see [What a signature in Rigel is, and is not](#what-a-signature-in-rigel-is-and-is-not)).
 
 ## `rigel protocol verify`
 
@@ -242,7 +280,27 @@ rigel protocol verify <evidence-dir>
 Re-hashes every file against `SHA256SUMS` and prints `OK` or each `MISMATCH`, `MISSING`,
 `EXTRA`, `UNSAFE` (symlink or other non-regular entry, never followed) and `ERROR` file, then
 `fingerprint: <sha256 of SHA256SUMS>`. Exit code 1 on any difference.
-`evidence.json`, `report.html` and `log.jsonl` must be listed. `sha256sum -c SHA256SUMS`
+
+`OK` is file integrity only: it says the files are unchanged, not that the run passed or is
+evidence. Verify therefore also prints, from `evidence.json`, `DRY RUN: NOT EVIDENCE (reason)`
+for a dry run, `verdict: ...` (`NO DEVIATIONS`, `DEVIATIONS FOUND (n)`, `INCOMPLETE: ...`) and
+`tester: <name> (name as typed)`; `--json` carries `dry_run`, `verdict` (`pass`, `fail`,
+`incomplete`) and `verdict_text`. The MCP `verify_evidence` tool returns `integrity` (`OK` or
+`MISMATCH`; the old name `result` is still returned with the same value) next to `verdict`, `dry_run` and `tester`. The exit
+code stays the integrity result.
+
+For a signed folder it also replays the signature history: each replaced manifest must hash to
+the fingerprint the log names and still match the files that never change, and each signature
+may change only its own manual step. Every `sign-step` line in `log.jsonl`, the latest
+included, must say what its manual record says: `who` is the record's tester, `at` its time and
+`detail` its step, verdict and screenshot (any other change prints `HISTORY ...` and fails). It then
+prints `run fingerprint: <sha256>`, the fingerprint the folder had when the run ended. Folders
+signed by Rigel before 1.0 have no history and print `run fingerprint: unknown`.
+`evidence.json`, `report.html` and `log.jsonl` must be listed, and so must every capture and
+screenshot that `evidence.json` names: a capture deleted together with its manifest line prints
+`MISSING <file> (named in evidence.json, not listed in SHA256SUMS)`. An `evidence.json` that
+does not read as evidence is an `ERROR`, and a `report.html` written by another Rigel version
+must still carry the SHA-256 of `evidence.json`. `sha256sum -c SHA256SUMS`
 checks the listed files but does not notice extra files; `rigel protocol verify` does.
 
 ## What the hashes do and do not prove
@@ -250,8 +308,32 @@ checks the listed files but does not notice extra files; `rigel protocol verify`
 The hashes detect accidental or naive changes. They do **not** stop someone with write access
 to the folder from changing the files and `SHA256SUMS` together. Record the fingerprint (the
 SHA-256 of `SHA256SUMS`, printed by `run`, `sign-step` and `verify`) outside the folder: in the
-change ticket, in a commit, or in write-once storage. A reviewer compares it with what
-`rigel protocol verify` prints.
+change ticket, in a commit, or in write-once storage, right after the run. A reviewer compares it
+with the `run fingerprint` that `rigel protocol verify` prints (the plain `fingerprint` once no
+step has been signed). If it does not match, the folder was changed between the run and the first
+signature, or its history was rewritten. The history does not stop someone with write access from
+rewriting the run's own results before anyone records the fingerprint, or from changing the
+latest manual record together with its log line and `SHA256SUMS` (nothing later in the folder
+covers it); for that, record the latest fingerprint after each signature too, or keep the folder
+in write-once storage.
+
+### What a signature in Rigel is, and is not
+
+"Sign", "signed" and "Signed by" in Rigel (the `sign-step` command, the report line
+`Signed by <name> at <time>`, "signature history") mean one thing: a manual step result was
+recorded, with the name given in `--tester` or in the app, typed as free text, and a UTC time.
+
+It is **not** an electronic signature under 21 CFR Part 11 or a similar rule. Rigel does not
+check who the tester is (no accounts, no password or second factor at signing), records no
+meaning of the signature (such as review or approval), and does not bind the record to a
+credential. Anyone who can run Rigel on the evidence folder can record a step under any name.
+The hashes and the signature history detect changes to the folder (see below); they do not
+prove identity, and the folder is not immutable storage.
+
+If your process needs approvals that are attributable to a person, take them outside Rigel:
+for example pull request reviews and protected tags on your git host, or your own document
+system. Using Rigel, or its tests passing, does not by itself make a system or a process
+compliant with Part 11, GxP or SOX; that depends on your own procedures and validation.
 
 ## Library API (`rigel_assure::protocol`)
 

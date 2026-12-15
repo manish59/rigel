@@ -139,6 +139,32 @@ impl SendGuard for PolicyGuard {
     }
 
     fn check(&self, method: &str, url: &str) -> Result<(), String> {
+        self.decide(method, method, url)
+    }
+
+    fn check_token(&self, url: &str) -> Result<(), String> {
+        // Method rules are about writes to the API; a token request is not one.
+        self.decide("GET", "POST (oauth token)", url)
+    }
+
+    fn check_op(&self, op: &str, target: &str) -> Result<(), String> {
+        if op == "connect" {
+            // Opening a database or broker connection: host rules apply, method rules
+            // (`read_only`) do not; writes are governed by the connection's own settings.
+            return self.decide("GET", "CONNECT", target);
+        }
+        if op == "introspect" {
+            // A GraphQL schema fetch reads; it is a POST on the wire only by protocol.
+            return self.decide("GET", "POST (GRAPHQL INTROSPECTION)", target);
+        }
+        let legacy = rigel_engine::single::legacy_op_name(op);
+        self.decide(&legacy, &legacy, target)
+    }
+}
+
+impl PolicyGuard {
+    /// Evaluate a send as `method`, recording it in the audit log as `shown`.
+    fn decide(&self, method: &str, shown: &str, url: &str) -> Result<(), String> {
         let mut ctx = SendContext::new(method, url);
         ctx.environment = self.environment.as_deref();
         ctx.collection = self.collection.as_deref();
@@ -161,7 +187,7 @@ impl SendGuard for PolicyGuard {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(AuditEntry {
-                method: method.to_ascii_uppercase(),
+                method: shown.to_ascii_uppercase(),
                 url: redact_url(url),
                 decision: label,
                 reason,
@@ -181,6 +207,58 @@ mod tests {
             env.map(str::to_owned),
             None,
         )
+    }
+
+    /// RIGEL-AUDIT-071: a token request is held to host rules but is not a write.
+    #[test]
+    fn token_requests_follow_host_rules_not_method_rules() {
+        let g = guard(
+            "[[rule]]\nid=\"ro\"\nenvs=[\"prod\"]\nread_only=true\n\
+             [[rule]]\nid=\"h\"\ndeny_hosts=[\"evil.com\"]",
+            Some("prod"),
+        );
+        assert!(g.check("POST", "https://idp.example/token").is_err());
+        assert!(g.check_token("https://idp.example/token").is_ok());
+        let e = g.check_token("https://evil.com/token").unwrap_err();
+        assert!(e.contains("[rule org/h]"), "{e}");
+        let log = g.audit();
+        assert_eq!(log[1].method, "POST (OAUTH TOKEN)");
+        assert!(log[2].decision.starts_with("deny"), "{:?}", log[2]);
+    }
+
+    /// RIGEL-AUDIT-018: opening a database or broker connection is held to host rules, and a
+    /// read-only environment does not refuse it (writes have their own rule).
+    #[test]
+    fn connections_follow_host_rules_not_method_rules() {
+        let g = guard(
+            "[[rule]]\nid=\"ro\"\nenvs=[\"prod\"]\nread_only=true\n\
+             [[rule]]\nid=\"h\"\ndeny_hosts=[\"evil.com\"]",
+            Some("prod"),
+        );
+        assert!(g.check_op("connect", "tcp://db.internal:5432/").is_ok());
+        let e = g.check_op("connect", "tcp://evil.com:5432/").unwrap_err();
+        assert!(e.contains("[rule org/h]"), "{e}");
+        assert_eq!(g.audit()[0].method, "CONNECT");
+        // Other operations keep their legacy names and method rules.
+        assert!(g.check_op("publish", "kafka://ok:9092/").is_err());
+    }
+
+    /// RIGEL-AUDIT-083: a GraphQL schema fetch is held to host rules, not `read_only`.
+    #[test]
+    fn introspection_follows_host_rules_not_method_rules() {
+        let g = guard(
+            "[[rule]]\nid=\"ro\"\nread_only=true\n[[rule]]\nid=\"h\"\ndeny_hosts=[\"evil.com\"]",
+            None,
+        );
+        assert!(
+            g.check_op("introspect", "https://api.example/graphql")
+                .is_ok()
+        );
+        assert!(
+            g.check_op("introspect", "https://evil.com/graphql")
+                .is_err()
+        );
+        assert_eq!(g.audit()[0].method, "POST (GRAPHQL INTROSPECTION)");
     }
 
     #[test]

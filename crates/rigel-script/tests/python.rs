@@ -408,3 +408,45 @@ fn the_shared_prelude_bytecode_leaves_each_script_isolated() {
         Some("False")
     );
 }
+
+/// RIGEL-AUDIT-051: the import machinery cannot load native modules (`_thread`, `time`,
+/// `_io`, ...) for a script, through the importers, their globals or a replaced
+/// `__import__`.
+#[test]
+fn native_modules_stay_out_of_reach() {
+    let attempts: &[(&str, &str)] = &[
+        (
+            "frozen_thread",
+            "imps = [c for c in object.__subclasses__() if c.__name__ == 'FrozenImporter']\nm = imps[0].load_module('_thread')\nraise RuntimeError('ESCAPED ' + repr(m))\n",
+        ),
+        (
+            "builtin_time",
+            "imps = [c for c in object.__subclasses__() if c.__name__ == 'BuiltinImporter']\nm = imps[0].load_module('time')\nraise RuntimeError('ESCAPED ' + repr(m))\n",
+        ),
+        (
+            "builtin_spec",
+            "imps = [c for c in object.__subclasses__() if c.__name__ == 'BuiltinImporter']\ns = imps[0].find_spec('_io')\nm = imps[0].create_module(s)\nraise RuntimeError('ESCAPED ' + repr(m))\n",
+        ),
+        (
+            "imp_via_globals",
+            "imps = [c for c in object.__subclasses__() if c.__name__ == 'BuiltinImporter']\ng = imps[0].find_spec.__func__.__globals__\nimp = g['_imp']\nclass S: name = '_thread'\nm = imp.create_builtin(S())\nraise RuntimeError('ESCAPED ' + repr(m))\n",
+        ),
+        (
+            "real_sys_via_globals",
+            "imps = [c for c in object.__subclasses__() if c.__name__ == 'BuiltinImporter']\ng = imps[0].find_spec.__func__.__globals__\ns = g['sys']\nif hasattr(s, '_getframe') or hasattr(s, 'meta_path') and s.meta_path:\n    raise RuntimeError('ESCAPED real sys')\n",
+        ),
+        (
+            "bootstrap_import",
+            "imps = [c for c in object.__subclasses__() if c.__name__ == 'BuiltinImporter']\ng = imps[0].find_spec.__func__.__globals__\nm = g['_gcd_import']('_thread')\nraise RuntimeError('ESCAPED ' + repr(m))\n",
+        ),
+    ];
+    let escaped: Vec<String> = attempts
+        .iter()
+        .filter_map(|(name, src)| {
+            let err = run(src).error.unwrap_or_default();
+            err.contains("ESCAPED")
+                .then(|| format!("{name}: {}", err.lines().next().unwrap_or("")))
+        })
+        .collect();
+    assert!(escaped.is_empty(), "{escaped:#?}");
+}

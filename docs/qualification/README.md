@@ -18,7 +18,7 @@ check you can run on the exact binary you use, on your own machine, and keep the
 | QR-003 | Secrets never reach the evidence | the mock answers with the fixture token, the run uses it as a secret; `run.sh` searches the whole folder for it (must be absent) and finds `***` in the capture |
 | QR-004 | A production run is read-only | the same protocol runs in `qa` (database writes succeed) and in an environment named `production` (writes must be refused, database file never written, exit code not 0) |
 | QR-005 | Uncommitted changes make a dry run, a clean tree does not | `run.sh` runs on a clean commit (`dry_run` false, no banner) and with an uncommitted file (`dry_run` true, banner in the report) |
-| QR-006 | Manual steps are pending, signed once, and the folder still verifies | `run.sh` signs the step, tries to sign it again (must be refused) and verifies the folder |
+| QR-006 | Manual steps are pending, signed once, and the folder still verifies | `run.sh` signs the step in a copy of the evidence, tries to sign it again (must be refused) and verifies the copy; the kept evidence still has the step pending for you to sign |
 
 The system under test is a tiny orders API served by `rigel mock --from project/api.yaml` on a
 free local port, and a throwaway SQLite file. Nothing leaves your machine and no real credential
@@ -46,7 +46,9 @@ nothing in this repository changes.
 ## Keep the result
 
 1. Save the full output of `run.sh` with the Rigel version it prints on its first line
-   (`rigel --version`, and the SHA-256 of the binary: `shasum -a 256 $(which rigel)`).
+   (`rigel --version`, and the SHA-256 of the binary: `shasum -a 256 $(which rigel)`). Every
+   later protocol run records the same SHA-256 as `executable_sha256` in its `evidence.json`,
+   so a run with another binary can be spotted.
 2. Complete the manual step. `run.sh` prints the path of the dry-run report and the clean
    evidence folder. Open both `report.html` files, then sign the step:
 

@@ -30,15 +30,15 @@ impl std::error::Error for PolicyViolation {}
 pub struct PolicyOpts {
     /// Enforce this policy file (repeatable). `RIGEL_POLICY` may list files
     /// separated like `PATH`. Files merge; later ones only add restrictions.
-    #[arg(long = "policy", value_name = "FILE")]
+    #[arg(long = "policy", value_name = "FILE", global = true)]
     pub policy: Vec<PathBuf>,
     /// Also read the collection's own `.rigel/policy.toml` (it can only
     /// restrict). Same as `RIGEL_TRUST_POLICY_FILES=1`; a policy with
     /// `[discovery] collection_policy = false` still forbids it.
-    #[arg(long = "trust-policy-files")]
+    #[arg(long = "trust-policy-files", global = true)]
     pub trust_policy_files: bool,
     /// Approve sends that a policy marks "needs confirmation".
-    #[arg(long = "policy-approve")]
+    #[arg(long = "policy-approve", global = true)]
     pub policy_approve: bool,
 }
 
@@ -169,6 +169,146 @@ pub fn guard(
         )
         .approving_confirmations(approve),
     )
+}
+
+/// Apply the governance policy to a direct broker command before it connects
+/// (`rigel mqtt|amqp|nats|kafka|redis|sqs|sns|pubsub|servicebus`, RIGEL-AUDIT-093), as
+/// `rigel run` applies it to a connection: every host goes through the host rules, and when
+/// a rule sets `no_private_networks` or `deny_cidrs` the resolved addresses go through the
+/// address rules. `values` are the client's address settings read like a saved connection's
+/// keys (`url`, `brokers`, `servers`, `endpoint`, `address`); `name` is the saved connection
+/// or request the command uses, else `kind`. The policy loads as for `rigel run`, `dir`
+/// being where a trusted `.rigel/policy.toml` is looked for. No policy: nothing is checked.
+pub async fn check_direct_connect(
+    opts: &PolicyOpts,
+    dir: &Path,
+    name: &str,
+    kind: &str,
+    values: &[(&str, Vec<String>)],
+) -> Result<()> {
+    let Some(guard) = direct_guard(opts, dir)? else {
+        return Ok(());
+    };
+    let mut t = toml::Table::new();
+    for (key, list) in values {
+        let list = list.iter().cloned().map(toml::Value::String).collect();
+        t.insert((*key).to_owned(), toml::Value::Array(list));
+    }
+    let addrs = rigel_hubs::endpoints::addresses(kind, &t);
+    rigel_hubs::endpoints::check_connect(Some(&guard), name, &addrs).map_err(PolicyViolation)?;
+    check_addresses(&guard, name, &addrs, addrs.clone()).await
+}
+
+/// The guard of a direct command: the policy loaded as for `rigel run`, with no
+/// environment and no collection, so a rule scoped by `envs` or `collections` applies only
+/// when its globs match everything (`*`). `None` when no policy applies.
+fn direct_guard(opts: &PolicyOpts, dir: &Path) -> Result<Option<PolicyGuard>> {
+    scoped_guard(opts, dir, None, None)
+}
+
+/// [`direct_guard`] for a command that knows its environment and collection, so rules
+/// scoped to them apply as in `rigel run`.
+fn scoped_guard(
+    opts: &PolicyOpts,
+    dir: &Path,
+    env: Option<&str>,
+    collection: Option<&str>,
+) -> Result<Option<PolicyGuard>> {
+    Ok(load(opts, dir)?.map(|policy| {
+        PolicyGuard::new(
+            Arc::new(policy),
+            env.map(str::to_owned),
+            collection.map(str::to_owned),
+        )
+        .approving_confirmations(opts.policy_approve)
+    }))
+}
+
+/// The address rules (`no_private_networks`, `deny_cidrs`) on the addresses dialed.
+async fn check_addresses(
+    guard: &PolicyGuard,
+    name: &str,
+    configured: &[(String, u16)],
+    dialed: Vec<(String, u16)>,
+) -> Result<()> {
+    rigel_hubs::endpoints::check_dialed(
+        Some(guard),
+        name,
+        configured,
+        || Ok(dialed),
+        &rigel_model::hosts::HostAliases::default(),
+    )
+    .await
+    .map_err(PolicyViolation)?;
+    Ok(())
+}
+
+/// Apply the governance policy to `rigel db` before it opens connection `name`
+/// (RIGEL-AUDIT-094), as the hubs do for `rigel run`: every host the connection reaches (what
+/// the file names and what the driver dials from it, an `[ssh]` bastion included) through the
+/// host rules, then the address rules on what is dialed from here: through an SSH tunnel only
+/// the bastion, the database being reached by it. `dir` is the collection.
+pub async fn check_db_connect(
+    opts: &PolicyOpts,
+    dir: &Path,
+    name: &str,
+    spec: &rigel_db::config::ConnectionSpec,
+    env: Option<&str>,
+    collection: &str,
+) -> Result<()> {
+    let Some(guard) = scoped_guard(opts, dir, env, Some(collection))? else {
+        return Ok(());
+    };
+    let addrs = rigel_hubs::db::connection_addresses(spec)
+        .map_err(|e| anyhow::anyhow!("database connection `{name}`: {e}"))?;
+    rigel_hubs::endpoints::check_connect(Some(&guard), name, &addrs).map_err(PolicyViolation)?;
+    let dialed = match &spec.ssh {
+        Some(ssh) => vec![(ssh.host.clone(), ssh.port)],
+        None => addrs.clone(),
+    };
+    check_addresses(&guard, name, &addrs, dialed).await
+}
+
+/// Apply the governance policy to a direct client of a URL (`rigel grpc`, `rigel ws` with
+/// Socket.IO and GraphQL subscriptions, `rigel sse`; RIGEL-AUDIT-094) before it connects:
+/// the host rules judge the URL's `scheme://host:port/` (its own scheme, so `require_tls` and
+/// scheme-pinned host patterns apply as to a `rigel run` request), then the address rules
+/// the resolved host. The refusal reads as for a connection named `name`. A URL with no
+/// readable host is judged as a placeholder under `.invalid`.
+pub async fn check_direct_url(opts: &PolicyOpts, dir: &Path, name: &str, url: &str) -> Result<()> {
+    use rigel_engine::single::SendGuard as _;
+    let Some(guard) = direct_guard(opts, dir)? else {
+        return Ok(());
+    };
+    let scheme = url
+        .split_once("://")
+        .map_or("tcp", |(s, _)| s)
+        .to_ascii_lowercase();
+    let mut t = toml::Table::new();
+    t.insert("url".into(), url.into());
+    let mut addrs = rigel_hubs::endpoints::addresses(&scheme, &t);
+    if addrs.is_empty() {
+        // `addresses` skips values it cannot judge (`{{variables}}`); fail closed.
+        addrs.push(("unreadable-url.invalid".into(), 1));
+    }
+    for (h, p) in &addrs {
+        let target = format!("{scheme}://{}:{p}/", bracket(h));
+        guard.check_op("connect", &target).map_err(|e| {
+            PolicyViolation(format!(
+                "connection `{name}` to {h}:{p} refused by policy: {e}"
+            ))
+        })?;
+    }
+    check_addresses(&guard, name, &addrs, addrs.clone()).await
+}
+
+/// `host`, in brackets when it is an IPv6 address.
+fn bracket(host: &str) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_owned()
+    }
 }
 
 #[derive(Serialize)]

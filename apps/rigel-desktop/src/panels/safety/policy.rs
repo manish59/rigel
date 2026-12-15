@@ -42,9 +42,18 @@ pub fn policy_path(root: &Path) -> PathBuf {
 }
 
 /// The effective policy of a collection: org files plus the collection's own
-/// file when the collection is trusted.
+/// file when the collection is trusted. For display: an invalid collection file is only
+/// noted in `sources`; enforce with [`enforced`].
 pub fn effective(root: &Path, trusted: bool) -> Result<Loaded, String> {
     rigel_policy::load_effective(root, &org_files(), trusted).map_err(|e| e.to_string())
+}
+
+/// [`effective`] for a send or run: `Err` when a policy file that should apply is invalid,
+/// so nothing goes out without its rules (RIGEL-AUDIT-007).
+pub fn enforced(root: &Path, trusted: bool) -> Result<Loaded, String> {
+    let loaded = effective(root, trusted)?;
+    loaded.require_valid()?;
+    Ok(loaded)
 }
 
 /// One rule in the effective policy.
@@ -185,6 +194,29 @@ pub fn guard(
     Arc::new(PolicyGuard::new(Arc::new(policy), env, collection).approving_confirmations(approve))
 }
 
+/// Give a run (Runs, Runner, Load) the safety a desktop Send has (RIGEL-AUDIT-001): the
+/// effective policy as its send guard, which `Hubs::attach_run` also hands to the database
+/// and messaging hubs, and, in full trust, the secret-reference resolver. Call after the
+/// environment and trust are set and before the hubs attach. A broken organisation policy
+/// is an error, so the run does not start.
+pub fn apply_run_safety(
+    root: &Path,
+    collection: &str,
+    opts: &mut rigel_engine::RunOptions,
+) -> Result<(), String> {
+    let full = opts.trust == rigel_engine::Trust::Full;
+    let loaded = enforced(root, full)?;
+    if !loaded.policy.is_empty() {
+        let env = opts.environment.as_ref().map(|e| e.name.clone());
+        let g = guard(loaded.policy, env, Some(collection.to_owned()), false);
+        opts.guard = Some(g as Arc<dyn rigel_engine::single::SendGuard>);
+    }
+    if full {
+        opts.secret_resolver = Some(super::secrets::send_resolver());
+    }
+    Ok(())
+}
+
 /// One send the guard refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockRow {
@@ -214,6 +246,30 @@ mod tests {
     use super::*;
     use rigel_engine::single::SendGuard;
     use rigel_policy::{Decision, SendContext};
+
+    /// RIGEL-AUDIT-007: a trusted collection whose `.rigel/policy.toml` does not parse stops
+    /// sends and runs instead of going out without its rules.
+    #[test]
+    fn invalid_collection_policy_stops_sends_and_runs() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join(".rigel")).unwrap();
+        std::fs::write(
+            policy_path(d.path()),
+            "version = 1\n[[rule]]\nid = \"typo\"\ndeny_hostz = [\"*\"]\n",
+        )
+        .unwrap();
+        let e = enforced(d.path(), true).unwrap_err();
+        assert!(e.contains("cannot be used"), "{e}");
+        let mut opts = rigel_engine::RunOptions {
+            trust: rigel_engine::Trust::Full,
+            ..Default::default()
+        };
+        assert!(apply_run_safety(d.path(), "c", &mut opts).is_err());
+        // Display still loads it, with the error noted.
+        assert!(effective(d.path(), true).unwrap().sources[0].invalid);
+        // Untrusted: the file is ignored, not enforced.
+        assert!(enforced(d.path(), false).is_ok());
+    }
 
     /// What the policy says about sending `method url` right now.
     fn decide_send(

@@ -107,5 +107,7 @@ AWS_ACCESS_KEY_ID=testenv AWS_SECRET_ACCESS_KEY=testenv \
 | `cargo test -p rigel-cli --test e2e_stack` | the demo collection (each service's item must pass), SQL params + schema browse through `rigel db`, failing variants for Mongo, Redis, DynamoDB, S3, Loki, Jaeger |
 | `rigel run testenv/collection` | the demo, reports in `target/testenv/` (JUnit, JSON) |
 
-Without `RIGEL_TEST_SERVICES=1` every live test prints a skip note and passes, so the default
-`cargo test --workspace` stays offline.
+The live tests are `#[ignore]`d: the default `cargo test --workspace` stays offline and lists them
+as ignored, not passed. The script runs them with `--include-ignored`; run without
+`RIGEL_TEST_SERVICES=1`, they fail. Every group and its command is in
+[`docs/TESTING_STRATEGY.md`](../docs/TESTING_STRATEGY.md#tests-that-cannot-run).

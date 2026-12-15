@@ -11,6 +11,14 @@ cp "$bin" "$appdir/usr/bin/rigel-desktop"
 cp "$root/packaging/linux/dev.rigel.Rigel.desktop" "$appdir/"
 cp "$root/packaging/icons/rigel-256.png" "$appdir/dev.rigel.Rigel.png"
 cp "$root/packaging/icons/rigel-256.png" "$appdir/.DirIcon"
+# Third-party notices (scripts/third_party_notices.py --out target/notices), RIGEL-AUDIT-002.
+notices="$root/target/notices"
+if [ ! -f "$notices/THIRD_PARTY_NOTICES.txt" ]; then
+  echo "missing $notices: run python3 -I scripts/third_party_notices.py --out target/notices" >&2
+  exit 1
+fi
+mkdir -p "$appdir/usr/share/doc/rigel-desktop"
+cp -R "$notices/." "$appdir/usr/share/doc/rigel-desktop/"
 cat > "$appdir/AppRun" <<'RUN'
 #!/bin/sh
 HERE=$(dirname "$(readlink -f "$0")")

@@ -54,7 +54,48 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked --no-fail-fast
+      - name: cargo test
+        env:
+          # Tests that run git or a language toolchain fail, instead of skipping, when a
+          # tool listed here is missing (RIGEL-AUDIT-056). These runner images have them.
+          RIGEL_REQUIRE_TOOLS: ${{ runner.os == 'macOS' && 'git python3 node ruby java curl swift' || 'git python3 node ruby java curl' }}
+        run: cargo test --workspace --locked --no-fail-fast
+      - name: Third-party notices are complete (RIGEL-AUDIT-002)
+        if: runner.os == 'Linux'
+        run: python3 -I scripts/third_party_notices.py --out target/notices --check
+
+  server-postgres:
+    # The rigel-server integration tests (RBAC, tenancy, OIDC, GitHub sign-in, jobs, audit
+    # chain) start Postgres in Docker and return early without RIGEL_DOCKER_TESTS=1, so the
+    # `test` job counts them as passed without running them (RIGEL-AUDIT-005).
+    name: server integration (Postgres in Docker)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake libdbus-1-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: rigel-server tests against a real Postgres
+        env:
+          RIGEL_DOCKER_TESTS: "1"
+        shell: bash
+        run: cargo test -p rigel-server --locked --no-fail-fast -- --nocapture 2>&1 | tee server-tests.log
+      - name: The docker-gated tests really ran
+        # A gated test that skips still passes, so check for the skip note (printed with
+        # --nocapture) and that no fewer tests passed than on 2026-12-14 (237).
+        shell: bash
+        run: |
+          if grep -q "skipping: set RIGEL_DOCKER_TESTS" server-tests.log; then
+            echo "::error::docker-gated rigel-server tests were skipped"; exit 1
+          fi
+          passed=$(grep -E '^test result:' server-tests.log | awk '{s += $4} END {print s + 0}')
+          echo "rigel-server tests passed: $passed"
+          if [ "$passed" -lt 237 ]; then
+            echo "::error::only $passed rigel-server tests passed (expected at least 237)"; exit 1
+          fi
 
   windows:
     # Release-blocking: the whole workspace (desktop, Kafka client included) builds, lints
@@ -81,6 +122,10 @@ jobs:
       # and names it; plain `cargo test` sat until the 6-hour job limit on this runner.
       - name: cargo nextest run
         timeout-minutes: 90
+        env:
+          # A missing git or node fails the tests that need it (RIGEL-AUDIT-056). The image's
+          # default JDK is 8 (too old for the Java snippet) and bash snippets are not run here.
+          RIGEL_REQUIRE_TOOLS: git node
         run: cargo nextest run --workspace --locked --profile ci
       - name: doctests
         timeout-minutes: 30
@@ -159,6 +204,9 @@ jobs:
       # The `local` profile (release without cross-crate LTO) keeps this job's build time
       # reasonable; the binaries go where release.yml's `cargo wix --no-build` reads them.
       - run: cargo build --profile local --locked -p rigel-cli -p rigel-desktop
+      - name: Third-party notices (the MSI installs them)
+        shell: bash
+        run: python -I scripts/third_party_notices.py --out target/notices
       - name: Build the MSI (release.yml's command)
         shell: bash
         run: |
@@ -263,6 +311,11 @@ jobs:
       - uses: ilammy/setup-nasm@v1
         if: runner.os == 'Windows'
       - run: cargo build --locked -p rigel-cli --no-default-features
+      - name: Third-party notices (the fake release packs them, like a real one)
+        shell: bash
+        run: |
+          py=python3; command -v python3 >/dev/null 2>&1 || py=python
+          "$py" -I scripts/third_party_notices.py --out target/notices
       - name: install.sh
         if: runner.os != 'Windows'
         run: scripts/ci/test-install.sh target/debug/rigel

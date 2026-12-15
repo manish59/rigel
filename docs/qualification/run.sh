@@ -33,7 +33,7 @@ command -v git >/dev/null 2>&1 || { echo "git not found" >&2; exit 2; }
 
 mkdir -p "$WORK"
 PROJ="$WORK/project"
-rm -rf "$PROJ" "$WORK/evidence" "$WORK/evidence-dry" "$WORK/evidence-prod" "$WORK/tamper" "$WORK"/qualification-*.db
+rm -rf "$PROJ" "$WORK/evidence" "$WORK/evidence-dry" "$WORK/evidence-prod" "$WORK/tamper" "$WORK/signed" "$WORK"/qualification-*.db
 cp -R "$HERE/project" "$PROJ"
 echo "rigel: $("$RIGEL" --version 2>&1 | head -1)"
 echo "work directory: $WORK"
@@ -106,11 +106,17 @@ echo
 echo "-- QR-006 manual steps"
 MANUAL="collections/qualification/pq/06-read-the-dry-run-report.manual.toml"
 check "the manual step is recorded as pending" grep -q '"pending"' "$EV/evidence.json"
-check "sign-step records it" \
-  "$RIGEL" protocol sign-step "$EV" "$MANUAL" --result pass --tester "Qualification Bot" --comment "run.sh"
+# Signing is checked on a copy: the manual step of $EV is left for a person to do and sign.
+SIGNED="$WORK/signed"
+rm -rf "$SIGNED"; cp -R "$EV" "$SIGNED"
+check "sign-step records it (on a copy)" \
+  "$RIGEL" protocol sign-step "$SIGNED" "$MANUAL" --result pass --tester "run.sh check" --comment "run.sh"
 refuse "signing it a second time is refused" \
-  "$RIGEL" protocol sign-step "$EV" "$MANUAL" --result fail --tester "Someone Else"
-check "the folder still verifies after signing" "$RIGEL" protocol verify "$EV"
+  "$RIGEL" protocol sign-step "$SIGNED" "$MANUAL" --result fail --tester "Someone Else"
+check "the folder still verifies after signing" "$RIGEL" protocol verify "$SIGNED"
+rm -rf "$SIGNED"
+check "the kept evidence still has the manual step pending for a person" \
+  grep -q '"pending"' "$EV/evidence.json"
 
 echo
 echo "-- QR-002 verify detects changes"
@@ -136,7 +142,8 @@ check "qa: the database writes ran (the check is meaningful)" test -s "$WORK/qua
 PROD=$?
 check "the production run is flagged (exit is not 0)" test "$PROD" -ne 0
 check "the evidence records the write steps as failed" grep -q '"fail"' "$WORK/evidence-prod/evidence.json"
-check "the evidence says the write was refused" grep -qi 'production' "$WORK/evidence-prod/evidence.json"
+check "the evidence says the write was refused" \
+  grep -q 'write to a production environment' "$WORK/evidence-prod/evidence.json"
 check "the production database was never written" sh -c "test ! -s \"$WORK/qualification-production.db\""
 
 echo

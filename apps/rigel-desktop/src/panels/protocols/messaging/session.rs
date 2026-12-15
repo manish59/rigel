@@ -67,6 +67,70 @@ fn aws(form: &Form) -> Result<(AwsCredentials, String), String> {
     Ok((AwsCredentials::resolve(profile).map_err(err)?, region))
 }
 
+/// Every `host:port` the client for `form` dials (Kafka checks in its own client).
+async fn form_addresses(form: &Form) -> Result<Vec<(String, u16)>, String> {
+    let one = |kind: &str, key: &str, v: String| {
+        let mut t = toml::Table::new();
+        t.insert(key.to_owned(), v.into());
+        rigel_hubs::endpoints::addresses(kind, &t)
+    };
+    Ok(match form.source {
+        Source::Redis => one("redis", "url", form.redis_config()?.url),
+        Source::Mqtt => {
+            let r = form.mqtt_request()?;
+            vec![(r.host.clone(), r.port)]
+        }
+        Source::Amqp => {
+            let r = form.amqp_request()?;
+            vec![(r.host.clone(), r.port)]
+        }
+        Source::Nats => form
+            .nats_request()?
+            .servers
+            .into_iter()
+            .flat_map(|s| one("nats", "url", s))
+            .collect(),
+        Source::Kafka => Vec::new(),
+        // The cloud clients: the URL the built client calls, its default included
+        // (RIGEL-AUDIT-080 review).
+        Source::Sqs => {
+            let (creds, region) = aws(form)?;
+            let mut c = SqsClient::new(creds, &region).map_err(err)?;
+            if let Some(e) = endpoint(form) {
+                c = c.endpoint(e);
+            }
+            one("sqs", "endpoint", c.endpoint_url().to_owned())
+        }
+        Source::Sns => {
+            let (creds, region) = aws(form)?;
+            let mut c = SnsClient::new(creds, &region).map_err(err)?;
+            if let Some(e) = endpoint(form) {
+                c = c.endpoint(e);
+            }
+            one("sns", "endpoint", c.endpoint_url().to_owned())
+        }
+        Source::PubSub => one(
+            "pubsub",
+            "endpoint",
+            pubsub(form)?.endpoint_url().to_owned(),
+        ),
+        Source::ServiceBus => {
+            let mut cfg = ServiceBusConfig::from_connection_string(&form.secret).map_err(err)?;
+            if let Some(e) = endpoint(form) {
+                cfg = cfg.with_endpoint(&e);
+            }
+            one("servicebus", "endpoint", cfg.endpoint)
+        }
+    })
+}
+
+/// The policy's host rules before a connection opens, as for a send (RIGEL-AUDIT-080), and
+/// its address rules on what the client dials (RIGEL-AUDIT-081; no `[hosts]` aliases here).
+pub(crate) async fn check_form(form: &Form) -> Result<(), String> {
+    let addrs = form_addresses(form).await?;
+    crate::panels::safety::connect::check_resolved(form.source.name(), &addrs).await
+}
+
 fn endpoint(form: &Form) -> Option<String> {
     Some(form.addr.trim().to_owned()).filter(|a| !a.is_empty())
 }
@@ -111,6 +175,7 @@ fn servicebus(form: &Form) -> Result<ServiceBusClient, String> {
 
 /// Publish the form's payload once. Returns a one-line result.
 pub async fn publish(form: Form) -> Result<String, String> {
+    check_form(&form).await?;
     let bytes = payload::encode(&form.payload, form.format).map_err(err)?;
     let pairs = form.pairs()?;
     let n = bytes.len();
@@ -221,9 +286,11 @@ pub async fn publish(form: Form) -> Result<String, String> {
         }
         Source::Kafka => {
             let client = crate::panels::protocols::kafka::session::client(
-                &form.kafka_profile()?,
+                form.kafka_profile()?,
                 form.trusted,
-            )?;
+                &Default::default(),
+            )
+            .await?;
             let spec = rigel_stream::ProduceSpec {
                 destination: target.clone(),
                 key: None,
@@ -260,6 +327,7 @@ pub async fn publish(form: Form) -> Result<String, String> {
 
 /// Connect with the form's settings and close again ("Test connection"). Sends nothing.
 pub async fn test_connect(form: Form) -> Result<String, String> {
+    check_form(&form).await?;
     let ok = |what: &str| Ok(format!("Connected to {what}"));
     match form.source {
         Source::Redis => {
@@ -289,9 +357,11 @@ pub async fn test_connect(form: Form) -> Result<String, String> {
         }
         Source::Kafka => {
             let client = crate::panels::protocols::kafka::session::client(
-                &form.kafka_profile()?,
+                form.kafka_profile()?,
                 form.trusted,
-            )?;
+                &Default::default(),
+            )
+            .await?;
             client.cluster().await.map_err(err)?;
             ok("Kafka")
         }
@@ -304,6 +374,7 @@ pub async fn test_connect(form: Form) -> Result<String, String> {
 
 /// Run one Redis command and return its reply as JSON.
 pub async fn redis_command(form: Form, args: Vec<String>) -> Result<Value, String> {
+    check_form(&form).await?;
     let c = RedisClient::connect(&form.redis_config()?)
         .await
         .map_err(err)?;
@@ -469,9 +540,11 @@ async fn subscribe_inner(
         }
         Source::Kafka => {
             let client = crate::panels::protocols::kafka::session::client(
-                &form.kafka_profile()?,
+                form.kafka_profile()?,
                 form.trusted,
-            )?;
+                &Default::default(),
+            )
+            .await?;
             let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let tx = ev.clone();
             let pipeline = rigel_stream::pipeline::Pipeline {
@@ -539,6 +612,7 @@ const RECEIVE_WAIT: Duration = Duration::from_secs(2);
 /// "Receive N" on a cloud queue: read up to `n` messages, then release them all at once
 /// (SQS visibility 0, Service Bus abandon, Pub/Sub ack deadline 0). Never deletes.
 pub async fn receive_n(form: Form, n: u32) -> Result<Browsed, String> {
+    check_form(&form).await?;
     let sub = form.sub.trim().to_owned();
     if sub.is_empty() {
         return Err(format!(
@@ -635,7 +709,21 @@ pub fn start_subscribe(form: Form, ev: UnboundedSender<Ev>) -> Subscription {
     let s2 = stop.clone();
     let task = runtime()
         .spawn(async move {
-            if let Err(e) = subscribe_inner(form, &ev, &s2).await {
+            // Cloud queues are never watched (`subscribe_inner` refuses them without
+            // connecting), so only sources that connect need the host check first.
+            let cloud = matches!(
+                form.source,
+                Source::Sqs | Source::Sns | Source::PubSub | Source::ServiceBus
+            );
+            let checked = if cloud {
+                Ok(())
+            } else {
+                check_form(&form).await
+            };
+            if let Err(e) = match checked {
+                Ok(()) => subscribe_inner(form, &ev, &s2).await,
+                Err(e) => Err(e),
+            } {
                 let _ = ev.send(Ev::State(ConnState::Failed(e)));
             }
         })
@@ -647,6 +735,21 @@ pub fn start_subscribe(form: Form, ev: UnboundedSender<Ev>) -> Subscription {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    /// The cloud clients' real hosts are checked: the Service Bus namespace in the
+    /// connection string and Pub/Sub's default host (review of RIGEL-AUDIT-080).
+    #[tokio::test]
+    async fn cloud_forms_check_the_host_the_client_calls() {
+        let mut f = Form::new(Source::ServiceBus);
+        f.secret = "Endpoint=sb://evil.example/;SharedAccessKeyName=a;SharedAccessKey=b".into();
+        let a = form_addresses(&f).await.unwrap();
+        assert!(a.iter().any(|(h, _)| h == "evil.example"), "{a:?}");
+        let mut f = Form::new(Source::PubSub);
+        f.extra = "p".into();
+        f.secret = "token".into();
+        let a = form_addresses(&f).await.unwrap();
+        assert_eq!(a, vec![("pubsub.googleapis.com".to_owned(), 443)]);
+    }
 
     #[test]
     fn receive_loop_returns_promptly_when_stopped_while_idle() {

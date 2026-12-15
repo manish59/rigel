@@ -62,6 +62,7 @@ async fn run(
             tokens,
             interactive: false,
             scope: "",
+            guard: None,
         },
     )
     .await
@@ -324,6 +325,7 @@ async fn challenge_refreshes_token() {
         tokens: &tokens,
         interactive: false,
         scope: "",
+        guard: None,
     };
     let c = cfg(&server);
     // The key ends with a hash of the secret material (client_secret, password, refresh_token).
@@ -523,4 +525,77 @@ fn project_dir() -> tempfile::TempDir {
     )
     .unwrap();
     dir
+}
+
+/// Refuses every send whose URL starts with the given prefix.
+#[derive(Debug)]
+struct DenyPrefix(String);
+impl rigel_engine::single::SendGuard for DenyPrefix {
+    fn check(&self, _method: &str, url: &str) -> Result<(), String> {
+        if url.starts_with(&self.0) {
+            Err(format!("denied by test policy: {url}"))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// RIGEL-AUDIT-071: the token request carries the client secret, so a run's send guard must
+/// see it before it goes out, not only the request it authorizes.
+#[tokio::test]
+async fn run_guard_is_consulted_before_the_token_request() {
+    let api = MockServer::start().await;
+    let idp = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(token_json("tok"))
+        .mount(&idp)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&api)
+        .await;
+
+    let dir = project_dir();
+    save_collection_meta(
+        dir.path(),
+        &CollectionMeta {
+            network: Default::default(),
+            git: Default::default(),
+            name: "OAuth".into(),
+            format: 1,
+            description: None,
+            auth: Auth::OAuth2(OAuth2Auth {
+                token_url: format!("{}/token", idp.uri()),
+                client_id: "id".into(),
+                client_secret: "secret".into(),
+                ..Default::default()
+            }),
+            scripts: Scripts::default(),
+        },
+    )
+    .unwrap();
+    let r = Request::new("a", "GET", format!("{}/a", api.uri()));
+    save_request(&dir.path().join("a.req.toml"), &r).unwrap();
+    let collection = rigel_model::fs::load_collection(dir.path()).unwrap();
+    let opts = RunOptions {
+        base_dir: dir.path().to_owned(),
+        guard: Some(std::sync::Arc::new(DenyPrefix(idp.uri()))),
+        ..Default::default()
+    };
+    let summary = Runner::default().run(&collection, &opts, |_| {}).await;
+
+    let to_idp = idp.received_requests().await.unwrap();
+    assert!(
+        to_idp.is_empty(),
+        "the denied token endpoint got {to_idp:?}"
+    );
+    let to_api = api.received_requests().await.unwrap();
+    assert!(to_api.is_empty(), "the request went out without its token");
+    let err = summary.results[0].error.clone().unwrap_or_default();
+    assert!(
+        err.contains("denied by test policy"),
+        "{:#?}",
+        summary.results
+    );
 }

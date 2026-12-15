@@ -1,5 +1,6 @@
 # Build from the repository root:  docker build -f deploy/Dockerfile -t rigel-server .
-FROM rust:1.93-bookworm AS build
+# Keep at or above the workspace rust-version (Cargo.toml).
+FROM rust:1.97-bookworm AS build
 WORKDIR /src
 COPY . .
 RUN cargo build --release -p rigel-server --locked \

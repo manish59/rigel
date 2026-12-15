@@ -705,7 +705,27 @@ impl DbHub {
         let mut spec = config
             .resolve(&ctx)
             .map_err(|e| format!("database connection `{name}`: {e}"))?;
+        // The policy sees every host the connection reaches, as configured (before
+        // `[hosts]` aliases), before credentials go there: what the file names, and what
+        // the driver will actually dial from it (RIGEL-AUDIT-077).
+        let addrs = connection_addresses(&spec)
+            .map_err(|e| format!("database connection `{name}`: {e}"))?;
+        crate::endpoints::check_connect(self.guard.get().map(|g| g.as_ref()), name, &addrs)?;
         apply_spec_aliases(&mut spec, &aliases);
+        // The address rules judge what the driver will dial: after aliases, resolved
+        // (RIGEL-AUDIT-081). Through an SSH tunnel only the tunnel's host is dialed here.
+        let dialed = || match &spec.ssh {
+            Some(ssh) => Ok(vec![(ssh.host.clone(), ssh.port)]),
+            None => connection_addresses(&spec),
+        };
+        crate::endpoints::check_dialed(
+            self.guard.get().map(|g| g.as_ref()),
+            name,
+            &addrs,
+            dialed,
+            &aliases,
+        )
+        .await?;
         // The key: the project, the environment and rules, and a hash of the effective
         // settings with the values of what they name.
         let plain = format!(
@@ -1176,6 +1196,53 @@ fn rows_json(r: &QueryResult) -> Vec<Value> {
         .collect()
 }
 
+/// Every `host:port` a resolved database connection reaches: what it names (see
+/// [`crate::endpoints::addresses`]) and what the built-in driver will dial from it
+/// (RIGEL-AUDIT-077). Check these before opening it.
+pub fn connection_addresses(
+    spec: &rigel_db::config::ConnectionSpec,
+) -> Result<Vec<(String, u16)>, String> {
+    let mut addrs = spec_addresses(spec);
+    match rigel_db::registry::driver_targets(spec) {
+        Some(Ok(dialed)) => {
+            for a in dialed {
+                if !addrs.contains(&a) {
+                    addrs.push(a);
+                }
+            }
+        }
+        Some(Err(e)) => return Err(e.to_string()),
+        None => {}
+    }
+    Ok(addrs)
+}
+
+/// The hosts a resolved connection reaches (see [`crate::endpoints::addresses`]).
+fn spec_addresses(spec: &rigel_db::config::ConnectionSpec) -> Vec<(String, u16)> {
+    let mut t = toml::Table::new();
+    if let Some(u) = &spec.url {
+        t.insert("url".into(), u.clone().into());
+    }
+    if let Some(h) = &spec.host {
+        t.insert("host".into(), h.clone().into());
+    }
+    if let Some(p) = spec.port {
+        t.insert("port".into(), i64::from(p).into());
+    }
+    if let Some(e) = spec.options.get("endpoint") {
+        let mut o = toml::Table::new();
+        o.insert("endpoint".into(), e.clone().into());
+        t.insert("options".into(), o.into());
+    }
+    if let Some(ssh) = &spec.ssh {
+        let mut s = toml::Table::new();
+        s.insert("host".into(), ssh.host.clone().into());
+        s.insert("port".into(), i64::from(ssh.port).into());
+        t.insert("ssh".into(), s.into());
+    }
+    crate::endpoints::addresses(&spec.kind, &t)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1331,6 +1398,40 @@ mod tests {
     }
 
     const FILE: &str = "kind = \"postgres\"\nhost = \"h\"\n";
+
+    /// RIGEL-AUDIT-081: the address rules see the address the driver really dials: a
+    /// `[hosts]` alias, a DNS answer (`localhost`, from the hosts file) and a literal IP. The
+    /// refusal comes before the driver connects. Without an address rule nothing is looked
+    /// up, so a name that does not resolve still connects.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn dialed_addresses_go_through_the_address_rules() {
+        let mut hosts = std::collections::BTreeMap::new();
+        hosts.insert("db.example".to_owned(), "10.0.0.5".parse().unwrap());
+        let aliases = rigel_model::hosts::HostAliases::new(&hosts);
+        for (host, target) in [
+            ("db.example", "db.example:5432"),
+            ("localhost", "localhost:5432"),
+            ("10.0.0.6", "10.0.0.6:5432"),
+        ] {
+            let rig = Rig::new(&format!("kind = \"postgres\"\nhost = \"{host}\"\n"));
+            let hub = rig.hub(None, Default::default());
+            hub.set_host_aliases(aliases.clone());
+            hub.set_guard(Arc::new(crate::messages::connection_tests::NoPrivate));
+            let e = hub.open("d").await.err().unwrap();
+            assert!(
+                e.contains("connection `d`") && e.contains(target) && e.contains("non-public"),
+                "{host}: {e}"
+            );
+            assert_eq!(rig.connects(), 0, "{host}: refused before connecting");
+        }
+        let rig = Rig::new("kind = \"postgres\"\nhost = \"nothing.invalid\"\n");
+        let hub = rig.hub(None, Default::default());
+        hub.set_guard(Arc::new(crate::messages::connection_tests::DenyHost(
+            "elsewhere",
+        )));
+        hub.open("d").await.unwrap();
+        assert_eq!(rig.connects(), 1);
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn two_concurrent_runs_get_different_connections() {
@@ -1846,10 +1947,7 @@ mod live_tests {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs RIGEL_TEST_PG_URL"]
     async fn postgres_pool_reuses_and_resets_cleanly() {
-        let Ok(url) = std::env::var("RIGEL_TEST_PG_URL") else {
-            eprintln!("skipped: RIGEL_TEST_PG_URL not set");
-            return;
-        };
+        let url = std::env::var("RIGEL_TEST_PG_URL").expect("set RIGEL_TEST_PG_URL");
         let dir = tempfile::tempdir().unwrap();
         let dbs = dir.path().join("connections/databases");
         std::fs::create_dir_all(&dbs).unwrap();

@@ -215,7 +215,7 @@ independent review with no open defects. "(2.0)" marks features planned for rele
 | Variable scopes + precedence | ✅ done | unit, mock, review |
 | Dynamic variables ($guid, $timestamp, faker set) | ✅ done | unit, review |
 | No-code extract rules ([[extract]]: json, header, regex, status to a variable) applied in send, runner and CLI; Set as variable in the response viewer | ✅ done | unit, mock |
-| Secrets never written to disk | ✅ done | unit, review |
+| Secret values never written to project files (kept in an encrypted per-project vault in the user data folder) | ✅ done | unit, review |
 | Projects (ADR 0030): rigel-project.toml with an id and the selected environment; collections share environments/ and connections/; one layout: a collection outside a project is refused (rigel new project, desktop 'Create project here') | ✅ done | unit, mock |
 | Personal values: environments/.local/<env>.toml overlays its environment, git-ignored, never written by a save | ✅ done | unit |
 | Variables are run values > data > environment; no collection variables or globals; pm.environment/collectionVariables/globals set run values (the last two are Postman aliases) | ✅ done | unit, mock |
@@ -511,7 +511,7 @@ independent review with no open defects. "(2.0)" marks features planned for rele
 |---|---|---|
 | MCP server (rigel mcp, stdio + HTTP): list/run requests and collections, read history (2.0) | ✅ done | unit, mock, review |
 | Token-saving responses: status + schema/shape summary + handle; agent queries fields with JSONPath/jq instead of reading full bodies (2.0) | ✅ done | unit, mock, review |
-| Secret-blind agents: auth injected by Rigel, tokens never enter the model context or transcript (2.0) | ✅ done | unit, mock, review |
+| Secret-blind agents: auth injected by Rigel, known secret values masked in every result (best effort; scripts in a trusted project can still read secrets) (2.0) | ✅ done | unit, mock, review |
 | Agent guardrails: host allow-lists, method/environment rules (e.g. no DELETE on prod), approval prompts, rate limits (2.0) | ✅ done | unit, mock, review |
 | Agent observability: every agent call recorded with agent identity, replayable + diffable in the GUI, audit-logged (2.0) | 🟡 partial | unit, mock, review |
 | Agents author collections/tests as files (from OpenAPI, code, traffic); humans review in the GUI or a PR (2.0) | ⬜ to do | — |
@@ -538,7 +538,7 @@ independent review with no open defects. "(2.0)" marks features planned for rele
 
 | Feature | Status | Evidence |
 |---|---|---|
-| Self-hosted server (axum + Postgres, Docker) | ✅ done | unit, mock, live, review |
+| Team server (axum + Postgres, Docker): code exists, paused, not part of 1.0, do not deploy (ADR 0019) | ⏸ paused | unit, mock, live, review |
 | Web UI | ⬜ to do | — |
 | Team workspaces | 🟡 partial | unit, mock |
 | Sync + real-time collaboration | ⬜ to do | — |

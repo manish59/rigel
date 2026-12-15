@@ -41,8 +41,8 @@ pub struct McpArgs {
     /// Let the agent send data-changing requests (non-GET/HEAD/OPTIONS, database writes,
     /// message publishes) without asking you each time. Without this flag every such action
     /// asks you in the chat (MCP elicitation) and is refused when the client cannot ask.
-    /// Production stays read-only either way. Set it yourself in the MCP config; never on by
-    /// default.
+    /// In a production environment every such action still asks you. Set it yourself in the
+    /// MCP config; never on by default.
     #[arg(long)]
     allow_agent_writes: bool,
 }
@@ -139,7 +139,7 @@ pub struct InstallArgs {
     #[arg(long)]
     trust: bool,
     /// Also pass `--allow-agent-writes`: the agent may send data-changing requests without
-    /// asking you each time (production stays read-only). Off by default.
+    /// asking you each time (production environments still ask). Off by default.
     #[arg(long)]
     allow_agent_writes: bool,
 }
@@ -781,6 +781,12 @@ pub async fn run(args: McpArgs) -> Result<bool> {
     match bind {
         None => rigel_mcp::serve_stdio(cfg).await?,
         Some(addr) => {
+            if args.token.is_some() {
+                eprintln!(
+                    "note: a --token on the command line is visible to other local users (ps); \
+                     prefer RIGEL_MCP_TOKEN"
+                );
+            }
             let token = args
                 .token
                 .or_else(|| std::env::var("RIGEL_MCP_TOKEN").ok())

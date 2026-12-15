@@ -406,13 +406,22 @@ mod network {
         let client = HttpClient::default();
         let cache = SchemaCache::default();
         let req = request(server.uri());
-        let s = cache.load(&client, &req, false).await.unwrap();
+        let s = cache
+            .load(&client, &req, false, None, crate::Trust::Full)
+            .await
+            .unwrap();
         assert!(s.get("Human").is_some());
         // Cached: no second request.
-        let again = cache.load(&client, &req, false).await.unwrap();
+        let again = cache
+            .load(&client, &req, false, None, crate::Trust::Full)
+            .await
+            .unwrap();
         assert!(Arc::ptr_eq(&s, &again));
         // Manual refresh hits the server again.
-        let fresh = cache.load(&client, &req, true).await.unwrap();
+        let fresh = cache
+            .load(&client, &req, true, None, crate::Trust::Full)
+            .await
+            .unwrap();
         assert!(!Arc::ptr_eq(&s, &fresh));
         assert!(cache.get(&server.uri()).is_some());
         cache.remove(&server.uri());
@@ -428,9 +437,14 @@ mod network {
             ))
             .mount(&server)
             .await;
-        let err = fetch_schema(&HttpClient::default(), &request(server.uri()))
-            .await
-            .unwrap_err();
+        let err = fetch_schema(
+            &HttpClient::default(),
+            &request(server.uri()),
+            None,
+            crate::Trust::Full,
+        )
+        .await
+        .unwrap_err();
         assert!(err.to_string().contains("introspection disabled"), "{err}");
 
         let server = MockServer::start().await;
@@ -438,12 +452,46 @@ mod network {
             .respond_with(ResponseTemplate::new(503).set_body_string("down"))
             .mount(&server)
             .await;
-        let err = fetch_schema(&HttpClient::default(), &request(server.uri()))
-            .await
-            .unwrap_err();
+        let err = fetch_schema(
+            &HttpClient::default(),
+            &request(server.uri()),
+            None,
+            crate::Trust::Full,
+        )
+        .await
+        .unwrap_err();
         assert!(
             matches!(err, GraphqlError::Status { status: 503, .. }),
             "{err}"
         );
+    }
+
+    /// RIGEL-AUDIT-083: a schema fetch asks the run's guard about the endpoint, so a policy
+    /// that denies the host gets no introspection request (and no credentials).
+    #[tokio::test]
+    async fn schema_fetch_goes_through_the_guard() {
+        #[derive(Debug)]
+        struct DenyAll;
+        impl crate::single::SendGuard for DenyAll {
+            fn check(&self, m: &str, url: &str) -> Result<(), String> {
+                Err(format!("{m} {url} denied"))
+            }
+        }
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(JSON, "application/json"))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let g: Arc<dyn crate::single::SendGuard> = Arc::new(DenyAll);
+        let err = fetch_schema(
+            &HttpClient::default(),
+            &request(server.uri()),
+            Some(&g),
+            crate::Trust::Full,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("denied"), "{err}");
     }
 }

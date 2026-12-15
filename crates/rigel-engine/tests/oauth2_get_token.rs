@@ -310,6 +310,7 @@ async fn parallel_sends_with_no_token_fetch_once() {
         tokens: &tokens,
         interactive: false,
         scope: "/work/a",
+        guard: None,
     };
     let runs = (0..8).map(|_| async {
         let mut req = blank();
@@ -338,6 +339,7 @@ async fn tokens_do_not_cross_collections() {
             tokens: &tokens,
             interactive: false,
             scope,
+            guard: None,
         };
         oauth2::apply(&c, &mut blank(), &ctx).await.unwrap();
     }

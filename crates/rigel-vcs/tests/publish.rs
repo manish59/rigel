@@ -15,11 +15,28 @@ use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn have_git() -> bool {
-    let ok = Command::new("git").arg("--version").output().is_ok();
-    if !ok {
-        eprintln!("SKIP: git is not installed");
+    tool_present(Command::new("git").arg("--version").output().is_ok(), "git")
+}
+
+/// Whether `tool` can run (`found`). A missing tool fails the test when `RIGEL_REQUIRE_TOOLS`
+/// names it (CI lists the tools its runners have); otherwise it prints a skip note that
+/// `cargo test` shows, so a missing tool is never a silent pass (RIGEL-AUDIT-056).
+fn tool_present(found: bool, tool: &str) -> bool {
+    if found {
+        return true;
     }
-    ok
+    let required = std::env::var("RIGEL_REQUIRE_TOOLS").unwrap_or_default();
+    assert!(
+        !required.split([' ', ',']).any(|t| t == tool),
+        "{tool} is not installed, but RIGEL_REQUIRE_TOOLS lists it"
+    );
+    // Straight to the stderr handle: libtest hides `eprintln!` output of passing tests.
+    use std::io::Write as _;
+    let _ = writeln!(
+        std::io::stderr(),
+        "SKIPPED, not run: {tool} is not installed"
+    );
+    false
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {

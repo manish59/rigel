@@ -563,12 +563,10 @@ pub fn protocol_view(run: &ProtocolRun, project: &Path, refused: &[String]) -> V
     let ev = &run.evidence;
     let count = |r: StepResult| ev.steps.iter().filter(|s| s.result == r).count();
     let pending = ev.pending();
-    let verdict = if !ev.ok() || !refused.is_empty() {
+    let verdict = if !refused.is_empty() {
         "fail"
-    } else if pending > 0 {
-        "incomplete"
     } else {
-        "pass"
+        ev.verdict()
     };
     let pending_steps: Vec<Value> = ev
         .steps
@@ -590,6 +588,8 @@ pub fn protocol_view(run: &ProtocolRun, project: &Path, refused: &[String]) -> V
         "tester": ev.tester,
         "executed_via": ev.executed_via,
         "commit": ev.commit,
+        "scope": ev.scope,
+        "untested_requirements": ev.untested(),
         "steps": {
             "total": ev.steps.len(),
             "pass": count(StepResult::Pass),
@@ -612,7 +612,16 @@ pub fn verify_view(report: &VerifyReport, evidence: &str) -> Value {
     let cap = |v: &[String]| v.iter().take(MAX_VERIFY).cloned().collect::<Vec<_>>();
     json!({
         "evidence": evidence,
+        // Integrity of the files and the run's verdict are separate (RIGEL-AUDIT-060).
+        "integrity": if report.ok() { "OK" } else { "MISMATCH" },
+        // The 0.9 name of `integrity`, kept so existing clients keep working.
         "result": if report.ok() { "OK" } else { "MISMATCH" },
+        "verdict": report.verdict,
+        "verdict_text": report.verdict_text,
+        "dry_run": report.dry_run,
+        "dry_run_reason": report.dry_run_reason,
+        "tester": report.tester,
+        "note": "integrity only shows that the files are unchanged; the run is evidence of a pass only when dry_run is false and verdict is pass",
         "checked": report.checked,
         "mismatched": cap(&report.mismatched),
         "missing": cap(&report.missing),

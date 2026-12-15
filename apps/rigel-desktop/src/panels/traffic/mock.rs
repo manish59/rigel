@@ -111,12 +111,15 @@ fn record_blocking(root: PathBuf, env: Option<String>) -> Result<RecordDone, Str
         ),
         None => None,
     };
-    let opts = rigel_engine::RunOptions {
+    let mut opts = rigel_engine::RunOptions {
         environment,
         base_dir: root.clone(),
         trust: crate::trust::WorkspaceTrust::open(&root).level(),
         ..Default::default()
     };
+    // The policy guard and secret references, as Send has them (RIGEL-AUDIT-001).
+    crate::panels::safety::apply_run_safety(&root, &collection.meta.name, &mut opts)
+        .map_err(|e| format!("The safety policy could not load: {e}"))?;
     let runner = rigel_engine::Runner::default();
     let out = tokio::runtime::Handle::current().block_on(rigel_mock::record::record(
         &runner,

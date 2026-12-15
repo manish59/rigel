@@ -1,9 +1,10 @@
 //! Secret masking. Everything the model sees passes through a [`Redactor`].
 //!
 //! Two layers: (1) exact secret values (resolved secret variables, auth
-//! credentials, tokens added to the outgoing request) in raw, JSON-escaped
-//! (`\"`, `\/`, `\uXXXX`) and percent-encoded (`%2f`, `+`) forms, matched
-//! ASCII case-insensitively; (2) pattern defence-in-depth for
+//! credentials, tokens added to the outgoing request) in every form
+//! [`rigel_secretscan::secret_forms`] lists (raw, JSON-escaped, percent-encoded
+//! as a form, a query or a path, HTML-escaped...), matched ASCII
+//! case-insensitively; (2) pattern defence-in-depth for
 //! `Authorization`-style values.
 
 use std::borrow::Cow;
@@ -44,49 +45,6 @@ pub struct Redactor {
     needles: Vec<String>,
 }
 
-fn pct_encode(s: &str, space_as_plus: bool) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else if b == b' ' && space_as_plus {
-            out.push('+');
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
-fn json_escape(s: &str) -> String {
-    let q = serde_json::to_string(s).unwrap_or_default();
-    q.get(1..q.len().saturating_sub(1))
-        .unwrap_or_default()
-        .to_owned()
-}
-
-/// `\uXXXX` escapes. `only_non_ascii` keeps ASCII as is (Python's
-/// `ensure_ascii`); otherwise every non-alphanumeric char is escaped.
-fn u_escape(s: &str, only_non_ascii: bool) -> String {
-    let mut out = String::with_capacity(s.len() * 3);
-    for c in s.chars() {
-        let keep = if only_non_ascii {
-            c.is_ascii()
-        } else {
-            c.is_ascii_alphanumeric()
-        };
-        if keep {
-            out.push(c);
-        } else {
-            let mut buf = [0u16; 2];
-            for u in c.encode_utf16(&mut buf) {
-                out.push_str(&format!("\\u{u:04x}"));
-            }
-        }
-    }
-    out
-}
-
 /// Cheap pre-check for the pattern layer: text that names a scheme or a
 /// credential key (most output does not, and skips the regexes).
 fn auth_hint() -> &'static Regex {
@@ -112,20 +70,8 @@ impl Redactor {
         if secret.len() < MIN_SECRET_LEN {
             return;
         }
-        let json = json_escape(secret);
-        // JSON with non-ASCII as \uXXXX (Python `ensure_ascii`, Java, ...).
-        let json_ascii = u_escape(&json, true);
-        let forms = [
-            json_ascii.replace('/', "\\/"),
-            json_ascii,
-            secret.to_owned(),
-            json.replace('/', "\\/"),
-            json,
-            pct_encode(secret, false),
-            pct_encode(secret, true),
-            u_escape(secret, false),
-            u_escape(secret, true),
-        ];
+        // The one list of encoded forms every masker shares.
+        let forms = rigel_secretscan::secret_forms(secret);
         for form in forms {
             let form = form.to_ascii_lowercase();
             if form.len() >= MIN_SECRET_LEN && !self.needles.contains(&form) {

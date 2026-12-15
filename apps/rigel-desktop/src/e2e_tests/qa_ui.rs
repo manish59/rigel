@@ -2,7 +2,7 @@
 //! id, see `crate::ui::id_div`), check it is drawn, inside the window and not zero-sized,
 //! then click it or type into it. A missing, hidden or clipped control fails the test.
 //!
-//! Live-service helpers: `live()` is true only with `RIGEL_TEST_SERVICES=1` (the opt-in
+//! Live-service helpers: `live()` fails without `RIGEL_TEST_SERVICES=1` (the opt-in
 //! suites of `scripts/test-services.sh`); `svc` reads a `RIGEL_TEST_*` address with the
 //! testenv default.
 
@@ -72,13 +72,14 @@ pub fn type_into(cx: &mut VisualTestContext, sel: &str, text: &str) {
     cx.run_until_parked();
 }
 
-/// Opt-in live-service suite (`RIGEL_TEST_SERVICES=1`); prints a skip note otherwise.
+/// Opt-in live-service suite (`RIGEL_TEST_SERVICES=1`). The live tests are `#[ignore]`d;
+/// asked for without the stack they fail rather than pass unrun (RIGEL-AUDIT-021).
 pub fn live(test: &str) -> bool {
-    if std::env::var("RIGEL_TEST_SERVICES").as_deref() == Ok("1") {
-        return true;
-    }
-    eprintln!("skip {test}: set RIGEL_TEST_SERVICES=1 with the testenv stack running");
-    false
+    assert!(
+        std::env::var("RIGEL_TEST_SERVICES").as_deref() == Ok("1"),
+        "{test}: set RIGEL_TEST_SERVICES=1 with the testenv stack running"
+    );
+    true
 }
 
 /// A service address from the environment, or its testenv default.

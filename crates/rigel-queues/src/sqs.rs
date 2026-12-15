@@ -61,6 +61,11 @@ impl SqsClient {
         self
     }
 
+    /// The URL every call goes to, for host checks before the first call.
+    pub fn endpoint_url(&self) -> &str {
+        &self.endpoint
+    }
+
     /// Replace the clock (tests).
     pub fn clock(mut self, clock: fn() -> SystemTime) -> Self {
         self.clock = clock;

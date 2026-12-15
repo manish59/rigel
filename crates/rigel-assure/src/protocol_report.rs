@@ -128,22 +128,39 @@ pub(crate) fn render(ev: &Evidence, evidence_sha: &str) -> String {
         .filter(|s| s.result == StepResult::Pass)
         .count();
     let pending = ev.pending();
-    let verdict = match (ev.deviations.is_empty(), pending) {
-        (false, 0) => "<span class=\"fail\">DEVIATIONS FOUND</span>".to_owned(),
-        (false, n) => format!(
-            "<span class=\"fail\">DEVIATIONS FOUND</span> / \
-             <span class=\"wait\">INCOMPLETE: {n} manual step(s) pending</span>"
-        ),
-        (true, 0) => "<span class=\"pass\">NO DEVIATIONS</span>".to_owned(),
-        (true, n) => {
-            format!("<span class=\"wait\">INCOMPLETE: {n} manual step(s) pending</span>")
-        }
+    let mut parts = Vec::new();
+    if !ev.deviations.is_empty() {
+        parts.push("<span class=\"fail\">DEVIATIONS FOUND</span>".to_owned());
+    }
+    if pending > 0 {
+        parts.push(format!(
+            "<span class=\"wait\">INCOMPLETE: {pending} manual step(s) pending</span>"
+        ));
+    }
+    let untested = ev.untested();
+    if !untested.is_empty() {
+        parts.push(format!(
+            "<span class=\"wait\">INCOMPLETE: requirement(s) not tested by this run: {}</span>",
+            esc(&untested.join(", "))
+        ));
+    }
+    if let Some(f) = &ev.scope {
+        parts.push(format!(
+            "<span class=\"wait\">INCOMPLETE: partial run, only items below {}</span>",
+            esc(f)
+        ));
+    }
+    let verdict = if parts.is_empty() {
+        "<span class=\"pass\">NO DEVIATIONS</span>".to_owned()
+    } else {
+        parts.join(" / ")
     };
     h.push_str("<table>\n");
     let row = |h: &mut String, k: &str, v: &str| {
         let _ = writeln!(h, "<tr><td class=\"k\">{}</td><td>{v}</td></tr>", esc(k));
     };
     row(&mut h, "Protocol", &esc(&ev.protocol));
+    row(&mut h, "Scope", &esc(&ev.scope_text()));
     row(
         &mut h,
         "Commit",
@@ -194,6 +211,55 @@ pub(crate) fn render(ev: &Evidence, evidence_sha: &str) -> String {
     row(&mut h, "Started (UTC)", &esc(&ev.started));
     row(&mut h, "Ended (UTC)", &esc(&ev.ended));
     row(&mut h, "Rigel version", &esc(&ev.tool_version));
+    if let Some(b) = &ev.tool_build {
+        row(
+            &mut h,
+            "Rigel build",
+            &format!("<span class=\"mono\">{}</span>", esc(b)),
+        );
+    }
+    if let Some(x) = &ev.executable_sha256 {
+        row(
+            &mut h,
+            "Executable SHA-256",
+            &format!("<span class=\"mono\">{}</span>", esc(x)),
+        );
+    }
+    if !ev.targets.is_empty() {
+        row(
+            &mut h,
+            "Targets",
+            &ev.targets
+                .iter()
+                // `host:port (scheme)`: the report holds no URL (nothing to follow).
+                .map(|t| {
+                    let shown = t
+                        .split_once("://")
+                        .map_or(t.clone(), |(sc, rest)| format!("{rest} ({sc})"));
+                    format!("<span class=\"mono\">{}</span>", esc(&shown))
+                })
+                .collect::<Vec<_>>()
+                .join("<br>"),
+        );
+    }
+    if let Some(x) = &ev.environment_sha256 {
+        row(
+            &mut h,
+            "Environment SHA-256",
+            &format!("<span class=\"mono\">{}</span>", esc(x)),
+        );
+    }
+    if ev.os_user.is_some() || ev.host.is_some() {
+        row(
+            &mut h,
+            "OS user @ host",
+            &esc(&format!(
+                "{}@{}",
+                ev.os_user.as_deref().unwrap_or("?"),
+                ev.host.as_deref().unwrap_or("?")
+            )),
+        );
+    }
     row(
         &mut h,
         "Result",
@@ -253,7 +319,7 @@ pub(crate) fn render(ev: &Evidence, evidence_sha: &str) -> String {
         if let Some(m) = &s.manual {
             let _ = write!(
                 actual,
-                "<div>Signed by {} at {} (UTC)</div>",
+                "<div>Recorded by {} (name as typed; not an electronic signature) at {} (UTC)</div>",
                 esc(&m.tester),
                 esc(&m.at)
             );

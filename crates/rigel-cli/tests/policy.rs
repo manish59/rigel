@@ -63,7 +63,7 @@ fn collection(dir: &Path, base: &str) {
 
 async fn rigel(args: Vec<String>, envs: Vec<(String, String)>) -> Output {
     tokio::task::spawn_blocking(move || {
-        Command::new(env!("CARGO_BIN_EXE_rigel"))
+        rigel_isolated()
             .args(&args)
             .env_remove("RIGEL_POLICY")
             .env_remove("RIGEL_TRUST_POLICY_FILES")
@@ -384,4 +384,15 @@ async fn policy_explain_lists_what_would_be_blocked() {
         s.received_requests().await.unwrap().is_empty(),
         "explain never sends"
     );
+}
+
+/// `rigel` with config, data and cache directories of this test process only, so tests never
+/// write to the developer's trust store, history or vault (RIGEL-AUDIT-053).
+fn rigel_isolated() -> Command {
+    let base = std::env::temp_dir().join(format!("rigel-cli-test-{}", std::process::id()));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_rigel"));
+    c.env("RIGEL_CONFIG_DIR", base.join("config"))
+        .env("RIGEL_DATA_DIR", base.join("data"))
+        .env("RIGEL_CACHE_DIR", base.join("cache"));
+    c
 }

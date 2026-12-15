@@ -275,7 +275,8 @@ struct DenyHost(&'static str);
 
 impl rigel_engine::single::SendGuard for DenyHost {
     fn check(&self, method: &str, url: &str) -> Result<(), String> {
-        assert_eq!(method, "PUBLISH");
+        // The broker connection is checked (CONNECT), then the publish itself (PUBLISH).
+        assert!(matches!(method, "CONNECT" | "PUBLISH"), "{method}");
         if url.contains(self.0) {
             Err(format!("host {} is on the deny list", self.0))
         } else {
@@ -333,6 +334,84 @@ async fn publish_honours_allow_publish_and_the_policy_deny_list() {
 
     let e = publish("mem:nope").await.unwrap_err();
     assert!(e.contains("no in-process sink"), "{e}");
+}
+
+/// RIGEL-AUDIT-081, with the real policy guard: a database or broker host that a `[hosts]`
+/// alias points at a private address is refused before any connection, under a rule scoped
+/// to the host's name. `allow_cidrs` admits no host name, so an alias cannot pass it either.
+/// The aliases point at 127.0.0.1 port 1, so nothing outside this machine is ever dialed.
+#[tokio::test(flavor = "multi_thread")]
+async fn aliased_hosts_follow_the_address_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    std::fs::create_dir_all(root.join("connections/messaging")).unwrap();
+    std::fs::create_dir_all(root.join("connections/databases")).unwrap();
+    std::fs::write(
+        root.join("connections/messaging/redis.toml"),
+        "url = \"redis://cache.example:1\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("connections/databases/orders.toml"),
+        "kind = \"postgres\"\nhost = \"db.example\"\nport = 1\n",
+    )
+    .unwrap();
+    let mut hosts = std::collections::BTreeMap::new();
+    hosts.insert("cache.example".to_owned(), "127.0.0.1".parse().unwrap());
+    hosts.insert("db.example".to_owned(), "127.0.0.1".parse().unwrap());
+    let aliases = rigel_model::hosts::HostAliases::new(&hosts);
+    let guard = |rule: &str| -> Arc<dyn rigel_engine::single::SendGuard> {
+        let p = rigel_policy::Policy::parse(
+            &format!("version = 1\n[[rule]]\nid = \"np\"\n{rule}"),
+            rigel_policy::Level::Org,
+        )
+        .unwrap();
+        Arc::new(rigel_policy::PolicyGuard::new(Arc::new(p), None, None))
+    };
+    for rule in [
+        "hosts = [\"*.example\"]\nno_private_networks = true\n",
+        "allow_cidrs = [\"203.0.113.0/24\"]\n",
+    ] {
+        let msgs = MessageHub::new(root.clone());
+        msgs.set_context(rigel_hubs::HubContext {
+            aliases: aliases.clone(),
+            ..Default::default()
+        });
+        msgs.set_guard(guard(rule));
+        let e = msgs
+            .run(
+                json!({"op":"publish","source":"redis:channel:news","value":"x"}),
+                Duration::from_secs(5),
+            )
+            .await
+            .map_err(|e| format!("{e:#}"))
+            .unwrap_err();
+        assert!(
+            e.contains("cache.example:1 refused by policy") && e.contains("np"),
+            "{rule}: {e}"
+        );
+        let db = rigel_hubs::db::DbHub::with_store(
+            root.clone(),
+            Default::default(),
+            None,
+            false,
+            false,
+            Arc::new(rigel_secrets::MemoryStore::new()),
+        );
+        db.set_host_aliases(aliases.clone());
+        db.set_guard(guard(rule));
+        let e = db
+            .run(
+                json!({"conn":"orders","sql":"select 1"}),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            e.contains("db.example:1 refused by policy") && e.contains("np"),
+            "{rule}: {e}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -426,10 +505,10 @@ async fn kafka_publish_requests_are_built_and_encoded_without_a_broker() {
 
 /// Kafka produce against a live broker; opt in with `RIGEL_TEST_KAFKA=host:port`.
 #[tokio::test]
+#[ignore = "needs a Kafka broker; run with scripts/test-services.sh test"]
 async fn kafka_publish_against_a_live_broker_when_opted_in() {
-    let Ok(brokers) = std::env::var("RIGEL_TEST_KAFKA") else {
-        return;
-    };
+    let brokers = std::env::var("RIGEL_TEST_KAFKA")
+        .expect("set RIGEL_TEST_KAFKA=host:port (scripts/test-services.sh test)");
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("connections/messaging")).unwrap();
     std::fs::write(

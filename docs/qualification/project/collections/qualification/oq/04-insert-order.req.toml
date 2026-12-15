@@ -7,6 +7,14 @@ connection = "scratch"
 sql = "INSERT INTO orders (item) VALUES (?)"
 params = ["qualification"]
 
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("one row was inserted")
+def _():
+    assert int(pm.response.json()["affected"]) == 1, pm.response.json()
+'''
+
 [validation]
 verifies = ["QR-004"]
 risk = "high"

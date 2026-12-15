@@ -109,7 +109,8 @@ pub struct CodeEditor {
     line_h: f32,
     gutter: f32,
     metrics_for: f32,
-    zoom_offset: f32,
+    /// ⌘-scroll not yet turned into a zoom step (a trackpad sends many small events).
+    zoom_accum: f32,
     selecting: bool,
     find: Option<FindBar>,
     find_opts: FindOptionsState,
@@ -140,7 +141,7 @@ impl CodeEditor {
             line_h: 19.0,
             gutter: 48.0,
             metrics_for: 0.0,
-            zoom_offset: 0.0,
+            zoom_accum: 0.0,
             selecting: false,
             find: None,
             find_opts: FindOptionsState::default(),
@@ -431,26 +432,11 @@ impl CodeEditor {
         }
     }
 
-    /// Larger text (this editor only; the app-wide size is `theme::editor_px`).
-    pub fn zoom_in(&mut self, cx: &mut Context<Self>) {
-        self.zoom_offset = (self.zoom_offset + 1.0).min(24.0);
-        cx.notify();
-    }
-
-    /// Smaller text.
-    pub fn zoom_out(&mut self, cx: &mut Context<Self>) {
-        self.zoom_offset = (self.zoom_offset - 1.0).max(-6.0);
-        cx.notify();
-    }
-
-    /// Back to the app-wide size.
-    pub fn zoom_reset(&mut self, cx: &mut Context<Self>) {
-        self.zoom_offset = 0.0;
-        cx.notify();
-    }
-
+    /// Every editor and viewer uses the app-wide size, so the zoom controls (⌘+, ⌘−, ⌘0
+    /// and the toolbar) always reach it. A per-editor offset changed by ⌘-scroll used to
+    /// stack on top of it, which nothing reset, so the text could stick at one size.
     fn font_px(&self) -> f32 {
-        (editor_px() + self.zoom_offset).max(7.0)
+        editor_px()
     }
 
     // ---- find bar --------------------------------------------------------
@@ -1255,17 +1241,22 @@ impl Render for CodeEditor {
                         MouseButton::Left,
                         cx.listener(|this, _: &MouseUpEvent, _, _| this.selecting = false),
                     )
-                    .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| {
+                    .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, window, cx| {
                         let d = e.delta.pixel_delta(px(this.line_h));
                         if e.modifiers.secondary() {
-                            if d.y.as_f32() > 0.5 {
-                                this.zoom_in(cx);
-                            } else if d.y.as_f32() < -0.5 {
-                                this.zoom_out(cx);
+                            // ⌘-scroll is the app's zoom, one step per wheel notch.
+                            let n = zoom_steps(&mut this.zoom_accum, d.y.as_f32(), this.line_h);
+                            for _ in 0..n.unsigned_abs() {
+                                if n > 0 {
+                                    window.dispatch_action(Box::new(crate::actions::ZoomIn), cx);
+                                } else {
+                                    window.dispatch_action(Box::new(crate::actions::ZoomOut), cx);
+                                }
                             }
                             cx.stop_propagation();
                             return;
                         }
+                        this.zoom_accum = 0.0;
                         let dx = d.x.as_f32();
                         if dx.abs() > 0.5 && dx.abs() >= d.y.as_f32().abs() {
                             this.h_off = (this.h_off - dx).clamp(0.0, this.max_h_off());
@@ -1322,9 +1313,38 @@ impl Render for CodeEditor {
     }
 }
 
+/// Zoom steps for a ⌘-scroll of `dy` px, carrying the remainder in `accum`: one step per
+/// `step` px (a wheel notch), however many small events a trackpad splits it into.
+fn zoom_steps(accum: &mut f32, dy: f32, step: f32) -> i32 {
+    let step = step.max(1.0);
+    if !dy.is_finite() {
+        return 0;
+    }
+    if (*accum > 0.0 && dy < 0.0) || (*accum < 0.0 && dy > 0.0) {
+        *accum = 0.0;
+    }
+    *accum += dy;
+    let n = (*accum / step).trunc();
+    *accum -= n * step;
+    n.clamp(-4.0, 4.0) as i32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A trackpad's many small ⌘-scroll events make one zoom step per notch, not one per
+    /// event, and reversing direction starts again from zero.
+    #[test]
+    fn scroll_zoom_steps_per_notch() {
+        let mut acc = 0.0;
+        let steps: i32 = (0..20).map(|_| zoom_steps(&mut acc, 2.0, 20.0)).sum();
+        assert_eq!(steps, 2);
+        assert_eq!(zoom_steps(&mut acc, -20.0, 20.0), -1);
+        let mut acc = 0.0;
+        assert_eq!(zoom_steps(&mut acc, 400.0, 20.0), 4, "one fling is capped");
+        assert_eq!(zoom_steps(&mut acc, f32::NAN, 20.0), 0);
+    }
 
     #[gpui::test]
     fn json_errors_get_a_red_mark_and_placeholders_do_not(cx: &mut gpui::TestAppContext) {

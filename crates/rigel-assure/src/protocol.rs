@@ -13,6 +13,12 @@
 //! The hashes detect accidental or naive changes. They do not stop someone with write access
 //! from changing the files and the manifest together: keep the [`fingerprint`] outside the
 //! folder (ticket, commit, WORM storage).
+//!
+//! [`sign_step`] keeps the run-time fingerprint provable (RIGEL-AUDIT-006): before it
+//! changes the folder it copies `SHA256SUMS` and `evidence.json` into `history/` and logs the
+//! fingerprint it replaces. [`verify`] replays that chain back to the run, checks that each
+//! signature changed only its own manual step, and reports the run-time fingerprint
+//! ([`VerifyReport::run_fingerprint`]) to compare with the one recorded when the run ended.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
@@ -41,6 +47,8 @@ pub const REPORT_FILE: &str = "report.html";
 pub const SUMS_FILE: &str = "SHA256SUMS";
 /// Name of the append-only log of writes inside the folder.
 pub const LOG_FILE: &str = "log.jsonl";
+/// Folder of the manifests and records each [`sign_step`] replaced (`history/NNN-...`).
+pub const HISTORY_DIR: &str = "history";
 /// Name of the lock file [`sign_step`] holds while it changes the folder (never in the manifest).
 pub const LOCK_FILE: &str = ".lock";
 /// Largest response body kept in a capture file, in bytes.
@@ -132,6 +140,11 @@ pub struct Step {
     /// The run errored (no response, script error) rather than failing a check.
     #[serde(default)]
     pub errored: bool,
+    /// An automated step that ran but no check (own or inherited test script) passed or
+    /// failed, so nothing compared the response with the expected result: recorded as a
+    /// failure with a `no-check` deviation (RIGEL-AUDIT-025).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_check: bool,
     /// What actually happened, in one line.
     pub actual: String,
     /// Capture files (`captures/...`) of this step.
@@ -160,12 +173,12 @@ pub struct SetupStep {
     pub detail: String,
 }
 
-/// A failed, errored, not-run or setup-failed step.
+/// A failed, errored, unchecked, not-run or setup-failed step.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Deviation {
     /// Step path.
     pub step: String,
-    /// `failed`, `error`, `manual-failed`, `not-run` or `setup-failed`.
+    /// `failed`, `error`, `no-check`, `manual-failed`, `not-run` or `setup-failed`.
     pub kind: String,
     /// What was seen.
     pub detail: String,
@@ -245,12 +258,37 @@ pub struct Evidence {
     /// `mcp:claude-code 2.1 session 3f9a...` (the MCP client from the handshake).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub executed_via: Option<String>,
+    /// The `--folder` the run was limited to (only items below it were steps); absent for a
+    /// run of the whole protocol (RIGEL-AUDIT-026).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
     /// Start (UTC, RFC 3339).
     pub started: String,
     /// End (UTC, RFC 3339).
     pub ended: String,
     /// Rigel version.
     pub tool_version: String,
+    /// The git commit Rigel was built from (`unknown` for a build without git), so two builds
+    /// of the same version can be told apart (RIGEL-AUDIT-029).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_build: Option<String>,
+    /// SHA-256 of the running Rigel executable, to compare with the binary that was qualified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable_sha256: Option<String>,
+    /// The origins (`scheme://host:port`) every request of the run went to, setup included,
+    /// secrets masked: shows when an environment named `qa` pointed somewhere else.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<String>,
+    /// SHA-256 over the environments as applied (names, variable names, non-secret values,
+    /// which variables were secret or came from the process): secret values never enter it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_sha256: Option<String>,
+    /// The operating-system account that ran Rigel (next to the typed `tester` name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os_user: Option<String>,
+    /// The machine's host name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
     /// The requirements at that commit.
     pub requirements: Vec<Requirement>,
     /// Every step, in run order.
@@ -315,6 +353,7 @@ impl Evidence {
                 let kind = match s.result {
                     StepResult::Fail if s.is_manual() => "manual-failed",
                     StepResult::Fail if s.errored => "error",
+                    StepResult::Fail if s.no_check => "no-check",
                     StepResult::Fail => "failed",
                     StepResult::Skipped if !s.is_manual() => "not-run",
                     _ => return None,
@@ -406,6 +445,66 @@ impl Evidence {
             .filter(|s| s.result == StepResult::Pending)
             .count()
     }
+
+    /// Requirements no step of this run verifies (a `--folder` run, or a requirement without
+    /// a test): the run does not show that they are met (RIGEL-AUDIT-026).
+    pub fn untested(&self) -> Vec<&str> {
+        self.traceability
+            .iter()
+            .filter(|t| t.status == "untested")
+            .map(|t| t.requirement.as_str())
+            .collect()
+    }
+
+    /// `fail` (a deviation), `incomplete` (manual steps pending, requirements untested or a
+    /// `--folder` run) or `pass`. A dry run is never evidence, whatever its verdict.
+    pub fn verdict(&self) -> &'static str {
+        if !self.ok() {
+            "fail"
+        } else if self.pending() > 0 || !self.untested().is_empty() || self.scope.is_some() {
+            "incomplete"
+        } else {
+            "pass"
+        }
+    }
+
+    /// The verdict in words: `DEVIATIONS FOUND (n)`, `INCOMPLETE: ...` parts, or
+    /// `NO DEVIATIONS`.
+    pub fn verdict_text(&self) -> String {
+        let mut parts = Vec::new();
+        if !self.ok() {
+            parts.push(format!("DEVIATIONS FOUND ({})", self.deviations.len()));
+        }
+        if self.pending() > 0 {
+            parts.push(format!(
+                "INCOMPLETE: {} manual step(s) pending",
+                self.pending()
+            ));
+        }
+        let untested = self.untested();
+        if !untested.is_empty() {
+            parts.push(format!(
+                "INCOMPLETE: requirement(s) not tested by this run: {}",
+                untested.join(", ")
+            ));
+        }
+        if let Some(f) = &self.scope {
+            parts.push(format!("INCOMPLETE: partial run, only items below `{f}`"));
+        }
+        if parts.is_empty() {
+            "NO DEVIATIONS".to_owned()
+        } else {
+            parts.join(" / ")
+        }
+    }
+
+    /// `whole protocol`, or `partial: only items below <folder>`.
+    pub fn scope_text(&self) -> String {
+        match &self.scope {
+            None => "whole protocol".to_owned(),
+            Some(f) => format!("partial: only items below `{f}`"),
+        }
+    }
 }
 
 /// Git facts about the project folder.
@@ -414,10 +513,11 @@ pub struct GitState {
     /// `git rev-parse HEAD`, `None` when git is missing or the folder is not a repository.
     pub commit: Option<String>,
     /// `git status --porcelain --untracked-files=all` is empty (`.rigel/` is ignored: it
-    /// holds local state and the evidence of earlier runs). Always false without a commit.
+    /// holds local state and the evidence of earlier runs) and git ignores no protocol file
+    /// (see [`ignored_protocol_files`]). Always false without a commit.
     pub clean_tree: bool,
-    /// Why the tree does not count as clean: `git not installed`, `not a git repository`
-    /// or `uncommitted changes`.
+    /// Why the tree does not count as clean: `git not installed`, `not a git repository`,
+    /// `uncommitted changes` or `protocol files ignored by git: ...`.
     pub reason: Option<String>,
 }
 
@@ -457,11 +557,99 @@ pub fn git_state(root: &Path) -> GitState {
         ":(exclude).rigel",
     ])
     .is_ok_and(|o| o.status.success() && o.stdout.is_empty());
+    if !clean {
+        return GitState {
+            commit: (!head.is_empty()).then_some(head),
+            clean_tree: false,
+            reason: Some("uncommitted changes".to_owned()),
+        };
+    }
+    // `git status` does not list ignored files, but the run loads them from disk
+    // (RIGEL-AUDIT-027).
+    let ignored = ignored_protocol_files(root);
     GitState {
         commit: (!head.is_empty()).then_some(head),
-        clean_tree: clean,
-        reason: (!clean).then(|| "uncommitted changes".to_owned()),
+        clean_tree: ignored.is_empty(),
+        reason: (!ignored.is_empty()).then(|| {
+            let shown: Vec<&str> = ignored.iter().take(5).map(String::as_str).collect();
+            let more = ignored.len() - shown.len();
+            format!(
+                "protocol files ignored by git: {}{}",
+                shown.join(", "),
+                if more > 0 {
+                    format!(" and {more} more")
+                } else {
+                    String::new()
+                }
+            )
+        }),
     }
+}
+
+/// Files that git ignores among what a protocol run loads: the collections (items, folder
+/// files, scripts, data), `environments/` (personal overlays in `environments/.local` aside:
+/// they are reported on their own), `requirements.toml` and `rigel-project.toml`. A run that
+/// uses them is not reproducible from its commit (RIGEL-AUDIT-027). `.rigel/` folders and OS
+/// clutter (`.DS_Store`, `Thumbs.db`, `desktop.ini`) are left out; an ignored folder is one
+/// entry ending in `/`. Empty when git is missing. Blocking.
+pub fn ignored_protocol_files(root: &Path) -> Vec<String> {
+    const JUNK: [&str; 3] = [".DS_Store", "Thumbs.db", "desktop.ini"];
+    let env_dir = rigel_model::fs::ENV_DIR;
+    let local = format!("{env_dir}/{}", rigel_model::project::LOCAL_ENV_DIR);
+    let mut specs: Vec<String> = vec![
+        rigel_model::validation::REQUIREMENTS_FILE.to_owned(),
+        rigel_model::project::PROJECT_FILE.to_owned(),
+        env_dir.to_owned(),
+    ];
+    for dir in rigel_model::project::find_collections(root) {
+        let rel = dir
+            .strip_prefix(root)
+            .map(|p| {
+                p.components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+            .unwrap_or_default();
+        specs.push(if rel.is_empty() { ".".to_owned() } else { rel });
+    }
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args([
+            "-c",
+            "core.quotePath=false",
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "--",
+        ])
+        .args(&specs)
+        .output();
+    let Ok(out) = out else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let mut files: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .filter(|p| {
+            let t = p.trim_end_matches('/');
+            !t.split('/').any(|c| c == ".rigel")
+                && t != local
+                && !t.starts_with(&format!("{local}/"))
+                && !JUNK.contains(&t.rsplit('/').next().unwrap_or(t))
+        })
+        .map(str::to_owned)
+        .collect();
+    files.sort();
+    files.dedup();
+    files
 }
 
 /// Governance hooks of a protocol run (the CLI implements them with its policy engine).
@@ -752,6 +940,10 @@ struct Plan {
     policy_file: Option<PolicyFile>,
     dir: PathBuf,
     started: String,
+    executable_sha256: Option<String>,
+    environment_sha256: Option<String>,
+    os_user: Option<String>,
+    host: Option<String>,
 }
 
 fn prefixed(prefix: &str, path: &str) -> String {
@@ -831,6 +1023,8 @@ fn plan(o: &ProtocolOptions) -> Result<Plan, String> {
     // Environments, personal overlay, secrets and policy: all before the first send.
     let mut env_name = o.environment.clone();
     let mut overlay = false;
+    let mut env_hash = Sha256::new();
+    let mut hashed_env = false;
     for c in colls.iter_mut().filter(|c| c.run) {
         let env = pick_environment(&c.dir, &c.coll, o.environment.as_deref())?;
         if let Some(e) = &env {
@@ -843,6 +1037,8 @@ fn plan(o: &ProtocolOptions) -> Result<Plan, String> {
             }
         }
         c.overrides = secrets_from_process_env(env.as_ref());
+        env_hash.update(env_fingerprint(&c.prefix, env.as_ref(), &c.overrides).as_bytes());
+        hashed_env |= env.is_some();
         c.secrets = c.overrides.values().cloned().collect();
         if let Some(e) = &env {
             c.secrets.extend(
@@ -874,7 +1070,10 @@ fn plan(o: &ProtocolOptions) -> Result<Plan, String> {
             });
         }
         if !git.clean_tree && freeze.git_error.is_none() {
-            why.push("the tree has uncommitted changes".to_owned());
+            why.push(format!(
+                "the tree is not clean ({})",
+                git.reason.as_deref().unwrap_or("uncommitted changes")
+            ));
         }
         if freeze.frozen_tag.is_some() && !freeze.changed.is_empty() {
             why.push(format!(
@@ -909,6 +1108,11 @@ fn plan(o: &ProtocolOptions) -> Result<Plan, String> {
                 .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         })
         .unwrap_or_else(|| "protocol".to_owned());
+    // Hashed once per process: the running image does not change.
+    static EXE_SHA: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let executable_sha256 = EXE_SHA
+        .get_or_init(|| std::env::current_exe().ok().and_then(|p| file_sha256(&p)))
+        .clone();
     let started_at = SystemTime::now();
     let dir = create_evidence_dir(o, &git, started_at)?;
     Ok(Plan {
@@ -924,7 +1128,106 @@ fn plan(o: &ProtocolOptions) -> Result<Plan, String> {
         policy_file,
         dir,
         started: utc_rfc3339(started_at),
+        executable_sha256,
+        environment_sha256: hashed_env.then(|| hex(&env_hash.finalize())),
+        os_user: os_user(),
+        host: host_name(),
     })
+}
+
+/// One environment as applied, without secret values: the collection, the name, then each
+/// variable (`name=value`, `name=<secret>`, `name=<process>` for values from the process).
+fn env_fingerprint(prefix: &str, env: Option<&Environment>, overrides: &VarMap) -> String {
+    let mut out = format!("collection {prefix}\n");
+    let Some(e) = env else {
+        out.push_str("no environment\n");
+        return out;
+    };
+    let _ = writeln!(out, "environment {}", e.name);
+    let mut vars: Vec<String> = e
+        .variables
+        .iter()
+        .filter(|v| v.enabled)
+        .map(|v| {
+            if overrides.contains_key(&v.key) {
+                format!("{}=<process>", v.key)
+            } else if v.secret {
+                format!("{}=<secret>", v.key)
+            } else {
+                format!("{}={}", v.key, v.value)
+            }
+        })
+        .collect();
+    vars.sort();
+    for v in vars {
+        let _ = writeln!(out, "{v}");
+    }
+    out
+}
+
+/// SHA-256 of a file, read in pieces.
+fn file_sha256(path: &Path) -> Option<String> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Some(hex(&h.finalize()))
+}
+
+/// The OS account name (`USER`, `USERNAME` or `LOGNAME`).
+fn os_user() -> Option<String> {
+    ["USER", "USERNAME", "LOGNAME"]
+        .iter()
+        .find_map(|k| std::env::var(k).ok())
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+/// The machine's host name (`hostname`, else `COMPUTERNAME` / `HOSTNAME`).
+fn host_name() -> Option<String> {
+    std::process::Command::new("hostname")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .filter(|h| !h.is_empty())
+        .or_else(|| {
+            ["COMPUTERNAME", "HOSTNAME"]
+                .iter()
+                .find_map(|k| std::env::var(k).ok())
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        })
+}
+
+/// `scheme://host[:port]` of a URL (user info dropped); a URL without an authority (a file
+/// path, `sqlite:...`) up to its query.
+fn origin(url: &str) -> Option<String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return None;
+    }
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return Some(url.split(['?', '#']).next().unwrap_or(url).to_owned());
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    if host.is_empty() {
+        return Some(
+            format!("{scheme}://{rest}")
+                .split(['?', '#'])
+                .next()
+                .unwrap_or("")
+                .to_owned(),
+        );
+    }
+    Some(format!("{}://{host}", scheme.to_ascii_lowercase()))
 }
 
 /// Create the (new) evidence folder: `--out`, or a fresh name under `.rigel/evidence`.
@@ -1000,6 +1303,7 @@ pub async fn run_protocol(o: ProtocolOptions) -> Result<ProtocolRun, String> {
     let mut results: BTreeMap<String, RequestResult> = BTreeMap::new();
     let mut order: Vec<String> = Vec::new();
     let mut captures: BTreeMap<String, Vec<Captured>> = BTreeMap::new();
+    let mut targets: BTreeSet<String> = BTreeSet::new();
     for c in std::mem::take(&mut p.colls).into_iter().filter(|c| c.run) {
         secrets.extend(c.secrets.iter().cloned());
         let sink = Arc::new(CaptureSink {
@@ -1025,6 +1329,7 @@ pub async fn run_protocol(o: ProtocolOptions) -> Result<ProtocolRun, String> {
         }
         if let Ok(mut caps) = sink.caps.lock() {
             for cap in caps.drain(..) {
+                targets.extend(origin(&cap.url));
                 captures
                     .entry(prefixed(&c.prefix, &cap.path))
                     .or_default()
@@ -1050,6 +1355,7 @@ pub async fn run_protocol(o: ProtocolOptions) -> Result<ProtocolRun, String> {
             instructions: pl.instructions.clone().filter(|i| !i.trim().is_empty()),
             result: StepResult::Pending,
             errored: false,
+            no_check: false,
             actual: "manual step: waiting for a tester".to_owned(),
             captures: Vec::new(),
             manual: None,
@@ -1066,12 +1372,21 @@ pub async fn run_protocol(o: ProtocolOptions) -> Result<ProtocolRun, String> {
                 }
                 Some(r) => {
                     step.errored = r.error.is_some();
-                    step.result = if r.failed() {
+                    // A step that nothing checked never passes (RIGEL-AUDIT-025).
+                    step.no_check = !r.failed() && !checked(r);
+                    step.result = if r.failed() || step.no_check {
                         StepResult::Fail
                     } else {
                         StepResult::Pass
                     };
-                    step.actual = mask_text(&actual_summary(r), &secrets);
+                    let mut actual = actual_summary(r);
+                    if step.no_check {
+                        actual.push_str(
+                            "; no check ran: nothing compared the response with the expected \
+                             result (add a test script)",
+                        );
+                    }
+                    step.actual = mask_text(&actual, &secrets);
                 }
             }
             for c in captures.remove(&it.path).unwrap_or_default() {
@@ -1131,9 +1446,21 @@ pub async fn run_protocol(o: ProtocolOptions) -> Result<ProtocolRun, String> {
         environment: p.env_name.clone(),
         tester: o.tester.clone(),
         executed_via: o.executed_via.clone(),
+        scope: o
+            .folder
+            .as_deref()
+            .map(|f| f.trim_matches('/'))
+            .filter(|f| !f.is_empty())
+            .map(str::to_owned),
         started: p.started.clone(),
         ended: ended.clone(),
         tool_version: env!("CARGO_PKG_VERSION").to_owned(),
+        tool_build: Some(env!("RIGEL_GIT_COMMIT").to_owned()),
+        executable_sha256: p.executable_sha256.clone(),
+        targets: targets.iter().map(|t| mask_text(t, &secrets)).collect(),
+        environment_sha256: p.environment_sha256.clone(),
+        os_user: p.os_user.clone(),
+        host: p.host.clone(),
         requirements: std::mem::take(&mut p.requirements),
         steps,
         setup,
@@ -1215,6 +1542,13 @@ async fn run_collection(
         m.close_all().await;
     }
     Ok(summary)
+}
+
+/// At least one check (a test of the item's own or an inherited script) passed or failed.
+fn checked(r: &RequestResult) -> bool {
+    r.tests
+        .iter()
+        .any(|t| t.status != rigel_script::TestStatus::Skipped)
 }
 
 /// One line on what a request did.
@@ -1415,6 +1749,26 @@ pub struct VerifyReport {
     /// One plain line about the freeze of the run (see [`Evidence::freeze_line`]); `None`
     /// when `evidence.json` cannot be read as evidence.
     pub freeze_line: Option<String>,
+    /// The fingerprint the folder had when the run ended, recovered through the signature
+    /// history: compare it with the one recorded then. `None` when a signature predates the
+    /// history (folders signed by Rigel before 1.0).
+    pub run_fingerprint: Option<String>,
+    /// Manual-step signatures recorded in `log.jsonl`.
+    pub signatures: usize,
+    /// Problems in the signature history: a replaced manifest or record that does not match,
+    /// or a signature that changed more than its own manual step.
+    pub chain: Vec<String>,
+    /// The run was a dry run (not evidence), from `evidence.json`; `None` when unreadable.
+    /// Integrity says nothing about the run's result (RIGEL-AUDIT-060).
+    pub dry_run: Option<bool>,
+    /// Why it was a dry run.
+    pub dry_run_reason: Option<String>,
+    /// The run's verdict (`pass`, `fail`, `incomplete`, see [`Evidence::verdict`]).
+    pub verdict: Option<String>,
+    /// The verdict in words (see [`Evidence::verdict_text`]).
+    pub verdict_text: Option<String>,
+    /// The tester name recorded in the evidence (as typed).
+    pub tester: Option<String>,
 }
 
 impl VerifyReport {
@@ -1425,13 +1779,18 @@ impl VerifyReport {
             && self.extra.is_empty()
             && self.unsafe_entries.is_empty()
             && self.errors.is_empty()
+            && self.chain.is_empty()
     }
 
     /// The report as text: `OK ...` or one line per problem file, then the fingerprint.
     pub fn to_text(&self) -> String {
         let mut out = String::new();
         if self.ok() {
-            let _ = writeln!(out, "OK: {} files match {SUMS_FILE}", self.checked);
+            let _ = writeln!(
+                out,
+                "OK: {} files match {SUMS_FILE} (file integrity only; the run's result is below)",
+                self.checked
+            );
         }
         for f in &self.mismatched {
             let _ = writeln!(out, "MISMATCH {f}");
@@ -1448,9 +1807,45 @@ impl VerifyReport {
         for f in &self.errors {
             let _ = writeln!(out, "ERROR    {f}");
         }
+        for f in &self.chain {
+            let _ = writeln!(out, "HISTORY  {f}");
+        }
         let _ = writeln!(out, "fingerprint: {}", self.fingerprint);
+        if self.signatures > 0 {
+            match &self.run_fingerprint {
+                Some(f) => {
+                    let _ = writeln!(
+                        out,
+                        "run fingerprint: {f} (before {} signature(s); compare with the one recorded when the run ended)",
+                        self.signatures
+                    );
+                }
+                None => {
+                    let _ = writeln!(
+                        out,
+                        "run fingerprint: cannot be proven (signed before Rigel kept a signature \
+                         history); do not accept the folder on its current fingerprint alone"
+                    );
+                }
+            }
+        }
         if let Some(l) = &self.freeze_line {
             let _ = writeln!(out, "{}", lower_first(l));
+        }
+        if self.dry_run == Some(true) {
+            let _ = writeln!(
+                out,
+                "DRY RUN: NOT EVIDENCE ({})",
+                self.dry_run_reason
+                    .as_deref()
+                    .unwrap_or("uncommitted changes")
+            );
+        }
+        if let Some(v) = &self.verdict_text {
+            let _ = writeln!(out, "verdict: {v}");
+        }
+        if let Some(t) = &self.tester {
+            let _ = writeln!(out, "tester: {t} (name as typed)");
         }
         out
     }
@@ -1524,12 +1919,315 @@ pub fn verify(dir: &Path) -> Result<VerifyReport, String> {
         }
     }
     report.unsafe_entries.extend(bad);
-    let ev = std::fs::read(dir.join(EVIDENCE_FILE))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Evidence>(&b).ok());
+    let ev = match std::fs::read(dir.join(EVIDENCE_FILE)) {
+        Ok(b) => match serde_json::from_slice::<Evidence>(&b) {
+            Ok(e) => Some(e),
+            Err(e) => {
+                report
+                    .errors
+                    .push(format!("{EVIDENCE_FILE}: not readable as evidence: {e}"));
+                None
+            }
+        },
+        // A missing record is already reported as a missing core file.
+        Err(_) => None,
+    };
+    if let Some(e) = &ev {
+        check_referenced(e, &listed, &mut report);
+    }
+    if let Some(e) = &ev {
+        report.dry_run = Some(e.dry_run);
+        report.dry_run_reason = e.dry_run_reason.clone();
+        report.verdict = Some(e.verdict().to_owned());
+        report.verdict_text = Some(e.verdict_text());
+        report.tester = Some(e.tester.clone());
+    }
     report.frozen_tag = ev.as_ref().and_then(|e| e.frozen_tag.clone());
     report.freeze_line = ev.map(|e| e.freeze_line().1);
+    check_history(dir, &mut report);
+    check_report(dir, &mut report);
     Ok(report)
+}
+
+/// Every capture and screenshot `evidence.json` names must be listed in `SHA256SUMS` (a listed
+/// file that is gone is already `missing`): deleting a file together with its manifest line
+/// must not verify (RIGEL-AUDIT-024).
+fn check_referenced(ev: &Evidence, listed: &BTreeMap<String, String>, report: &mut VerifyReport) {
+    let named = ev.steps.iter().flat_map(|s| {
+        s.captures
+            .iter()
+            .chain(s.manual.as_ref().and_then(|m| m.screenshot.as_ref()))
+    });
+    let mut seen = BTreeSet::new();
+    for rel in named {
+        if !listed.contains_key(rel) && seen.insert(rel.as_str()) {
+            report.missing.push(format!(
+                "{rel} (named in {EVIDENCE_FILE}, not listed in {SUMS_FILE})"
+            ));
+        }
+    }
+}
+
+/// `report.html` must be what this Rigel renders from `evidence.json`, so the page a reviewer
+/// reads cannot be edited apart from the record (RIGEL-AUDIT-006). Folders written by another
+/// Rigel version are not re-rendered (the page's layout may differ), but their report must
+/// still carry the SHA-256 of this `evidence.json` (RIGEL-AUDIT-024).
+fn check_report(dir: &Path, report: &mut VerifyReport) {
+    let (Ok(json), Ok(html)) = (
+        std::fs::read(dir.join(EVIDENCE_FILE)),
+        std::fs::read(dir.join(REPORT_FILE)),
+    ) else {
+        return;
+    };
+    let Ok(ev) = serde_json::from_slice::<Evidence>(&json) else {
+        return;
+    };
+    let sha = hex(&Sha256::digest(&json));
+    if ev.tool_version != env!("CARGO_PKG_VERSION") {
+        if !String::from_utf8_lossy(&html).contains(&sha) {
+            report.chain.push(format!(
+                "{REPORT_FILE} does not carry the SHA-256 of {EVIDENCE_FILE} (not the report of this record)"
+            ));
+        }
+        return;
+    }
+    let want = crate::protocol_report::render(&ev, &sha);
+    if want.as_bytes() != html.as_slice() {
+        report.chain.push(format!(
+            "{REPORT_FILE} is not the report of {EVIDENCE_FILE} (edited apart from the record)"
+        ));
+    }
+}
+
+/// Replay the signature history (RIGEL-AUDIT-006): each `sign-step` log line names the
+/// fingerprint it replaced and the step it signed, and `history/NNN-SHA256SUMS` and
+/// `history/NNN-evidence.json` hold what the folder was before that signature. Every replaced
+/// manifest must hash to the logged fingerprint and still match the files that never change
+/// (captures, screenshots, the log up to that line, the replaced record), and each signature
+/// may change only its own manual step. Each sign-step line's `who`, `at` and `detail` must
+/// match the manual record that signature wrote, the latest included (RIGEL-AUDIT-076). Sets
+/// `signatures`, `run_fingerprint` and `chain`.
+fn check_history(dir: &Path, report: &mut VerifyReport) {
+    let log = match std::fs::read_to_string(dir.join(LOG_FILE)) {
+        Ok(l) => l,
+        // A missing log is already reported as a missing core file.
+        Err(_) => return,
+    };
+    let mut prefix = String::new();
+    // (line prefix before the signature, replaced fingerprint, signed step, the line)
+    let mut signs: Vec<(String, Option<String>, Option<String>, Value)> = Vec::new();
+    for line in log.lines() {
+        let entry: Option<Value> = serde_json::from_str(line).ok();
+        if entry.as_ref().and_then(|e| e["what"].as_str()) == Some("sign-step") {
+            let e = entry.unwrap_or_default();
+            signs.push((
+                prefix.clone(),
+                e["prev_fingerprint"].as_str().map(str::to_owned),
+                e["step"].as_str().map(str::to_owned),
+                e,
+            ));
+        }
+        prefix.push_str(line);
+        prefix.push('\n');
+    }
+    report.signatures = signs.len();
+    // `sign_step` appends its line and re-seals, so a signed folder ends with its latest
+    // signature: anything after it is covered only by the regenerable SHA256SUMS.
+    if !signs.is_empty() {
+        let after_last = log
+            .lines()
+            .rev()
+            .take_while(|l| {
+                serde_json::from_str::<Value>(l)
+                    .map_or(true, |e| e["what"].as_str() != Some("sign-step"))
+            })
+            .filter(|l| !l.trim().is_empty())
+            .count();
+        if after_last > 0 {
+            report.chain.push(format!(
+                "{after_last} line(s) in {LOG_FILE} come after the latest signature; only a \
+                 signature appends to a signed record"
+            ));
+        }
+    }
+    if signs.is_empty() {
+        report.run_fingerprint = Some(report.fingerprint.clone());
+        return;
+    }
+    let legacy = signs
+        .iter()
+        .filter(|(_, fp, step, _)| fp.is_none() || step.is_none())
+        .count();
+    if legacy > 0 {
+        // Signed before the history existed: nothing to replay. A folder that mixes both
+        // kinds, has a history folder, or was written by a Rigel that keeps the history
+        // cannot have such lines, so they are a downgrade, not an old folder.
+        let version = std::fs::read(dir.join(EVIDENCE_FILE))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Evidence>(&b).ok())
+            .map(|e| e.tool_version);
+        if legacy < signs.len()
+            || dir.join(HISTORY_DIR).exists()
+            || version.as_deref() == Some(env!("CARGO_PKG_VERSION"))
+        {
+            report.chain.push(format!(
+                "{legacy} sign-step line(s) in {LOG_FILE} have no history link, but this \
+                 folder keeps a signature history"
+            ));
+        }
+        return;
+    }
+    let sha = |b: &[u8]| hex(&Sha256::digest(b));
+    let mut records: Vec<Vec<u8>> = Vec::with_capacity(signs.len() + 1);
+    for (n, (log_before, fp, _, _)) in signs.iter().enumerate() {
+        let fp = fp.as_deref().unwrap_or_default();
+        let sums_rel = format!("{HISTORY_DIR}/{n:03}-{SUMS_FILE}");
+        let ev_rel = format!("{HISTORY_DIR}/{n:03}-{EVIDENCE_FILE}");
+        let (Ok(sums), Ok(ev)) = (
+            std::fs::read(dir.join(&sums_rel)),
+            std::fs::read(dir.join(&ev_rel)),
+        ) else {
+            report.chain.push(format!(
+                "signature {}: {sums_rel} or {ev_rel} is missing",
+                n + 1
+            ));
+            return;
+        };
+        if sha(&sums) != fp {
+            report.chain.push(format!(
+                "signature {}: {sums_rel} is not the manifest the log says it replaced",
+                n + 1
+            ));
+        }
+        for line in String::from_utf8_lossy(&sums).lines() {
+            let Some((want, rel)) = line.split_once("  ") else {
+                report.chain.push(format!("{sums_rel}: malformed line"));
+                continue;
+            };
+            let have = match rel {
+                EVIDENCE_FILE => Some(sha(&ev)),
+                LOG_FILE => Some(sha(log_before.as_bytes())),
+                // Re-rendered from evidence.json by every signature.
+                REPORT_FILE => continue,
+                _ if rel.split('/').any(|c| c == ".." || c.is_empty()) => None,
+                _ => std::fs::read(dir.join(rel)).ok().map(|b| sha(&b)),
+            };
+            if have.as_deref() != Some(want) {
+                report.chain.push(format!(
+                    "signature {}: {rel} differs from the {sums_rel} it replaced",
+                    n + 1
+                ));
+            }
+        }
+        if n == 0 {
+            report.run_fingerprint = Some(fp.to_owned());
+        }
+        records.push(ev);
+    }
+    match std::fs::read(dir.join(EVIDENCE_FILE)) {
+        Ok(cur) => records.push(cur),
+        Err(_) => return,
+    }
+    for (n, (_, _, step, line)) in signs.iter().enumerate() {
+        let step = step.as_deref().unwrap_or_default();
+        if let Err(e) = only_signed(&records[n], &records[n + 1], step) {
+            report
+                .chain
+                .push(format!("signature {} ({step}): {e}", n + 1));
+        }
+        if let Err(e) = line_matches_record(line, &records[n + 1], step) {
+            report
+                .chain
+                .push(format!("signature {} ({step}): {e}", n + 1));
+        }
+    }
+}
+
+/// The sign-step log line must say what the record it produced says: `who` is the manual
+/// record's tester, `at` its time, and `detail` the `<step> = <verdict>[, <screenshot>]` that
+/// [`sign_step`] writes (RIGEL-AUDIT-076). The latest line is otherwise covered only by the
+/// current `SHA256SUMS`, which anyone with write access can regenerate; this ties it to the
+/// manual record, which the history and [`only_signed`] already check.
+fn line_matches_record(line: &Value, after: &[u8], step: &str) -> Result<(), String> {
+    let after: Evidence =
+        serde_json::from_slice(after).map_err(|e| format!("the next record: {e}"))?;
+    let m = after
+        .steps
+        .iter()
+        .find(|s| s.path == step)
+        .and_then(|s| s.manual.as_ref())
+        .ok_or("the step has no manual record")?;
+    let verdict = match m.result {
+        ManualResult::Pass => "pass",
+        ManualResult::Fail => "fail",
+    };
+    let detail = format!(
+        "{step} = {verdict}{}",
+        m.screenshot
+            .as_deref()
+            .map_or(String::new(), |s| format!(", {s}"))
+    );
+    // Exactly the keys `sign_step` writes: an added key would be covered only by the
+    // regenerable SHA256SUMS on the latest line.
+    const KEYS: [&str; 6] = ["at", "who", "what", "step", "prev_fingerprint", "detail"];
+    let keys_ok = line
+        .as_object()
+        .is_some_and(|o| o.len() == KEYS.len() && KEYS.iter().all(|k| o.contains_key(*k)));
+    if !keys_ok {
+        return Err(format!(
+            "the {LOG_FILE} line has keys other than the ones a signature writes"
+        ));
+    }
+    for (field, want) in [
+        ("who", m.tester.as_str()),
+        ("at", m.at.as_str()),
+        ("detail", detail.as_str()),
+    ] {
+        if line[field].as_str() != Some(want) {
+            return Err(format!(
+                "the {LOG_FILE} line's `{field}` does not match the signed record"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `after` must be `before` with only the manual step `step` signed (its result, `actual` and
+/// manual record set) and the derived deviations and traceability recomputed.
+fn only_signed(before: &[u8], after: &[u8], step: &str) -> Result<(), String> {
+    let before: Evidence =
+        serde_json::from_slice(before).map_err(|e| format!("the replaced record: {e}"))?;
+    let after_ev: Evidence =
+        serde_json::from_slice(after).map_err(|e| format!("the next record: {e}"))?;
+    let idx = before
+        .steps
+        .iter()
+        .position(|s| s.path == step)
+        .ok_or("the step is not in the replaced record")?;
+    let (old, new) = (&before.steps[idx], after_ev.steps.get(idx));
+    let Some(new) = new.filter(|n| n.path == step) else {
+        return Err("the steps were reordered".to_owned());
+    };
+    let Some(m) = new.manual.as_ref() else {
+        return Err("the step has no manual record".to_owned());
+    };
+    if !old.is_manual() || old.manual.is_some() {
+        return Err("the step was not an unsigned manual step".to_owned());
+    }
+    let mut expected = before.clone();
+    let s = &mut expected.steps[idx];
+    s.result = match m.result {
+        ManualResult::Pass => StepResult::Pass,
+        ManualResult::Fail => StepResult::Fail,
+    };
+    s.actual = new.actual.clone();
+    s.manual = Some(m.clone());
+    expected.refresh();
+    let after_v: Value = serde_json::from_slice(after).map_err(|e| e.to_string())?;
+    if serde_json::to_value(&expected).map_err(|e| e.to_string())? != after_v {
+        return Err("the signature changed more than this manual step".to_owned());
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1579,11 +2277,11 @@ impl Drop for DirLock {
 }
 
 /// Removes a half-written file unless disarmed.
-struct Cleanup(Option<PathBuf>);
+struct Cleanup(Vec<PathBuf>);
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
-        if let Some(p) = self.0.take() {
+        for p in self.0.drain(..) {
             let _ = std::fs::remove_file(p);
         }
     }
@@ -1631,7 +2329,7 @@ pub fn sign_step(dir: &Path, o: SignOptions) -> Result<Evidence, String> {
     }
     // The screenshot goes to a temp name first and takes its final name last.
     let mut staged: Option<(PathBuf, PathBuf, String)> = None;
-    let mut cleanup = Cleanup(None);
+    let mut cleanup = Cleanup(Vec::new());
     if let Some(src) = &o.screenshot {
         let ext: String = src
             .extension()
@@ -1661,7 +2359,7 @@ pub fn sign_step(dir: &Path, o: SignOptions) -> Result<Evidence, String> {
             .create_new(true)
             .open(&tmp)
             .map_err(|e| io_err(&tmp, e))?;
-        cleanup.0 = Some(tmp.clone());
+        cleanup.0.push(tmp.clone());
         let copied = std::io::copy(&mut (&mut input).take(SCREENSHOT_CAP + 1), &mut out)
             .map_err(|e| io_err(&tmp, e))?;
         if copied > SCREENSHOT_CAP {
@@ -1687,6 +2385,45 @@ pub fn sign_step(dir: &Path, o: SignOptions) -> Result<Evidence, String> {
         ManualResult::Pass => "pass",
         ManualResult::Fail => "fail",
     };
+    // Keep what this signature replaces, so the run-time fingerprint stays provable.
+    let prev_sums_path = dir.join(SUMS_FILE);
+    let prev_sums = std::fs::read(&prev_sums_path).map_err(|e| io_err(&prev_sums_path, e))?;
+    let prev_fingerprint = hex(&Sha256::digest(&prev_sums));
+    let signed_before = std::fs::read_to_string(dir.join(LOG_FILE))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| {
+            serde_json::from_str::<Value>(l).is_ok_and(|e| e["what"].as_str() == Some("sign-step"))
+        })
+        .count();
+    let history = dir.join(HISTORY_DIR);
+    match std::fs::symlink_metadata(&history) {
+        Ok(m) if m.file_type().is_symlink() || !m.is_dir() => {
+            return Err(format!(
+                "{HISTORY_DIR}/ in the evidence folder is not a plain folder"
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir(&history).map_err(|e| io_err(&history, e))?;
+        }
+        Err(e) => return Err(io_err(&history, e)),
+    }
+    for (name, bytes) in [
+        (SUMS_FILE, prev_sums.as_slice()),
+        (EVIDENCE_FILE, text.as_bytes()),
+    ] {
+        let p = history.join(format!("{signed_before:03}-{name}"));
+        if p.exists() {
+            return Err(format!(
+                "{} already exists in the evidence folder",
+                p.display()
+            ));
+        }
+        write_atomic(&p, bytes)?;
+        // Removed again if the signature does not complete, so the folder still verifies.
+        cleanup.0.push(p);
+    }
     let step = &mut ev.steps[idx];
     step.result = match o.result {
         ManualResult::Pass => StepResult::Pass,
@@ -1709,7 +2446,7 @@ pub fn sign_step(dir: &Path, o: SignOptions) -> Result<Evidence, String> {
     write_state(dir, &ev)?;
     if let Some((tmp, fin, _)) = &staged {
         std::fs::rename(tmp, fin).map_err(|e| io_err(fin, e))?;
-        cleanup.0 = None;
+        cleanup.0.retain(|p| p != tmp);
     }
     append_log(
         dir,
@@ -1717,6 +2454,8 @@ pub fn sign_step(dir: &Path, o: SignOptions) -> Result<Evidence, String> {
             "at": at,
             "who": tester,
             "what": "sign-step",
+            "step": o.step,
+            "prev_fingerprint": prev_fingerprint,
             "detail": format!(
                 "{} = {verdict}{}",
                 o.step,
@@ -1725,11 +2464,16 @@ pub fn sign_step(dir: &Path, o: SignOptions) -> Result<Evidence, String> {
         }),
     )?;
     write_sums(dir)?;
+    cleanup.0.clear();
     Ok(ev)
 }
 
 // ---------------------------------------------------------------------------------------
 // Small helpers
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
 
 fn hex(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
@@ -1828,6 +2572,38 @@ mod tests {
         assert!(pos("c.req.toml") < pos("n.req.toml"));
     }
 
+    /// RIGEL-AUDIT-026: untested requirements and `--folder` runs are never a pass.
+    #[test]
+    fn verdict_is_incomplete_for_untested_or_partial_runs() {
+        let mut ev: Evidence = serde_json::from_value(serde_json::json!({
+            "schema": 1, "protocol": "p", "commit": null, "clean_tree": true, "dry_run": false,
+            "environment": null, "tester": "t", "started": "s", "ended": "e",
+            "tool_version": "v",
+            "requirements": [{"id": "REQ-001", "text": "r", "risk": "low"},
+                             {"id": "REQ-002", "text": "r", "risk": "low"}],
+            "steps": [{"path": "a.req.toml", "name": "a", "kind": "http",
+                       "verifies": ["REQ-001"], "result": "pass", "actual": "ok"}],
+            "deviations": [], "traceability": []
+        }))
+        .unwrap();
+        ev.refresh();
+        assert_eq!(ev.untested(), ["REQ-002"]);
+        assert_eq!(ev.verdict(), "incomplete");
+        assert!(ev.verdict_text().contains("REQ-002"));
+        ev.requirements.pop();
+        ev.refresh();
+        assert_eq!(ev.verdict(), "pass");
+        assert_eq!(ev.verdict_text(), "NO DEVIATIONS");
+        ev.scope = Some("a".into());
+        assert_eq!(ev.verdict(), "incomplete");
+        assert!(ev.verdict_text().contains("partial run"));
+        // Old evidence without the field still reads, as a whole-protocol run.
+        let v = serde_json::to_value(&ev).unwrap();
+        assert_eq!(v["scope"], "a");
+        ev.scope = None;
+        assert!(serde_json::to_value(&ev).unwrap().get("scope").is_none());
+    }
+
     #[test]
     fn formats_utc_times() {
         let t = UNIX_EPOCH + Duration::from_secs(1_781_094_896);
@@ -1842,6 +2618,23 @@ mod tests {
     fn slugs_are_file_safe() {
         assert_eq!(slug("a/B c.req.toml"), "a-b-c-req-toml");
         assert_eq!(slug("///"), "step");
+    }
+
+    #[test]
+    fn origins_drop_paths_and_user_info() {
+        assert_eq!(
+            origin("HTTPS://u:p@api.example.com:8443/x?y=1").as_deref(),
+            Some("https://api.example.com:8443")
+        );
+        assert_eq!(
+            origin("http://127.0.0.1:4010").as_deref(),
+            Some("http://127.0.0.1:4010")
+        );
+        assert_eq!(
+            origin("sqlite:///tmp/a.db?mode=ro").as_deref(),
+            Some("sqlite:///tmp/a.db")
+        );
+        assert_eq!(origin("").as_deref(), None);
     }
 
     #[test]

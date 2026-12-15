@@ -66,6 +66,44 @@ that is set matches; empty scope fields match everything.
 | `require_auth = true` | Matching requests must have authentication (own or inherited). |
 | `require_openapi_validation`, `require_breaking_change_gate` | Obligations: recorded here, enforced by the lanes that run those checks (`Policy::obligations`). |
 
+OAuth 2.0 token requests (token, refresh and device endpoints) are checked too, before the
+client secret is sent: host, address and TLS rules apply to them; method rules such as
+`read_only` do not, because a token request is not a write to the API. The audit log shows
+them as `POST (OAUTH TOKEN)`. A GraphQL schema fetch (introspection) is checked the same way
+and shows as `POST (GRAPHQL INTROSPECTION)`.
+
+Opening a database or message-broker connection is checked the same way, before the stored
+password is used: each host the connection reaches (`host`/`port`, `url`, `brokers`, an `[ssh]`
+tunnel host) is checked as `tcp://host:port/` against host and address rules, not method
+rules. The audit log shows it as `CONNECT`. Hosts are checked as the connection file names
+them, before an environment's `[hosts]` aliases are applied. Connection strings are read the
+way the drivers read them: every host of a multi-host URL, a PostgreSQL query `host=` /
+`hostaddr=` / `port=`, an ADO.NET `Server=`, and for PostgreSQL, MySQL and SQL Server the host
+and port the driver will dial. A string with no readable host is checked as a placeholder
+host under `.invalid`, so it is refused wherever `allow_hosts` restricts hosts.
+When a rule sets `no_private_networks` or `deny_cidrs`, the addresses the connection will
+dial are checked as well: after `[hosts]` aliases, with each host name resolved (a literal
+IP as it is). An alias or a DNS answer that points at a refused address is refused, and a
+name that cannot be resolved is refused too. Without such a rule nothing extra is looked up.
+Through an SSH tunnel only the tunnel host is resolved here; the database behind it is
+reached by the tunnel host. This applies to `rigel run`, `rigel test`, scripts, MCP
+`run_protocol` and the desktop app's Database, Kafka, messaging, gRPC and realtime
+(WebSocket, Socket.IO, SSE, GraphQL-WS) windows and connection Test, which load the
+governance policy, and to the CLI's direct connection commands
+(`rigel mqtt`, `amqp`, `nats`, `kafka`, `redis`, `sqs`, `sns`, `pubsub`, `servicebus`, `db`,
+`grpc`, `ws` and `sse`; see [cli.md](cli.md#direct-connection-commands-and-the-policy)), which
+load it the same way and check the hosts their client dials before connecting; other MCP tools follow the agent policy,
+which has no address rules. Brokers and databases are judged as `tcp://host:port/`; gRPC,
+WebSocket, Socket.IO, SSE and GraphQL-WS are judged with their URL's own scheme
+(`ws`/`wss`, `http`/`https`; a bare gRPC `host:port` as `https`, or `http` with plaintext),
+as `rigel run` judges those items, so `require_tls` and scheme-pinned host patterns apply.
+These windows and commands apply no `[hosts]` aliases or proxy, so the address rules judge
+that host, resolved. A `mongodb+srv://` string is checked by its SRV name's ordinary
+address; most SRV names have none, so under these rules use the standard `mongodb://` string
+with the members' hosts. Hosts a cluster announces later (Kafka brokers, replica-set
+members, Redis Cluster nodes) are not checked, and the driver resolves the name again when
+it dials.
+
 Host patterns are `[scheme://]host-glob[:port]`: `api.example.com`, `*.example.com`
 (`*` matches any run of characters, dots included), `https://api.example.com`
 (pins `https` and port 443), `dev.local:8080`, `10.0.0.5`, `[::1]:8080`.
@@ -74,9 +112,14 @@ Internationalized names match in Unicode or punycode form (`bücher.example` equ
 as the IPv4 address, and `http://2130706433/` is the loopback address because URLs are
 normalized before matching. CIDR ranges go in `*_cidrs`, e.g. `10.0.0.0/8`, `fd00::/8`.
 
-Limits of host matching: the guard looks at the URL, not at DNS answers. A
-public name that resolves to a private address is not caught by
-`no_private_networks`; combine it with `allow_hosts` for names you control.
+Limits of host matching: host rules (`allow_hosts`, `deny_hosts`, `allow_cidrs`) look at the
+name, not at DNS answers. `no_private_networks` and `deny_cidrs` also judge the resolved
+addresses (HTTP at connect time; database and broker connections just before the driver
+connects). For connections the driver resolves the name again when it dials, so a DNS answer
+that changes in between (DNS rebinding) is not seen; `[hosts]` aliases and literal IPs cannot
+change that way. Hosts a broker or cluster announces later (Kafka brokers, MongoDB replica
+set members, Redis Cluster nodes) are not checked. Combine these rules with `allow_hosts` for
+names you control.
 
 ## Levels and merging
 

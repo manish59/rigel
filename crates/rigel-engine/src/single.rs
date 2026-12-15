@@ -226,6 +226,13 @@ pub trait SendGuard: Send + Sync + std::fmt::Debug {
         self.check(&legacy_op_name(op), target)
     }
 
+    /// Allow or refuse an OAuth token request (token, refresh or device endpoint) to `url`.
+    /// It is not a write to the API under test, so the default asks [`Self::check`] as a
+    /// `GET`: host, address and TLS rules apply, method rules (`read_only`) do not.
+    fn check_token(&self, url: &str) -> Result<(), String> {
+        self.check("GET", url)
+    }
+
     /// Resolve-time filter for `method` sends: it sees the addresses a host
     /// really resolves to (see [`crate::net::AddressFilter`]). Default: none.
     fn address_filter(&self, _method: &str) -> Option<Arc<dyn crate::net::AddressFilter>> {
@@ -1054,6 +1061,7 @@ async fn execute_request_inner(
             tokens,
             interactive: p.interactive,
             scope: &token_scope,
+            guard: p.guard.as_ref(),
         };
         let correlate = p.run.correlate.then_some(p.run.run_id.as_str());
         let built = match crate::prepared::build_http(

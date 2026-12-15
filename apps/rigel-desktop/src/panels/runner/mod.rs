@@ -486,6 +486,15 @@ impl RunnerView {
                         return;
                     }
                 }
+                // The policy guard and secret references, as Send has them (RIGEL-AUDIT-001).
+                if let Err(e) = crate::panels::safety::apply_run_safety(
+                    &part.root,
+                    &part.collection.meta.name,
+                    &mut base,
+                ) {
+                    let _ = tx.send(Msg::Error(format!("The safety policy could not load: {e}")));
+                    return;
+                }
                 hubs.push(crate::exec::Hubs::attach_run(&part.root, &mut base));
                 prepared.push((part, cfg, base, filled));
             }

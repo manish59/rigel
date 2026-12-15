@@ -1,6 +1,10 @@
 target
 .git
 .claude
-apps
+# The workspace lists apps/rigel-desktop as a member, so cargo needs its manifest (and
+# sources) to load the workspace even though only rigel-server is built.
+apps/*
+!apps/rigel-desktop
+apps/rigel-desktop/target
 **/.env
 deploy/.env

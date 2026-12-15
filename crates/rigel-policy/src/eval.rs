@@ -131,10 +131,12 @@ impl<'a> SendContext<'a> {
         c
     }
 
-    /// Like [`new`](Self::new) for a URL that may still hold `{{variables}}`.
+    /// Like [`new`](Self::new) for a URL that may still hold `{{variables}}`, or none at all
+    /// (a database, Kafka or other item whose host comes from a connection file and is
+    /// checked when the connection opens, RIGEL-AUDIT-084).
     pub fn preflight(method: &'a str, url: &'a str) -> Self {
         let mut c = Self::new(method, url);
-        c.host_deferred = c.target.is_none() && url.contains("{{");
+        c.host_deferred = c.target.is_none() && (url.contains("{{") || url.trim().is_empty());
         c
     }
 
@@ -785,6 +787,32 @@ mod tests {
         assert_eq!(send(&p, None, "GET", "https://8.8.8.8/"), Decision::Allow);
     }
 
+    /// Non-HTTP schemes leave an IPv4 literal unparsed (`url` gives `Host::Domain`), so the
+    /// address rules used to see a name: `tcp://10.0.0.5` passed `no_private_networks`.
+    #[test]
+    fn ipv4_literals_of_any_scheme_are_addresses() {
+        let p = pol("[[rule]]\nid=\"np\"\nno_private_networks=true");
+        let d = pol("[[rule]]\nid=\"d\"\ndeny_cidrs=[\"10.0.0.0/8\"]");
+        for u in [
+            "tcp://10.0.0.5:22/",
+            "postgres://10.0.0.5:5432/db",
+            "redis://127.0.0.1:6379",
+            "tcp://127.1:22/",
+            "amqp://0x7f.0.0.1/",
+        ] {
+            assert!(
+                denied(&send(&p, None, "GET", u)),
+                "no_private_networks: {u}"
+            );
+        }
+        assert!(denied(&send(&d, None, "GET", "tcp://10.0.0.5:22/")));
+        assert_eq!(
+            send(&p, None, "GET", "tcp://db.example.com:5432/"),
+            Decision::Allow
+        );
+        assert_eq!(send(&p, None, "GET", "tcp://8.8.8.8:53/"), Decision::Allow);
+    }
+
     #[test]
     fn require_tls_and_flags() {
         let p = pol(
@@ -820,6 +848,17 @@ mod tests {
         let p2 =
             pol("[[rule]]\nid=\"c\"\nconfirm=true\n[[rule]]\nid=\"d\"\ndeny_methods=[\"POST\"]");
         assert!(denied(&send(&p2, None, "POST", "https://h/")));
+    }
+
+    #[test]
+    fn url_less_items_defer_their_host_check() {
+        // RIGEL-AUDIT-084: a db/Kafka item has no URL; its host is checked at connect.
+        let p = pol("[[rule]]\nid=\"r\"\nallow_hosts=[\"api.example.com\"]");
+        let c = SendContext::preflight("QUERY", "");
+        assert!(c.host_deferred);
+        assert_eq!(p.evaluate_send(&c), Decision::Allow);
+        // A real send with no host is still refused.
+        assert!(denied(&p.evaluate_send(&SendContext::new("GET", ""))));
     }
 
     #[test]

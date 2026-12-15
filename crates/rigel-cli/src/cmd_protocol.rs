@@ -1,8 +1,9 @@
 //! `rigel protocol run | sign-step | verify | freeze | status`: validation protocol runs and their evidence
 //! folder (ADR 0041, `docs/validation.md`).
 //!
-//! Exit codes of `run`: 0 every step passed, 1 any deviation, 2 setup error (also for the
-//! other subcommands). `verify` exits 1 when a file differs.
+//! Exit codes of `run`: 0 every step passed, 1 any deviation or an incomplete scope (a
+//! requirement no step of the run tested, or a `--folder` run), 2 setup error (also for the
+//! other subcommands); pending manual steps alone exit 0. `verify` exits 1 when a file differs.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -215,7 +216,9 @@ async fn run_cmd(
     o.protocols = Some(Arc::new(Protocols));
     o.policy = policy.clone().map(|p| p as Arc<dyn PolicyHook>);
     let run = run_protocol(o).await?;
-    let mut ok = run.evidence.ok();
+    // Untested requirements or a `--folder` run never exit 0 (RIGEL-AUDIT-026).
+    let mut ok =
+        run.evidence.ok() && run.evidence.untested().is_empty() && run.evidence.scope.is_none();
     let mut refused = Vec::new();
     if let Some(p) = &policy {
         refused.extend(p.denials());
@@ -236,6 +239,9 @@ async fn run_cmd(
                 "changed_since_freeze": ev.changed_since_freeze,
                 "frozen_digest_mismatch": ev.frozen_digest_mismatch,
                 "pending": ev.pending(),
+                "verdict": ev.verdict(),
+                "scope": ev.scope,
+                "untested": ev.untested(),
                 "fingerprint": run.fingerprint,
                 "policy_refused": refused.len(),
                 "steps": ev.steps.len(),
@@ -273,6 +279,9 @@ fn print_summary(ev: &Evidence) {
         );
     }
     println!("{}", ev.freeze_line().1);
+    if let Some(f) = &ev.scope {
+        println!("PARTIAL RUN: only items below `{f}` are steps");
+    }
     // IQ, OQ, PQ, then steps without a phase; the sort is stable so run order holds inside a phase.
     let mut steps: Vec<_> = ev.steps.iter().collect();
     steps.sort_by_key(|s| s.phase.map_or(u8::MAX, |p| p as u8));
@@ -297,6 +306,14 @@ fn print_summary(ev: &Evidence) {
     if ev.pending() > 0 {
         println!("INCOMPLETE: {} manual step(s) pending", ev.pending());
     }
+    let untested = ev.untested();
+    if !untested.is_empty() {
+        println!(
+            "INCOMPLETE: requirement(s) not tested by this run: {}",
+            untested.join(", ")
+        );
+    }
+    println!("verdict: {}", ev.verdict_text());
 }
 
 async fn sign_cmd(

@@ -422,6 +422,10 @@ rigel test auth examples/showcase --as local --folder 07-auth/01-bearer.req.toml
   skipped          (the token is not a JWT, so an expired variant cannot be derived)
 ```
 
+Like `rigel run`, it honours workspace trust (an untrusted collection runs without its own
+proxy, TLS overrides and `[hosts]` aliases; `--trust` trusts it once) and the agent policy
+(`--policy`, `RIGEL_POLICY`, `--trust-policy-files`).
+
 Variants that need input you did not give (`--other` for IDOR, a JWT for `expired_jwt`) are skipped, not
 silently passed. A variant that the app *accepts* fails the run. It writes the same reports
 (`--report-html`, `--report-junit`, ...) with the `rigel-auth-report.*` defaults.

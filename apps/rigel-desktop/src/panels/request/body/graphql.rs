@@ -28,6 +28,32 @@ use crate::widgets::file_pick::pick_files;
 const MAX_ITEMS: usize = 8;
 const MAX_DIAGS: usize = 4;
 
+/// Guard and trust for a schema fetch: the open workspace's policy and trust apply like
+/// to a send (RIGEL-AUDIT-083). `active` is the collection root and whether its project is
+/// trusted; with none, a request the user typed, only org policy files apply. `Err` when
+/// the policy cannot be used.
+fn fetch_safety(
+    active: Option<(std::path::PathBuf, bool)>,
+) -> Result<
+    (
+        Option<std::sync::Arc<dyn rigel_engine::single::SendGuard>>,
+        rigel_engine::Trust,
+    ),
+    String,
+> {
+    let (root, trusted, open) = match active {
+        Some((root, trusted)) => (root, trusted, true),
+        None => (std::path::PathBuf::from("."), true, false),
+    };
+    let guard = crate::panels::safety::connect::guard_for(&root, trusted && open)?;
+    let trust = if trusted {
+        rigel_engine::Trust::Full
+    } else {
+        rigel_engine::Trust::Restricted
+    };
+    Ok((guard, trust))
+}
+
 fn cache() -> &'static SchemaCache {
     static C: OnceLock<SchemaCache> = OnceLock::new();
     C.get_or_init(SchemaCache::default)
@@ -206,6 +232,14 @@ impl GraphqlView {
             cx.notify();
             return;
         }
+        let (guard, trust) = match fetch_safety(crate::panels::safety::connect::active()) {
+            Ok(x) => x,
+            Err(e) => {
+                self.status = Status::Failed(format!("Policy: {e}"));
+                cx.notify();
+                return;
+            }
+        };
         self.status = Status::Fetching;
         let was_cached = !refresh && cache().get(&req.url).is_some();
         // The engine's auth futures are not `Send`: run on a blocking thread
@@ -215,7 +249,7 @@ impl GraphqlView {
                 .enable_all()
                 .build()
                 .map_err(|e| e.to_string())?
-                .block_on(cache().load(client(), &req, refresh))
+                .block_on(cache().load(client(), &req, refresh, guard.as_ref(), trust))
                 .map_err(|e| e.to_string())
         });
         cx.spawn(async move |this, cx| {
@@ -680,5 +714,36 @@ impl Render for GraphqlView {
             .gap(s(10.))
             .child(main)
             .children(explorer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RIGEL-AUDIT-083: a schema fetch in an untrusted project ignores the request's own
+    /// network settings, and a trusted project's broken policy stops it.
+    #[test]
+    fn schema_fetches_follow_trust_and_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("c");
+        std::fs::create_dir_all(root.join(".rigel")).unwrap();
+        std::fs::write(root.join(".rigel/policy.toml"), "not toml [").unwrap();
+        let (_, trust) = fetch_safety(Some((root.clone(), false))).unwrap();
+        assert_eq!(trust, rigel_engine::Trust::Restricted);
+        let e = fetch_safety(Some((root.clone(), true))).err().unwrap();
+        assert!(e.contains("cannot be used"), "{e}");
+        std::fs::write(
+            root.join(".rigel/policy.toml"),
+            "version = 1\n[[rule]]\nid = \"h\"\ndeny_hosts = [\"evil.com\"]\n",
+        )
+        .unwrap();
+        let (guard, trust) = fetch_safety(Some((root, true))).unwrap();
+        assert_eq!(trust, rigel_engine::Trust::Full);
+        let g = guard.unwrap();
+        assert!(
+            g.check_op("introspect", "https://evil.com/graphql")
+                .is_err()
+        );
     }
 }

@@ -169,6 +169,15 @@ pub fn is_private_name(name: &str) -> bool {
         .any(|s| n.ends_with(&format!(".{s}")))
 }
 
+/// `host` as an IPv4 address under the URL standard's rules (`127.1`, `0x7f.0.0.1`,
+/// `2130706433`), which system resolvers accept too; `None` for a name.
+fn whatwg_ipv4(host: &str) -> Option<std::net::Ipv4Addr> {
+    match url::Url::parse(&format!("http://{host}/")).ok()?.host()? {
+        url::Host::Ipv4(a) => Some(a),
+        _ => None,
+    }
+}
+
 /// Host part of a target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TargetHost {
@@ -194,7 +203,15 @@ impl Target {
     pub fn parse(url: &str) -> Option<Target> {
         let u = url::Url::parse(url).ok()?;
         let host = match u.host()? {
-            url::Host::Domain(d) => TargetHost::Name(d.trim_end_matches('.').to_ascii_lowercase()),
+            // A non-HTTP scheme leaves an IPv4 literal (`10.0.0.5`, `127.1`) unparsed: it is
+            // still an address the driver will dial, not a name.
+            url::Host::Domain(d) => {
+                let d = d.trim_end_matches('.');
+                match whatwg_ipv4(d) {
+                    Some(a) => TargetHost::Ip(IpAddr::V4(a)),
+                    None => TargetHost::Name(d.to_ascii_lowercase()),
+                }
+            }
             url::Host::Ipv4(a) => TargetHost::Ip(IpAddr::V4(a)),
             url::Host::Ipv6(a) => TargetHost::Ip(normalize_ip(IpAddr::V6(a))),
         };
@@ -213,7 +230,10 @@ impl Target {
         }
         let host = match h.parse::<IpAddr>() {
             Ok(ip) => TargetHost::Ip(normalize_ip(ip)),
-            Err(_) => TargetHost::Name(normalize_name(h).ok()?),
+            Err(_) => match whatwg_ipv4(h.trim_end_matches('.')) {
+                Some(a) => TargetHost::Ip(IpAddr::V4(a)),
+                None => TargetHost::Name(normalize_name(h).ok()?),
+            },
         };
         Some(Target {
             scheme: None,

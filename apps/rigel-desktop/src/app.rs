@@ -984,6 +984,10 @@ impl AppView {
         self.project_opened(&project.project_root);
         self.save_settings();
         window.set_window_title(&format!("{} — Rigel", project.name()));
+        crate::panels::safety::connect::set_active(Some((
+            root.clone(),
+            project.project_root.clone(),
+        )));
         self.ws = Some(Workspace {
             root: root.clone(),
             index,

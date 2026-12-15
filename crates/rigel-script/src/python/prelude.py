@@ -2562,6 +2562,8 @@ for _n in ("stdin", "stdout", "stderr", "__stdin__"):
         setattr(sys, _n, _NullStream())
     except Exception:
         pass
+# The import machinery, kept before the scrub so it can be closed below.
+_boot = [m for m in (_modules.get(n) for n in ("_frozen_importlib", "_frozen_importlib_external")) if m is not None]
 for _n in list(_modules.keys()):
     if _n not in _ALLOWED:
         try:
@@ -2629,6 +2631,62 @@ for _n in ("open", "input", "breakpoint", "exit", "quit", "help", "copyright", "
         except Exception:
             pass
 _builtins.print = _print
+
+# Close the import machinery (RIGEL-AUDIT-051): the importer classes stay reachable
+# through `object.__subclasses__()`, and their methods and module globals could load a
+# native or frozen module (`_thread`, `time`, `_io`, ...) behind `_guard_import`'s back.
+def _no_loading(*a, **k):
+    raise ImportError("module loading is not allowed in Rigel's Python sandbox")
+
+
+class _Closed:
+    """Stands in for a module the import machinery held (`sys`, `_imp`, `_thread`, ...)."""
+
+    def __getattr__(self, name):
+        raise ImportError("module loading is not allowed in Rigel's Python sandbox")
+
+
+_LOADER_METHODS = (
+    "find_spec", "find_module", "load_module", "create_module", "exec_module",
+    "get_code", "get_source", "is_package", "module_repr", "find_distributions",
+    "invalidate_caches",
+)
+for _f in list(getattr(sys, "meta_path", ())) + list(getattr(sys, "path_hooks", ())):
+    _c = _f if isinstance(_f, type) else type(_f)
+    for _m in _LOADER_METHODS:
+        if hasattr(_c, _m):
+            try:
+                setattr(_c, _m, staticmethod(_no_loading))
+            except Exception:
+                pass
+for _mod in _boot:
+    _g = _mod.__dict__
+    for _k in list(_g.keys()):
+        _v = _g[_k]
+        if _k.startswith("__") and _k.endswith("__") and _k not in ("__import__",):
+            continue
+        if type(_v) is type(sys):
+            _g[_k] = _Closed()
+        elif callable(_v) and not isinstance(_v, type):
+            _g[_k] = _no_loading
+        elif isinstance(_v, type):
+            for _m in _LOADER_METHODS:
+                if _m in _v.__dict__:
+                    try:
+                        setattr(_v, _m, staticmethod(_no_loading))
+                    except Exception:
+                        pass
+for _n in ("meta_path", "path_hooks"):
+    try:
+        getattr(sys, _n)[:] = []
+    except Exception:
+        pass
+try:
+    sys.path_importer_cache.clear()
+except Exception:
+    pass
+for _n in ("_boot", "_f", "_c", "_m", "_mod", "_g", "_k", "_v"):
+    globals().pop(_n, None)
 
 # The interpreter itself still calls `sys.unraisablehook` through this module.
 _modules["sys"] = _Module(unraisablehook=lambda args: None, modules=_modules, version="3 (rigel sandbox)")

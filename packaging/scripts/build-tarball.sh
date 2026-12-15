@@ -9,7 +9,14 @@ parent=$(mktemp -d)
 stage="$parent/$name"
 mkdir -p "$stage" "$out"
 cp "$bin" "$stage/"
+# Third-party notices (scripts/third_party_notices.py --out target/notices), RIGEL-AUDIT-002.
+notices="$root/target/notices"
+if [ ! -f "$notices/THIRD_PARTY_NOTICES.txt" ]; then
+  echo "missing $notices: run python3 -I scripts/third_party_notices.py --out target/notices" >&2
+  exit 1
+fi
 cp "$root/LICENSE" "$root/README.md" "$stage/"
+cp -R "$notices/." "$stage/"
 if [ "$product" = rigel-desktop ] && [[ "$label" == *linux* ]]; then
   cp "$root/packaging/linux/dev.rigel.Rigel.desktop" "$stage/"
   cp "$root/packaging/icons/rigel-256.png" "$stage/dev.rigel.Rigel.png"

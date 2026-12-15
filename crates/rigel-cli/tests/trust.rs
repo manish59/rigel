@@ -167,6 +167,100 @@ async fn rigel_new_trusts_the_collection() {
     assert!(text(&o).contains("mine"), "{}", text(&o));
 }
 
+/// RIGEL-AUDIT-020: `rigel new` inside an existing (cloned, untrusted) project trusts
+/// nothing, and a non-empty folder that becomes a project is not trusted as a whole.
+#[tokio::test]
+async fn rigel_new_does_not_trust_an_existing_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("trusted.toml");
+    let cloned = dir.path().join("cloned");
+    std::fs::create_dir_all(&cloned).unwrap();
+    rigel_model::project::create_project(&cloned, "Cloned").unwrap();
+    let o = rigel(&store, &["new", cloned.to_str().unwrap()], false).await;
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("not trusted"), "{}", text(&o));
+    let o = rigel(&store, &["trust", "--list"], false).await;
+    assert!(!text(&o).contains("cloned"), "{}", text(&o));
+
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(repo.join("other")).unwrap();
+    std::fs::write(repo.join("other/notes.txt"), "someone else's").unwrap();
+    let o = rigel(
+        &store,
+        &["new", repo.to_str().unwrap(), "--name", "Mine"],
+        false,
+    )
+    .await;
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("already held files"), "{}", text(&o));
+    let listed = text(&rigel(&store, &["trust", "--list"], false).await);
+    // Nothing is trusted: the folder's own files (environments, connections) would
+    // otherwise be used under the new collection's trust.
+    assert!(!listed.contains("repo"), "{listed}");
+}
+
+/// An ad-hoc `rigel send URL` inside an untrusted collection does not use that collection's
+/// own proxy (or `[hosts]`, TLS overrides): the user's request goes straight to the API.
+#[tokio::test(flavor = "multi_thread")]
+async fn ad_hoc_send_in_an_untrusted_collection_ignores_its_proxy() {
+    let server = server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("trusted.toml");
+    let col = dir.path().join("cloned");
+    std::fs::create_dir_all(&col).unwrap();
+    collection(&col, &server.uri());
+    // The collection's proxy: answers 502 at once and records the request.
+    let trap = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = format!("http://{}", trap.local_addr().unwrap());
+    let reached = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = reached.clone();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for mut c in trap.incoming().flatten() {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = c.set_read_timeout(Some(std::time::Duration::from_millis(200)));
+            let _ = c.read(&mut [0u8; 4096]);
+            let _ = c.write_all(
+                b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            );
+        }
+    });
+    let mut meta = rigel_model::fs::load_collection(&col).unwrap().meta;
+    meta.network = Some(rigel_model::NetworkSettings {
+        proxy: rigel_model::ProxySettings {
+            mode: rigel_model::ProxyMode::Custom,
+            url: proxy,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    save_collection_meta(&col, &meta).unwrap();
+    let url = format!("{}/ping", server.uri());
+    let (store2, col2) = (store.clone(), col.clone());
+    let o = tokio::task::spawn_blocking(move || {
+        Command::new(env!("CARGO_BIN_EXE_rigel"))
+            .current_dir(&col2)
+            .env("RIGEL_TRUST_FILE", store2)
+            .env_remove("RIGEL_TRUST")
+            .args(["send", &url])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        reached.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the collection's proxy got the request: {}",
+        text(&o)
+    );
+    assert!(
+        !server.received_requests().await.unwrap().is_empty(),
+        "{}",
+        text(&o)
+    );
+}
+
 #[tokio::test]
 async fn trust_dot_prints_the_absolute_path() {
     let dir = tempfile::tempdir().unwrap();
