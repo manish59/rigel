@@ -47,6 +47,8 @@ pub struct CommonArgs {
     /// Print one JSON object per line.
     #[arg(long)]
     pub json: bool,
+    #[command(flatten)]
+    pub policy: crate::cmd_policy::PolicyOpts,
 }
 
 /// `rigel ws` arguments.
@@ -277,11 +279,16 @@ pub(crate) fn apply_file(a: &mut WsArgs, conn: &RealtimeConnection) -> Result<()
 
 /// Run `rigel ws`.
 pub async fn ws(mut a: WsArgs) -> Result<bool> {
+    let mut saved = None;
     if let Some(path) = a.file.clone() {
         let conn = rigel_realtime::model::load(&path)?;
         apply_file(&mut a, &conn)?;
+        saved = Some(conn.name);
     }
     let hs = resolve(&a.common).await?;
+    let kind = if a.socketio { "socketio" } else { "ws" };
+    let name = saved.as_deref().filter(|n| !n.is_empty()).unwrap_or(kind);
+    check_policy(&a.common, a.file.as_deref(), name, &hs.url).await?;
     if a.socketio {
         return socketio(&a, hs).await;
     }
@@ -448,9 +455,33 @@ async fn graphql(a: &WsArgs, hs: handshake::Handshake, query: &str) -> Result<bo
     Ok(ok)
 }
 
+/// Refuse the connection when the governance policy refuses the URL, as `rigel run` does
+/// (RIGEL-AUDIT-094). A trusted `.rigel/policy.toml` is looked for in the saved connection's
+/// collection (`--file`), else the current directory.
+async fn check_policy(
+    c: &CommonArgs,
+    file: Option<&std::path::Path>,
+    name: &str,
+    url: &str,
+) -> Result<()> {
+    let dir = file
+        .and_then(std::path::Path::parent)
+        .map(|d| {
+            if d.as_os_str().is_empty() {
+                std::path::Path::new(".")
+            } else {
+                d
+            }
+        })
+        .and_then(crate::cmd_send::find_collection_root)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    crate::cmd_policy::check_direct_url(&c.policy, &dir, name, url).await
+}
+
 /// Run `rigel sse`.
 pub async fn sse(a: SseArgs) -> Result<bool> {
     let hs = resolve(&a.common).await?;
+    check_policy(&a.common, None, "sse", &hs.url).await?;
     let mut stream = SseStream::new(
         &hs.url,
         SseOptions {
