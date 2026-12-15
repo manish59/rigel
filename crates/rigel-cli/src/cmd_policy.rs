@@ -203,8 +203,24 @@ pub async fn check_direct_connect(
 /// environment and no collection, so a rule scoped by `envs` or `collections` applies only
 /// when its globs match everything (`*`). `None` when no policy applies.
 fn direct_guard(opts: &PolicyOpts, dir: &Path) -> Result<Option<PolicyGuard>> {
+    scoped_guard(opts, dir, None, None)
+}
+
+/// [`direct_guard`] for a command that knows its environment and collection, so rules
+/// scoped to them apply as in `rigel run`.
+fn scoped_guard(
+    opts: &PolicyOpts,
+    dir: &Path,
+    env: Option<&str>,
+    collection: Option<&str>,
+) -> Result<Option<PolicyGuard>> {
     Ok(load(opts, dir)?.map(|policy| {
-        PolicyGuard::new(Arc::new(policy), None, None).approving_confirmations(opts.policy_approve)
+        PolicyGuard::new(
+            Arc::new(policy),
+            env.map(str::to_owned),
+            collection.map(str::to_owned),
+        )
+        .approving_confirmations(opts.policy_approve)
     }))
 }
 
@@ -237,8 +253,10 @@ pub async fn check_db_connect(
     dir: &Path,
     name: &str,
     spec: &rigel_db::config::ConnectionSpec,
+    env: Option<&str>,
+    collection: &str,
 ) -> Result<()> {
-    let Some(guard) = direct_guard(opts, dir)? else {
+    let Some(guard) = scoped_guard(opts, dir, env, Some(collection))? else {
         return Ok(());
     };
     let addrs = rigel_hubs::db::connection_addresses(spec)

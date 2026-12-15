@@ -150,6 +150,45 @@ fn db_address_rules_judge_only_the_tunnel_host_through_ssh() {
 }
 
 #[test]
+fn db_applies_rules_scoped_to_its_environment_and_collection() {
+    // As `rigel run`: a rule for one environment or collection applies to `rigel db` in it.
+    let dir = tempfile::tempdir().unwrap();
+    let c = db_project(
+        dir.path(),
+        "pg",
+        "kind = \"postgres\"\nhost = \"db.blocked.invalid\"\nuser = \"u\"\n",
+    );
+    std::fs::create_dir_all(dir.path().join("environments")).unwrap();
+    std::fs::write(
+        dir.path().join("environments/prod.toml"),
+        "name = \"prod\"\n",
+    )
+    .unwrap();
+    for (scope, args) in [
+        ("envs = [\"prod\"]", &["-e", "prod"][..]),
+        ("collections = [\"t\"]", &[][..]),
+    ] {
+        let policy = write_policy(
+            dir.path(),
+            &format!(
+                "version = 1\n[[rule]]\nid = \"scoped\"\n{scope}\ndeny_hosts = [\"db.blocked.invalid\"]\n"
+            ),
+        );
+        let o = rigel_in(dir.path())
+            .args(["db", "query", &c, "pg", "--sql", "SELECT 1"])
+            .args(args)
+            .env("RIGEL_POLICY", &policy)
+            .output()
+            .unwrap();
+        assert_refused(
+            &o,
+            "connection `pg` to db.blocked.invalid:5432 refused by policy",
+            "org/scoped",
+        );
+    }
+}
+
+#[test]
 fn db_follows_a_trusted_project_policy_file() {
     let dir = tempfile::tempdir().unwrap();
     let c = db_project(

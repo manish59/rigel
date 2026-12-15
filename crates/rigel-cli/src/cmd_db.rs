@@ -255,7 +255,15 @@ async fn open(
     let spec = config.resolve(&ctx)?;
     // The governance policy, as `rigel run` applies it to a connection (RIGEL-AUDIT-094):
     // every host the driver dials, before the password goes there.
-    crate::cmd_policy::check_db_connect(&c.policy, &c.collection, &c.connection, &spec).await?;
+    crate::cmd_policy::check_db_connect(
+        &c.policy,
+        &c.collection,
+        &c.connection,
+        &spec,
+        env_name.as_deref(),
+        &collection.meta.name,
+    )
+    .await?;
     let hook: Option<ConfirmHook> = confirm.then(|| {
         let h: ConfirmHook = Arc::new(prompt_confirm);
         h
