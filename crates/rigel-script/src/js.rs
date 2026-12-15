@@ -41,6 +41,41 @@ fn describe_value(v: &Value<'_>) -> String {
         .unwrap_or_else(|_| format!("{v:?}"))
 }
 
+/// What a request script may `require()`, for error messages.
+const REQUIRE_LIBS: &str = "lodash, moment, crypto-js, uuid, chai, ajv, tv4, xml2js, csv-parse, cheerio, atob, btoa, and your own ./lib/*.js files";
+
+/// Hint for a script that uses ES `import` or Python-style `import random`.
+fn import_hint() -> String {
+    format!(
+        "ES `import` is not supported in request scripts. Use require(), for example `const uuid = require('uuid')`. \
+         Available libraries: {REQUIRE_LIBS}. For random values use Math.random(), rigel.faker (rigel.faker.int(lo, hi), .string(n), .digits(n), .uuid(), .choice(list)) or {{$randomInt}} / {{$guid}} in request fields."
+    )
+}
+
+/// True when `code` has an `import` statement (not a dynamic `import(...)` call).
+fn has_import_statement(code: &str) -> bool {
+    code.lines().any(|l| {
+        let l = l.trim_start();
+        l.strip_prefix("import").is_some_and(|rest| {
+            rest.starts_with(|c: char| {
+                c.is_whitespace() || c == '{' || c == '*' || c == '"' || c == '\''
+            })
+        })
+    })
+}
+
+/// Add the import hint to a script error caused by `import` (a syntax error
+/// or a failed dynamic `import()`).
+fn explain_error(code: &str, msg: String) -> String {
+    let load_failure = msg.contains("could not load module") && code.contains("import(");
+    let syntax = msg.starts_with("SyntaxError") && has_import_statement(code);
+    if load_failure || syntax {
+        format!("{msg}. {}", import_hint())
+    } else {
+        msg
+    }
+}
+
 fn describe(ctx: &Ctx<'_>, err: rquickjs::Error) -> String {
     match err {
         rquickjs::Error::Exception => describe_value(&ctx.catch()),
@@ -148,12 +183,12 @@ impl ScriptEngine for QuickJsEngine {
                         top_level = Some(p);
                         None
                     }
-                    Err(e) => Some(describe(&ctx, e)),
+                    Err(e) => Some(explain_error(code, describe(&ctx, e))),
                 }
             } else {
                 match ctx.eval::<(), _>(code) {
                     Ok(()) => None,
-                    Err(e) => Some(describe(&ctx, e)),
+                    Err(e) => Some(explain_error(code, describe(&ctx, e))),
                 }
             };
             // Always drain the whole queue (even after a throw) so no job can
@@ -182,7 +217,7 @@ impl ScriptEngine for QuickJsEngine {
             {
                 error = match p.result::<Value>() {
                     Some(Ok(_)) => None,
-                    Some(Err(e)) => Some(describe(&ctx, e)),
+                    Some(Err(e)) => Some(explain_error(code, describe(&ctx, e))),
                     None => Some("top-level await never finished".to_owned()),
                 };
             }
@@ -640,6 +675,24 @@ mod tests {
 
     fn run(code: &str, input: &ScriptInput) -> ScriptOutput {
         QuickJsEngine.run(code, input, &Limits::default()).unwrap()
+    }
+
+    #[test]
+    fn require_libs_text_names_every_library() {
+        for lib in LIBS
+            .iter()
+            .flat_map(|l| l.names)
+            .filter(|n| !n.starts_with("rigel:"))
+        {
+            let short = lib.split('/').next().unwrap_or(lib);
+            assert!(
+                REQUIRE_LIBS.contains(short),
+                "{short} missing from REQUIRE_LIBS"
+            );
+        }
+        assert!(has_import_statement("import x from 'y'"));
+        assert!(!has_import_statement("await import('x')"));
+        assert!(!has_import_statement("const importer = 1;"));
     }
 
     #[test]
