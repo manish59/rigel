@@ -32,9 +32,10 @@ pub async fn client(
     let configured = brokers(&profile.brokers);
     profile.brokers = aliases.map_list(&profile.brokers).0;
     let dialed = brokers(&profile.brokers);
-    // The policy's host rules apply to the brokers, as to a send (RIGEL-AUDIT-080), and its
-    // address rules to what is dialed after aliases (RIGEL-AUDIT-081).
-    crate::panels::safety::connect::check("kafka", &dialed)?;
+    // The policy's host rules apply to the configured brokers, before aliases, as in the
+    // hubs (RIGEL-AUDIT-080), and its address rules to what is dialed after them
+    // (RIGEL-AUDIT-081).
+    crate::panels::safety::connect::check("kafka", &configured)?;
     crate::panels::safety::connect::check_dialed("kafka", &configured, dialed, aliases).await?;
     let trust = ProfileTrust {
         allow_token_command: trusted,
@@ -191,5 +192,23 @@ mod tests {
             Ok(_) => panic!("built a client for an aliased private broker"),
         };
         assert!(e.contains("broker.example:1 refused by policy"), "{e}");
+    }
+
+    /// Host-name rules judge the configured brokers, before `[hosts]` aliases, like the hubs:
+    /// an alias must not turn a denied name into an address the rule does not name.
+    #[tokio::test]
+    async fn name_rules_judge_the_configured_brokers() {
+        use crate::panels::safety::connect::tests::address_rules;
+        let _ws = address_rules("deny_hosts = [\"broker.example\"]\n");
+        let mut hosts = std::collections::BTreeMap::new();
+        hosts.insert("broker.example".to_owned(), "127.0.0.1".parse().unwrap());
+        let aliases = rigel_model::hosts::HostAliases::new(&hosts);
+        let t: toml::Table = "brokers = \"broker.example:1\"\n".parse().unwrap();
+        let profile = rigel_stream::config::KafkaProfile::from_table(&t).unwrap();
+        let e = match super::client(profile, true, &aliases).await {
+            Err(e) => e,
+            Ok(_) => panic!("an alias got a denied broker name past the policy"),
+        };
+        assert!(e.contains("broker.example"), "{e}");
     }
 }
