@@ -51,10 +51,21 @@ pub fn wheel_horizontal(dx: f32, dy: f32, shift: bool) -> Option<f32> {
     if dx.abs() > WHEEL_DEADZONE && dx.abs() >= dy.abs() {
         return Some(dx);
     }
+    // Platforms normally deliver Shift+wheel as a sideways delta already (handled above); this
+    // is a harmless fallback for any that keep it vertical.
     if shift && dy.abs() > WHEEL_DEADZONE && dx.abs() < dy.abs() {
         return Some(dy);
     }
     None
+}
+
+/// Makes a uniform list scroll only on its own (vertical) axis. Without this gpui turns a
+/// sideways-only wheel delta (a trackpad swipe, or Shift+wheel, which platforms deliver as
+/// sideways) into a vertical scroll, so the text would move both ways at once.
+pub fn vertical_only(mut list: gpui::UniformList) -> gpui::UniformList {
+    use gpui::Styled as _;
+    list.style().restrict_scroll_to_axis = Some(true);
+    list
 }
 
 /// The horizontal offset after scrolling by `amount`, kept in `0..=max` (and finite).
@@ -115,6 +126,14 @@ mod tests {
         assert_eq!(wheel_horizontal(f32::NAN, 3.0, true), None);
         // macOS already turns Shift+wheel into a horizontal delta.
         assert_eq!(wheel_horizontal(-9.0, 0.0, true), Some(-9.0));
+    }
+
+    #[test]
+    fn lists_are_locked_to_their_axis() {
+        use gpui::Styled as _;
+        let list = gpui::uniform_list("t", 3, |_, _, _| Vec::<gpui::Div>::new());
+        let mut list = vertical_only(list);
+        assert_eq!(list.style().restrict_scroll_to_axis, Some(true));
     }
 
     #[test]

@@ -771,6 +771,7 @@ impl Render for Viewer {
         )
         .track_scroll(self.scroll.clone())
         .size_full();
+        let list = scrollmath::vertical_only(list);
 
         let area = self.area.clone();
         let h_thumb = {
