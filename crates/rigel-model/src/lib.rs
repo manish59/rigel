@@ -1061,6 +1061,16 @@ impl Request {
         (!u.is_empty()).then_some(u)
     }
 
+    /// Whether this item connects without checking TLS certificates: a realtime or gRPC
+    /// item with `insecure = true` (for the policy's `forbid_insecure_tls`, RIGEL-AUDIT-099).
+    pub fn skips_tls_verification(&self) -> bool {
+        match self.kind {
+            k if k.is_realtime() => self.websocket.as_ref().is_some_and(|w| w.insecure),
+            RequestKind::Grpc => self.grpc.as_ref().is_some_and(|g| g.insecure),
+            _ => false,
+        }
+    }
+
     /// The address to show for this request: the URL, or the kind's target.
     pub fn target(&self) -> String {
         match self.kind {

@@ -179,12 +179,15 @@ pub fn guard(
 /// keys (`url`, `brokers`, `servers`, `endpoint`, `address`); `name` is the saved connection
 /// or request the command uses, else `kind`. The policy loads as for `rigel run`, `dir`
 /// being where a trusted `.rigel/policy.toml` is looked for. No policy: nothing is checked.
+/// `verify_tls` is false when the client skips certificate checks (`--insecure`), so
+/// `forbid_insecure_tls` applies (RIGEL-AUDIT-099).
 pub async fn check_direct_connect(
     opts: &PolicyOpts,
     dir: &Path,
     name: &str,
     kind: &str,
     values: &[(&str, Vec<String>)],
+    verify_tls: bool,
 ) -> Result<()> {
     let Some(guard) = direct_guard(opts, dir)? else {
         return Ok(());
@@ -196,6 +199,10 @@ pub async fn check_direct_connect(
     }
     let addrs = rigel_hubs::endpoints::addresses(kind, &t);
     rigel_hubs::endpoints::check_connect(Some(&guard), name, &addrs).map_err(PolicyViolation)?;
+    if !verify_tls {
+        rigel_hubs::endpoints::check_insecure_tls(Some(&guard), name, &addrs)
+            .map_err(PolicyViolation)?;
+    }
     check_addresses(&guard, name, &addrs, addrs.clone()).await
 }
 
@@ -262,6 +269,11 @@ pub async fn check_db_connect(
     let addrs = rigel_hubs::db::connection_addresses(spec)
         .map_err(|e| anyhow::anyhow!("database connection `{name}`: {e}"))?;
     rigel_hubs::endpoints::check_connect(Some(&guard), name, &addrs).map_err(PolicyViolation)?;
+    if spec.skips_tls_verification() {
+        // Certificate checks off: `forbid_insecure_tls` applies (RIGEL-AUDIT-099).
+        rigel_hubs::endpoints::check_insecure_tls(Some(&guard), name, &addrs)
+            .map_err(PolicyViolation)?;
+    }
     let dialed = match &spec.ssh {
         Some(ssh) => vec![(ssh.host.clone(), ssh.port)],
         None => addrs.clone(),

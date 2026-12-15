@@ -295,6 +295,13 @@ async fn publish_kind(
             g.check_op("publish", &url)
                 .map_err(|e| anyhow!("publish refused by policy: {e}"))?;
         }
+        // A Kafka profile with certificate checks off: `forbid_insecure_tls` (RIGEL-AUDIT-099).
+        if kind == "kafka" && kafka_profile_with(t, root, interp, env)?.weakens_tls() {
+            for url in endpoints(kind, target, t, root, interp, env)? {
+                g.check_op("connect-insecure", &url)
+                    .map_err(|e| anyhow!("publish refused by policy: {e}"))?;
+            }
+        }
     }
     match kind {
         "kafka" => kafka(target, t, root, p, interp, env, lease).await,

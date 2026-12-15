@@ -711,6 +711,14 @@ impl DbHub {
         let addrs = connection_addresses(&spec)
             .map_err(|e| format!("database connection `{name}`: {e}"))?;
         crate::endpoints::check_connect(self.guard.get().map(|g| g.as_ref()), name, &addrs)?;
+        if spec.skips_tls_verification() {
+            // Certificate checks off: `forbid_insecure_tls` applies (RIGEL-AUDIT-099).
+            crate::endpoints::check_insecure_tls(
+                self.guard.get().map(|g| g.as_ref()),
+                name,
+                &addrs,
+            )?;
+        }
         apply_spec_aliases(&mut spec, &aliases);
         // The address rules judge what the driver will dial: after aliases, resolved
         // (RIGEL-AUDIT-081). Through an SSH tunnel only the tunnel's host is dialed here.
@@ -1431,6 +1439,26 @@ mod tests {
         )));
         hub.open("d").await.unwrap();
         assert_eq!(rig.connects(), 1);
+    }
+
+    /// RIGEL-AUDIT-099: a connection with `tls.verify = "none"` or `"ca"` asks the guard's
+    /// `forbid_insecure_tls` before connecting; full verification does not.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn connections_without_full_certificate_checks_ask_the_guard() {
+        for (verify, refused) in [("none", true), ("ca", true), ("full", false)] {
+            let rig = Rig::new(&format!(
+                "kind = \"postgres\"\nhost = \"db.example\"\n[tls]\nverify = \"{verify}\"\n"
+            ));
+            let hub = rig.hub(None, Default::default());
+            hub.set_guard(Arc::new(crate::messages::connection_tests::NoInsecureTls));
+            match hub.open("d").await {
+                Err(e) => {
+                    assert!(refused && e.contains("verify_tls = false"), "{verify}: {e}");
+                    assert_eq!(rig.connects(), 0, "{verify}: refused before connecting");
+                }
+                Ok(_) => assert!(!refused, "{verify}: connected"),
+            }
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

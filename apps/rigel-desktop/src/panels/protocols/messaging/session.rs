@@ -128,6 +128,10 @@ async fn form_addresses(form: &Form) -> Result<Vec<(String, u16)>, String> {
 /// its address rules on what the client dials (RIGEL-AUDIT-081; no `[hosts]` aliases here).
 pub(crate) async fn check_form(form: &Form) -> Result<(), String> {
     let addrs = form_addresses(form).await?;
+    if form.insecure {
+        // Certificate checks off: `forbid_insecure_tls` applies (RIGEL-AUDIT-099).
+        crate::panels::safety::connect::check_insecure(form.source.name(), &addrs)?;
+    }
     crate::panels::safety::connect::check_resolved(form.source.name(), &addrs).await
 }
 
@@ -749,6 +753,26 @@ mod tests {
         f.secret = "token".into();
         let a = form_addresses(&f).await.unwrap();
         assert_eq!(a, vec![("pubsub.googleapis.com".to_owned(), 443)]);
+    }
+
+    /// RIGEL-AUDIT-099: a broker window with certificate checks off is refused by
+    /// `forbid_insecure_tls` before it connects; with checks on that rule does not refuse.
+    #[tokio::test]
+    async fn insecure_broker_windows_follow_forbid_insecure_tls() {
+        let _ws =
+            crate::panels::safety::connect::tests::address_rules("forbid_insecure_tls = true\n");
+        for source in [Source::Mqtt, Source::Amqp, Source::Nats, Source::Redis] {
+            let mut f = Form::new(source);
+            f.addr = "127.0.0.1:1".into();
+            f.tls = true;
+            f.insecure = true;
+            let e = check_form(&f).await.expect_err("insecure allowed");
+            assert!(e.contains("verify_tls = false is forbidden"), "{e}");
+            f.insecure = false;
+            if let Err(e) = check_form(&f).await {
+                assert!(!e.contains("refused by policy"), "checked TLS refused: {e}");
+            }
+        }
     }
 
     #[test]

@@ -869,3 +869,21 @@ fn project_dir() -> tempfile::TempDir {
     .unwrap();
     dir
 }
+
+/// RIGEL-AUDIT-099: `connect-insecure` asks only about `forbid_insecure_tls`; a guard that
+/// knows only `check` allows it instead of judging it as a method named CONNECT-INSECURE
+/// (the host was judged by the op before it). Other ops still reach `check`.
+#[test]
+fn connect_insecure_is_never_judged_as_a_method() {
+    use rigel_engine::single::SendGuard as _;
+    assert!(
+        DenyAll
+            .check_op("connect-insecure", "wss://a.test:443/")
+            .is_ok()
+    );
+    assert!(
+        DenyAll
+            .check_op("item:websocket", "wss://a.test:443/")
+            .is_err()
+    );
+}

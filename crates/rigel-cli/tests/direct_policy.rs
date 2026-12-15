@@ -443,3 +443,91 @@ fn forbid_insecure_tls_refuses_skipped_certificate_checks() {
         .unwrap();
     assert!(!all(&o).contains("refused by policy"), "{}", all(&o));
 }
+
+/// RIGEL-AUDIT-099: saved WebSocket and gRPC items with `insecure = true`, run by
+/// `rigel run`, are refused by `forbid_insecure_tls` before they connect; the same items
+/// with certificate checks on are not refused by that rule.
+#[test]
+fn saved_insecure_items_follow_forbid_insecure_tls() {
+    let dir = tempfile::tempdir().unwrap();
+    let coll = dir.path().join("c");
+    std::fs::create_dir_all(&coll).unwrap();
+    std::fs::write(coll.join("rigel.toml"), "name = \"c\"\n").unwrap();
+    std::fs::write(dir.path().join("rigel-project.toml"), "name = \"p\"\n").unwrap();
+    let policy = write_policy(
+        dir.path(),
+        "version = 1\n[[rule]]\nid = \"tls\"\nforbid_insecure_tls = true\n",
+    );
+    let items = [
+        (
+            "ws",
+            "kind = \"websocket\"\n[websocket]\nurl = \"wss://ws.blocked.invalid/\"\n",
+        ),
+        (
+            "grpc",
+            "kind = \"grpc\"\n[grpc]\ntarget = \"grpc.blocked.invalid:443\"\ntls = true\nservice = \"a.B\"\nmethod = \"C\"\n",
+        ),
+    ];
+    for (name, body) in items {
+        let file = coll.join(format!("{name}.req.toml"));
+        for insecure in [true, false] {
+            // `insecure` goes in the kind's table, right after its header.
+            let table = if name == "ws" {
+                "[websocket]\n"
+            } else {
+                "[grpc]\n"
+            };
+            let body = if insecure {
+                body.replacen(table, &format!("{table}insecure = true\n"), 1)
+            } else {
+                body.to_owned()
+            };
+            let text = format!("name = \"{name}\"\n{body}");
+            std::fs::write(&file, &text).unwrap();
+            let o = rigel_in(dir.path())
+                .args(["run", coll.to_str().unwrap(), "--policy", &policy])
+                .output()
+                .unwrap();
+            let out = all(&o);
+            assert_eq!(
+                out.contains("verify_tls = false is forbidden"),
+                insecure,
+                "{name} insecure={insecure}:\n{text}\n{out}"
+            );
+            std::fs::remove_file(&file).unwrap();
+        }
+    }
+}
+
+/// RIGEL-AUDIT-099: `rigel db` on a connection with `tls.verify = "none"` or `"ca"` is
+/// refused by `forbid_insecure_tls` before it connects; full verification is not.
+#[test]
+fn db_without_full_certificate_checks_follows_forbid_insecure_tls() {
+    let policy_text = "version = 1\n[[rule]]\nid = \"tls\"\nforbid_insecure_tls = true\n";
+    for (verify, refused) in [("none", true), ("ca", true), ("full", false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let c = db_project(
+            dir.path(),
+            "orders",
+            &format!(
+                "kind = \"postgres\"\nhost = \"pg.blocked.invalid\"\nport = 5433\nuser = \"u\"\n\
+                 [tls]\nverify = \"{verify}\"\n"
+            ),
+        );
+        let policy = write_policy(dir.path(), policy_text);
+        let o = rigel_in(dir.path())
+            .args(["db", "query", &c, "orders", "--sql", "SELECT 1"])
+            .args(["--policy", &policy])
+            .output()
+            .unwrap();
+        if refused {
+            assert_refused(&o, "connection `orders`", "verify_tls = false is forbidden");
+        } else {
+            assert!(
+                !all(&o).contains("refused by policy"),
+                "{verify}: {}",
+                all(&o)
+            );
+        }
+    }
+}

@@ -43,9 +43,17 @@ async fn check_policy(
     policy: &crate::cmd_policy::PolicyOpts,
     kind: &str,
     values: &[(&str, Vec<String>)],
+    verify_tls: bool,
 ) -> Result<()> {
-    crate::cmd_policy::check_direct_connect(policy, std::path::Path::new("."), kind, kind, values)
-        .await
+    crate::cmd_policy::check_direct_connect(
+        policy,
+        std::path::Path::new("."),
+        kind,
+        kind,
+        values,
+        verify_tls,
+    )
+    .await
 }
 
 /// Print `data` as the `--json` envelope or as pretty JSON.
@@ -290,7 +298,7 @@ pub async fn redis(args: RedisArgs, json: bool) -> Result<bool> {
     let sentinels = cfg.sentinel.as_ref().map(|s| s.addrs.clone());
     let mut values = vec![("url", vec![cfg.url.clone()])];
     values.extend(sentinels.map(|a| ("address", a)));
-    check_policy(&args.policy, "redis", &values).await?;
+    check_policy(&args.policy, "redis", &values, !args.insecure).await?;
     let c = RedisClient::connect(&cfg).await?;
     match args.command {
         RedisCommand::Cmd { args } => out(
@@ -450,7 +458,7 @@ pub async fn sqs(args: SqsArgs, json: bool) -> Result<bool> {
         c = c.endpoint(e.clone());
     }
     let endpoint = vec![c.endpoint_url().to_owned()];
-    check_policy(&args.policy, "sqs", &[("endpoint", endpoint)]).await?;
+    check_policy(&args.policy, "sqs", &[("endpoint", endpoint)], true).await?;
     match args.command {
         SqsCommand::Send {
             queue_url,
@@ -536,7 +544,7 @@ pub async fn sns(args: SnsArgs, json: bool) -> Result<bool> {
         c = c.endpoint(e.clone());
     }
     let endpoint = vec![c.endpoint_url().to_owned()];
-    check_policy(&args.policy, "sns", &[("endpoint", endpoint)]).await?;
+    check_policy(&args.policy, "sns", &[("endpoint", endpoint)], true).await?;
     let SnsCommand::Publish {
         topic_arn,
         message,
@@ -649,7 +657,7 @@ pub async fn pubsub(args: PubsubArgs, json: bool) -> Result<bool> {
         c = c.endpoint(format!("http://{h}"));
     }
     let endpoint = vec![c.endpoint_url().to_owned()];
-    check_policy(&args.policy, "pubsub", &[("endpoint", endpoint)]).await?;
+    check_policy(&args.policy, "pubsub", &[("endpoint", endpoint)], true).await?;
     match args.command {
         PubsubCommand::Publish {
             topic,
@@ -754,7 +762,7 @@ pub async fn servicebus(args: ServicebusArgs, json: bool) -> Result<bool> {
         cfg = cfg.with_endpoint(e);
     }
     let endpoint = vec![cfg.endpoint.clone()];
-    check_policy(&args.policy, "servicebus", &[("endpoint", endpoint)]).await?;
+    check_policy(&args.policy, "servicebus", &[("endpoint", endpoint)], true).await?;
     let c = ServiceBusClient::new(cfg)?;
     match args.command {
         ServicebusCommand::Send {

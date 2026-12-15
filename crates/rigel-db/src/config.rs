@@ -419,6 +419,15 @@ pub struct ConnectionSpec {
 }
 
 impl ConnectionSpec {
+    /// Whether the connection uses TLS without checking the server certificate fully
+    /// (`tls.verify = "none"` or `"ca"`, which skips the host name), for the policy's
+    /// `forbid_insecure_tls` (RIGEL-AUDIT-099).
+    pub fn skips_tls_verification(&self) -> bool {
+        self.tls
+            .as_ref()
+            .is_some_and(|t| matches!(t.verify, TlsVerify::None | TlsVerify::Ca))
+    }
+
     /// A spec with only a kind (tests, programmatic use).
     pub fn new(kind: impl Into<String>) -> Self {
         let c = ConnectionConfig::new(kind);
