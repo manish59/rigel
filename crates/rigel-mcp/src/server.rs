@@ -4767,7 +4767,7 @@ impl ServerHandler for RigelMcp {
              write_rigel_tests), call project_overview, then create_item or create_cross_test \
              (HTTP -> database -> Kafka/Redis steps passing values), validate, and run. The user \
              sees and edits the files in the Rigel app. Credentials are applied inside Rigel and \
-             never shown; refer to variables as {{name}} and never write secret values. Calls are \
+             known secret values are masked in results; refer to variables as {{name}} and never write secret values. Calls are \
              subject to the user's agent policy and are logged. Validation protocols (GxP / SOX): \
              call the tool validation_guide (also a prompt and a resource), then list_requirements, add_requirement, \
              create_test_case, traceability; a person reviews the files in a pull request and \

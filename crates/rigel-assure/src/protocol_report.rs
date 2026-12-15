@@ -319,7 +319,7 @@ pub(crate) fn render(ev: &Evidence, evidence_sha: &str) -> String {
         if let Some(m) = &s.manual {
             let _ = write!(
                 actual,
-                "<div>Signed by {} at {} (UTC)</div>",
+                "<div>Recorded by {} (name as typed; not an electronic signature) at {} (UTC)</div>",
                 esc(&m.tester),
                 esc(&m.at)
             );
