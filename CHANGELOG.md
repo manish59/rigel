@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Desktop: no more crash ("min > max, or either was NaN") when the editor or response viewer
+  is shorter than 28 px or has no content size yet (#26, #29). Scroll thumb sizing is one
+  shared, panic-free helper.
+- Desktop: in the body editor and response viewer a sideways wheel or trackpad swipe now
+  scrolls only sideways instead of also moving the text up or down, and the scroll is no
+  longer passed on to the parent (#27).
+
 ## [0.9.0-beta.3] - 2026-12-14
 
 ### Added

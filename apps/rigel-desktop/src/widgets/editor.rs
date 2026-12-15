@@ -35,6 +35,7 @@ use super::diagnostics::{Diag, from_format_error};
 use super::editor_model::{Cmd, EditorModel, FindOptionsState, LineSpan, Mods, key_command};
 use crate::theme::{Palette, editor_px, font, pal, s};
 use crate::ui::icon_btn;
+use crate::widgets::scroll as scrollmath;
 
 actions!(
     rigel_editor,
@@ -939,8 +940,8 @@ fn thumb_v(scroll: &UniformListScrollHandle, view: f32, p: Palette) -> Option<Di
     if view <= 0.0 || content <= view {
         return None;
     }
-    let h = (view / content * view).clamp(28.0, view);
-    let y = (-scroll.offset().y.as_f32() / (content - view)).clamp(0.0, 1.0) * (view - h);
+    let h = scrollmath::thumb_len(view, content, 28.0);
+    let y = scrollmath::thumb_offset(-scroll.offset().y.as_f32(), content - view, view, h);
     Some(
         div()
             .absolute()
@@ -1010,16 +1011,21 @@ impl Render for CodeEditor {
         )
         .track_scroll(self.scroll.clone())
         .size_full();
+        let list = scrollmath::vertical_only(list);
 
         let area = self.area.clone();
         let h_thumb = {
             let view_w = area_w - self.gutter;
             let content_w = self.model.max_line_chars() as f32 * self.cw;
             (content_w > view_w && view_w > 0.0).then(|| {
-                let w = (view_w / content_w * view_w).clamp(28.0, view_w);
+                let w = scrollmath::thumb_len(view_w, content_w, 28.0);
                 let x = self.gutter
-                    + (self.h_off / (content_w - view_w + 24.0).max(1.0)).clamp(0.0, 1.0)
-                        * (view_w - w);
+                    + scrollmath::thumb_offset(
+                        self.h_off,
+                        (content_w - view_w + 24.0).max(1.0),
+                        view_w,
+                        w,
+                    );
                 div()
                     .absolute()
                     .bottom(px(3.))
@@ -1257,10 +1263,15 @@ impl Render for CodeEditor {
                             return;
                         }
                         this.zoom_accum = 0.0;
-                        let dx = d.x.as_f32();
-                        if dx.abs() > 0.5 && dx.abs() >= d.y.as_f32().abs() {
-                            this.h_off = (this.h_off - dx).clamp(0.0, this.max_h_off());
+                        if let Some(amount) = scrollmath::wheel_horizontal(
+                            d.x.as_f32(),
+                            d.y.as_f32(),
+                            e.modifiers.shift,
+                        ) {
+                            this.h_off =
+                                scrollmath::scrolled_h_off(this.h_off, amount, this.max_h_off());
                             cx.notify();
+                            cx.stop_propagation();
                         }
                     }))
                     .child(

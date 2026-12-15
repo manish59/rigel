@@ -11,4 +11,5 @@ pub mod errors;
 #[allow(dead_code)]
 pub mod file_pick;
 pub mod form_values;
+pub mod scroll;
 pub mod var_complete;
