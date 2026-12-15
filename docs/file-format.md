@@ -377,6 +377,8 @@ one script may use both. Write `rigel.` in new tests. Exporting to Postman rewri
 itself (`rigel.send("users/get")`); in a `rigel test` file `rigel.request(...)` also sends an
 ad-hoc request.
 
+Scripts are not ES modules: never write `import` (`import random` fails). In JavaScript use `require()` with lodash, moment, crypto-js, uuid, chai, ajv, tv4, xml2js, csv-parse or cheerio. For random data use `Math.random()` or `rigel.faker`, or `{{$randomInt}}` / `{{$guid}}` in request fields.
+
 Python API (JavaScript has the same in camelCase, with `await` for `rigel.db` and `rigel.messages`):
 
 | Call | What it does |
@@ -391,7 +393,7 @@ Python API (JavaScript has the same in camelCase, with `await` for `rigel.db` an
 | `rigel.messages.listen(source)` | Start buffering a source now (call before the trigger). |
 | `rigel.messages.wait_for(source=..., match={...}, timeout=10000, profile="events")` | Wait for a matching message; `match` keys: `key`, `body_contains`, `json: {"path": "$.x", "value": ...}`, `header`. Returns `{key, body, json, headers}`. |
 | `rigel.eventually(fn, timeout=5000, interval=250)` | Retry `fn` until it stops raising. |
-| `rigel.faker.email()`, `.uuid()`, `.name()`, `.int(lo, hi)`, `.word()` | Seeded fake data. |
+| `rigel.faker.email()`, `.uuid()`, `.name()`, `.int(lo, hi)`, `.word()`, `.digits(n)`, `.string(n)`, `.choice(list)` | Seeded fake data (`.digits(12)` makes a numeric code, `.string(8)` an alphanumeric one). |
 | `rigel.run.email("buyer")` | An address unique to this run. |
 | `print(...)` | Script output (shown in the app and in `run` results). |
 

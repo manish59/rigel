@@ -712,7 +712,7 @@ const finish = (function () {
     const hit = libCache[key];
     if (hit) return hit.exports;
     const fn = nativeLib(key);
-    if (!fn) throw new Error(`module '${name}' is not available in Rigel's script sandbox`);
+    if (!fn) throw new Error(`module '${name}' is not available in Rigel's script sandbox. Available libraries: lodash, moment, crypto-js, uuid, chai, ajv, tv4, xml2js, csv-parse, cheerio, atob, btoa, and your own ./lib/*.js files. For random values use Math.random(), rigel.faker (rigel.faker.int(lo, hi), .string(n), .digits(n), .uuid(), .choice(list)) or {{$randomInt}} / {{$guid}} in request fields.`);
     const m = { exports: {} };
     libCache[key] = m;
     try {

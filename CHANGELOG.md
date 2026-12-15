@@ -13,6 +13,7 @@ All notable changes to this project are documented here. The format follows
 - Desktop: in the body editor and response viewer a sideways wheel or trackpad swipe now
   scrolls only sideways instead of also moving the text up or down, and the scroll is no
   longer passed on to the parent (#27).
+- Scripts: a script that uses ES `import` (for example `import random from "random"`) or `require()`s a library that is not bundled now fails with a message that says ES `import` is not supported, lists the libraries `require()` accepts and points to `Math.random()`, `rigel.faker` and the `{{$randomInt}}` / `{{$guid}}` variables (issue #28).
 
 ## [0.9.0-beta.3] - 2026-12-14
 
