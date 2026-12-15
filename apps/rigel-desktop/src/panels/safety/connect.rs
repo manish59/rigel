@@ -1,5 +1,6 @@
 //! The policy check before the desktop's own tools (Database window, messaging and Kafka
-//! panels) open a connection: the same host rules as a send (RIGEL-AUDIT-080).
+//! panels, gRPC and realtime windows) open a connection: the same host rules as a send
+//! (RIGEL-AUDIT-080, RIGEL-AUDIT-095).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -96,6 +97,27 @@ pub async fn check_dialed_in(
         .await
 }
 
+/// The `host:port` a URL dials (`ws`, `wss`, `http`, `https`; the scheme's port when none is
+/// given). A URL with no readable host yields a placeholder under `.invalid` that no host
+/// rule allows and that never resolves, so it fails closed under a policy.
+pub fn url_address(url: &str) -> (String, u16) {
+    url::Url::parse(url.trim())
+        .ok()
+        .and_then(|u| {
+            let host = u.host_str()?.trim_matches(['[', ']']).to_owned();
+            Some((host, u.port_or_known_default()?))
+        })
+        .filter(|(h, _)| !h.is_empty())
+        .unwrap_or_else(|| ("unreadable-address.invalid".to_owned(), 1))
+}
+
+/// [`check_resolved`] for a URL-addressed connection `name` (WebSocket, Socket.IO, SSE,
+/// GraphQL-WS, gRPC): its host and the address it dials (these windows apply no `[hosts]`
+/// aliases or proxy), on the runtime (RIGEL-AUDIT-095).
+pub async fn check_url(name: &str, url: &str) -> Result<(), String> {
+    check_resolved(name, &[url_address(url)]).await
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -121,6 +143,20 @@ pub(crate) mod tests {
         // A broken policy stops the connection.
         std::fs::write(d.path().join(".rigel/policy.toml"), "nope [").unwrap();
         assert!(check_in(d.path(), true, "orders-db", &evil).is_err());
+    }
+
+    /// RIGEL-AUDIT-095: the address a realtime or gRPC URL dials.
+    #[test]
+    fn url_addresses() {
+        let a = |u: &str| url_address(u);
+        assert_eq!(a("ws://h.example/x"), ("h.example".into(), 80));
+        assert_eq!(a("wss://h.example/x"), ("h.example".into(), 443));
+        assert_eq!(a("https://[::1]:50051"), ("::1".into(), 50051));
+        assert_eq!(
+            a("http://h.example:3000/socket.io"),
+            ("h.example".into(), 3000)
+        );
+        assert_eq!(a("not a url"), ("unreadable-address.invalid".into(), 1));
     }
 
     /// A workspace whose policy denies `evil.example`, active on this thread.
