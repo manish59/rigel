@@ -268,7 +268,8 @@ of a collection also shows `<project> / <env>` on the status line and in `data.s
 
 `rigel mqtt`, `amqp`, `nats`, `kafka`, `redis`, `sqs`, `sns`, `pubsub` and `servicebus`
 follow the governance policy ([policy.md](policy.md)) the way `rigel run` does for a
-connection: `--policy FILE` (anywhere on the line), `RIGEL_POLICY`, and the project's own
+connection: `--policy FILE` (anywhere on the line, except after `rigel redis cmd`, whose remaining
+words are the Redis command: put it before `cmd`), `RIGEL_POLICY`, and the project's own
 `.rigel/policy.toml` when trusted (`--trust-policy-files`, `RIGEL_TRUST_POLICY_FILES=1`).
 Before connecting, each host the client will dial (the broker, every `--server` / broker,
 Redis sentinels, the Schema Registry, the cloud endpoint, default ones included) is
