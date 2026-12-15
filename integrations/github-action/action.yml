@@ -10,7 +10,7 @@ inputs:
     description: Path to the collection directory (contains rigel.toml).
     default: "."
   version:
-    description: Rigel release version to install (for example 0.1.0), without the leading v.
+    description: Rigel release version to install (for example 0.9.0-beta.3), without the leading v.
     required: true
   environment:
     description: Environment name or path to an environment file.
