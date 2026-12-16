@@ -16,8 +16,8 @@ network call is a daily update check, which you can turn off), no Electron, no p
 </p>
 
 > **Status: beta.** The latest published release is
-> [0.9.0-beta.3](https://github.com/manish59/rigel/releases/tag/v0.9.0-beta.3)
-> ([release notes](docs/release/0.9.0-beta.3.md)).
+> [0.9.0-beta.4](https://github.com/manish59/rigel/releases/tag/v0.9.0-beta.4)
+> ([release notes](docs/release/0.9.0-beta.4.md)).
 > The desktop app, CLI, importers and protocol clients work
 > and are tested (4,100+ tests on Windows, macOS and Linux, plus click-through UI tests). Expect rough edges and some
 > breaking changes before 1.0; please [report problems](https://github.com/manish59/rigel/issues)
@@ -88,7 +88,7 @@ This installs the desktop app and the `rigel` CLI for your user: `~/Applications
 `%LOCALAPPDATA%\Programs\Rigel` plus a Start menu entry and your `PATH` on Windows. Every
 download is checked against the release's `SHA256SUMS` first (a mismatch stops the install).
 Files fetched by the script are not quarantined, so the unsigned beta opens without a
-Gatekeeper or SmartScreen prompt. Options: `sh -s -- --version 0.9.0-beta.3`,
+Gatekeeper or SmartScreen prompt. Options: `sh -s -- --version 0.9.0-beta.4`,
 `--channel beta`, `--cli-only`, `--uninstall` (PowerShell: `-Version`, `-Channel`, `-CliOnly`,
 `-Uninstall`; or `RIGEL_VERSION` / `RIGEL_CHANNEL`). Details for Windows:
 [docs/install-windows.md](docs/install-windows.md).
