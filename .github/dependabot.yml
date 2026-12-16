@@ -12,3 +12,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # The ref of dtolnay/rust-toolchain IS the toolchain version: the MSRV job
+      # pins @1.97 on purpose, so a "bump" would silently change the MSRV check.
+      - dependency-name: dtolnay/rust-toolchain

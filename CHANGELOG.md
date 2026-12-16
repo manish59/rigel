@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0-beta.4] - 2026-12-16
+
 ### Fixed
 - Desktop: no more crash ("min > max, or either was NaN") when the editor or response viewer
   is shorter than 28 px or has no content size yet (#26, #29). Scroll thumb sizing is one
@@ -14,6 +16,13 @@ All notable changes to this project are documented here. The format follows
   scrolls only sideways instead of also moving the text up or down, and the scroll is no
   longer passed on to the parent (#27).
 - Scripts: a script that uses ES `import` (for example `import random from "random"`) or `require()`s a library that is not bundled now fails with a message that says ES `import` is not supported, lists the libraries `require()` accepts and points to `Math.random()`, `rigel.faker` and the `{{$randomInt}}` / `{{$guid}}` variables (issue #28).
+
+### Changed
+- Dependencies: quick-xml 0.42, sha2 0.11, base64 0.23, serde-saphyr 2, rustls, tokio, tonic,
+  rmcp and other minor and patch updates. The gRPC `--insecure` verifier now uses the
+  aws-lc-rs crypto provider, the same one as the rest of the TLS stack.
+- CI: updated GitHub Actions (checkout 7, upload-artifact 7, download-artifact 8,
+  attest-build-provenance 4). The Rust toolchain pin of the MSRV job stays at 1.97.
 
 ## [0.9.0-beta.3] - 2026-12-14
 
