@@ -422,7 +422,7 @@ jobs:
           echo "stable release: ${stable:-none}; pre-release: $pre"
       - name: Publish GitHub Release
         if: env.PUBLISH == 'true'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: v${{ env.VERSION }}
           name: Rigel ${{ env.VERSION }}
