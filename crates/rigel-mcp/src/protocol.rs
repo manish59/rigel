@@ -210,6 +210,20 @@ impl SendGuard for Both {
         }
     }
 
+    fn check_request(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[rigel_script::Header],
+        body: Option<&[u8]>,
+    ) -> Result<(), String> {
+        self.mcp.check_request(method, url, headers, body)?;
+        match &self.gov {
+            Some(g) => g.check_request(method, url, headers, body),
+            None => Ok(()),
+        }
+    }
+
     fn check_op(&self, op: &str, target: &str) -> Result<(), String> {
         self.mcp.check_op(op, target)?;
         // A database write names a connection, not a URL: only the agent guard judges it.

@@ -340,6 +340,8 @@ fn bracket(host: &str) -> String {
 struct CheckOut {
     file: String,
     rules: Vec<String>,
+    /// `[[read_requests]]` entry ids (ADR 0047).
+    read_requests: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -357,7 +359,15 @@ struct ExplainOut {
     blocked: usize,
     needs_confirmation: usize,
     findings: Vec<ExplainRow>,
+    /// Requests a `read_only` rule counts as reads despite their method, with the reason.
+    reads: Vec<ReadRow>,
     obligations: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct ReadRow {
+    request: String,
+    reason: String,
 }
 
 /// Dispatch `rigel policy ...`; `Ok(false)` means something would be blocked.
@@ -366,6 +376,7 @@ pub fn run(args: PolicyArgs, json: bool) -> Result<bool> {
         PolicyCommand::Check { file } => {
             let p = rigel_policy::load_file(&file, Level::Org)?;
             let ids: Vec<String> = p.rules().iter().map(|r| r.id.clone()).collect();
+            let reads: Vec<String> = p.read_requests().iter().map(|r| r.id.clone()).collect();
             if json {
                 json_out::emit(
                     "policy",
@@ -373,11 +384,22 @@ pub fn run(args: PolicyArgs, json: bool) -> Result<bool> {
                     &CheckOut {
                         file: file.display().to_string(),
                         rules: ids,
+                        read_requests: reads,
                     },
                     &[],
                 );
-            } else {
+            } else if reads.is_empty() {
                 println!("{}: ok ({} rule(s))", file.display(), ids.len());
+            } else {
+                println!(
+                    "{}: ok ({} rule(s), {} read request(s))",
+                    file.display(),
+                    ids.len(),
+                    reads.len()
+                );
+                for r in p.read_requests() {
+                    println!("  read request {}: {}", r.id, r.describe());
+                }
             }
             Ok(true)
         }
@@ -407,6 +429,7 @@ pub fn run(args: PolicyArgs, json: bool) -> Result<bool> {
                 requests: facts,
             };
             let findings = policy.run_findings(&ctx);
+            let reads = policy.run_reads(&ctx);
             let blocked = findings
                 .iter()
                 .filter(|f| f.severity == Severity::Deny)
@@ -437,6 +460,13 @@ pub fn run(args: PolicyArgs, json: bool) -> Result<bool> {
                         blocked,
                         needs_confirmation: confirm,
                         findings: rows,
+                        reads: reads
+                            .iter()
+                            .map(|(request, reason)| ReadRow {
+                                request: request.clone(),
+                                reason: reason.clone(),
+                            })
+                            .collect(),
                         obligations: ob.rules.clone(),
                     },
                     &[],
@@ -466,6 +496,9 @@ pub fn run(args: PolicyArgs, json: bool) -> Result<bool> {
                 }
                 if findings.is_empty() {
                     println!("  nothing would be blocked");
+                }
+                for (r, why) in &reads {
+                    println!("  READ {r}: allowed as a read ({why})");
                 }
                 if let Some(t) = limits.max_timeout_ms {
                     println!("  limit: request timeout at most {t} ms");

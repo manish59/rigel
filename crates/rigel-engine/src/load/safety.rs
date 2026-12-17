@@ -131,6 +131,20 @@ impl SendGuard for HostGate {
         }
     }
 
+    fn check_request(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[rigel_script::Header],
+        body: Option<&[u8]>,
+    ) -> Result<(), String> {
+        self.gate(url)?;
+        match &self.inner {
+            Some(g) => g.check_request(method, url, headers, body),
+            None => Ok(()),
+        }
+    }
+
     fn check_op(&self, op: &str, target: &str) -> Result<(), String> {
         self.gate(target)?;
         match &self.inner {

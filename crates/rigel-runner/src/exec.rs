@@ -227,6 +227,7 @@ fn facts(
                         .as_ref()
                         .is_some_and(|n| n.proxy.mode == ProxyMode::Custom),
                 has_auth: !matches!(auth, rigel_model::Auth::None | rigel_model::Auth::Inherit),
+                content: rigel_policy::content_of(r, &vars),
             }
         })
         .collect()

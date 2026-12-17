@@ -147,8 +147,19 @@ message and Kafka publishes, e-mail, gRPC calls and WebSocket sends. This covers
   when approved, and database writes only when approved (the database hub asks the guard before
   each write). Anything else is refused and listed in `policy_denials`. A method-override
   header (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`) or a `_method` query
-  parameter counts as the method; a GraphQL request is a write only when its document has a
-  `mutation`.
+  parameter counts as the method.
+- A POST whose content is a read (ADR 0047) needs no approval, like a `GET`: a GraphQL query
+  (every operation in the document is a `query`; a `mutation` or `subscription` anywhere is a
+  write), or a SQL read sent to the Databricks, Snowflake, Athena or Redshift Data statement
+  API (the statement goes through the same classifier as database connections). The
+  classifiers are listed in [policy.md](policy.md#reads-sent-as-post). `run_request` and
+  `send_request` return the reason as `read_as` (`graphql:query`, `sql:select:databricks`);
+  in `run` the guard classifies the body it actually sends. Anything a classifier cannot
+  parse, a statement that still holds a `{{variable}}`, and a request with a method-override
+  header are writes and ask. A refused write says why: "a POST counts as a read only when it
+  is a GraphQL query or a SQL read to a known statement API". Other read endpoints (search,
+  export jobs) still ask here: a governance policy's `[[read_requests]]` entry lets them
+  through a `read_only` rule, not past this approval.
 - The prompt also names items whose **scripts** can send requests, publish or write to databases
   or Redis (`rigel.sendRequest`, `rigel.db`, `rigel.redis`, `rigel.messages`). Approving such an item lets
   its scripts do that: script requests may then go to any host the agent policy allows. A

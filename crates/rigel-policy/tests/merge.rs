@@ -197,6 +197,7 @@ fn run_severity(p: &Policy, c: &Case, loc: &Location) -> u8 {
             verify_tls: c.verify,
             request_proxy: c.proxy,
             has_auth: c.auth.unwrap_or(true),
+            content: rigel_policy::ContentRead::NotInspected,
         }],
     };
     p.evaluate_run(&ctx).severity()

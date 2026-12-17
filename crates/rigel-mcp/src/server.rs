@@ -2933,10 +2933,16 @@ impl RigelMcp {
             let d = policy.decide_url(env, &method, next_url.as_str());
             self.enforce(peer, call, d).await?;
             if let Some(g) = rules.governance {
-                g.check(&method, next_url.as_str()).map_err(|e| {
-                    call.decision = format!("deny: {e}");
-                    format!("refused by policy: {e}")
-                })?;
+                // A hop that keeps the method sends the body again: judged with it.
+                let body = match &cur.body {
+                    PreparedBody::Bytes(b) if !to_get => Some(&b[..]),
+                    _ => None,
+                };
+                g.check_request(&method, next_url.as_str(), &cur.headers, body)
+                    .map_err(|e| {
+                        call.decision = format!("deny: {e}");
+                        format!("refused by policy: {e}")
+                    })?;
             }
             let crossing = match (Origin::of_url(&cur.url), Origin::of_url(next_url.as_str())) {
                 (Some(a), Some(b)) => !a.same_origin(&b),
@@ -3084,6 +3090,22 @@ impl RigelMcp {
         // request's facts (resolved URL, timeout, proxy, TLS, auth) up front, before the
         // agent policy may ask anything, then every hop and token fetch through its guard.
         let trusted = self.inner.cfg.trust_for(root) != Trust::Restricted;
+        // ADR 0047: what the resolved content says about the request only reading.
+        let content = {
+            let body = match &prepared.body {
+                PreparedBody::Bytes(b) => Some(&b[..]),
+                _ => None,
+            };
+            let h: Vec<(&str, &str)> = prepared
+                .headers
+                .iter()
+                .map(|h| (h.key.as_str(), h.value.as_str()))
+                .collect();
+            rigel_policy::classify_http(&prepared.method, &prepared.url, &h, body)
+        };
+        let read_as = writes::http_is_write(&prepared.method)
+            .then(|| content.read_reason().map(str::to_owned))
+            .flatten();
         let governance = self.governance(root).await?;
         if let Some(p) = &governance {
             let proxy = |n: Option<&rigel_model::NetworkSettings>| {
@@ -3103,6 +3125,7 @@ impl RigelMcp {
                     eff_auth,
                     rigel_model::Auth::None | rigel_model::Auth::Inherit
                 ),
+                content,
             };
             crate::protocol::refuse_findings(p, env_arg, &c.meta.name, vec![facts]).map_err(
                 |e| {
@@ -3127,8 +3150,12 @@ impl RigelMcp {
             .map(|h| (h.key.clone(), h.value.clone()))
             .collect();
         let flags = ScriptWrites::default();
-        let write_actions =
+        let mut write_actions =
             writes::writes_of(req, &prepared.method, &headers, &prepared.url, flags);
+        if read_as.is_some() {
+            // The resolved request is a read (ADR 0047): no write approval for it.
+            write_actions.retain(|w| !matches!(w.key, writes::WriteKey::Http(..)));
+        }
         let resolved = auth::resolve(eff_auth, &scopes.vars);
         for u in auth_urls(&resolved) {
             // The token endpoint receives the client secret: same hosts rule (RIGEL-AUDIT-003).
@@ -3267,6 +3294,10 @@ impl RigelMcp {
             .flatten()
         {
             out["advisory"] = json!(adv);
+        }
+        if let Some(r) = read_as {
+            // Why this POST ran as a read, without a write approval (ADR 0047).
+            out["read_as"] = json!(r);
         }
         Ok(out)
     }
@@ -4564,6 +4595,32 @@ impl McpGuard {
         self.scope.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// One HTTP send (or probe); `read` when its content was classified as a read.
+    fn check_send(&self, method: &str, url: &str, read: bool) -> Result<(), String> {
+        // DNS, TCP and TLS probes (pm.dns/pm.tcp/pm.tls, test_connection) send no data:
+        // only the policy's host rules apply to them.
+        let probe = matches!(method, "DNS" | "TCP" | "TLS");
+        // A real HTTP send stays on the session-start hosts (RIGEL-AUDIT-003).
+        if !probe && let Some(hosts) = &self.hosts {
+            RigelMcp::origin_known(&hosts.http, &self.policy, url)
+                .map_err(|e| self.deny(method, url, e))?;
+        }
+        // A real HTTP send: a data-changing one must be inside what was approved.
+        // A POST classified as a read is not a write (ADR 0047).
+        if !probe && !read && writes::http_is_write(method) && !self.scope().take_http(method, url)
+        {
+            return Err(self.deny(
+                method,
+                url,
+                "this data-changing send was not approved for this run (another method or \
+                 host than the prompt named, or more sends than it listed); a POST counts as \
+                 a read only when it is a GraphQL query or a SQL read to a known statement API"
+                    .to_owned(),
+            ));
+        }
+        self.policy_check(method, url)
+    }
+
     /// The agent policy for one send (`method` is an HTTP method or a legacy operation name).
     fn policy_check(&self, method: &str, url: &str) -> Result<(), String> {
         let why = match self.policy.decide_url(self.env.as_deref(), method, url) {
@@ -4580,25 +4637,21 @@ impl McpGuard {
 
 impl SendGuard for McpGuard {
     fn check(&self, method: &str, url: &str) -> Result<(), String> {
-        // DNS, TCP and TLS probes (pm.dns/pm.tcp/pm.tls, test_connection) send no data:
-        // only the policy's host rules apply to them.
-        let probe = matches!(method, "DNS" | "TCP" | "TLS");
-        // A real HTTP send stays on the session-start hosts (RIGEL-AUDIT-003).
-        if !probe && let Some(hosts) = &self.hosts {
-            RigelMcp::origin_known(&hosts.http, &self.policy, url)
-                .map_err(|e| self.deny(method, url, e))?;
-        }
-        // A real HTTP send: a data-changing one must be inside what was approved.
-        if !probe && writes::http_is_write(method) && !self.scope().take_http(method, url) {
-            return Err(self.deny(
-                method,
-                url,
-                "this data-changing send was not approved for this run (another method or \
-                 host than the prompt named, or more sends than it listed)"
-                    .to_owned(),
-            ));
-        }
-        self.policy_check(method, url)
+        self.check_send(method, url, false)
+    }
+
+    fn check_request(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[rigel_script::Header],
+        body: Option<&[u8]>,
+    ) -> Result<(), String> {
+        // ADR 0047: a POST whose content is a read (a GraphQL query, a SQL read to a known
+        // statement API) needs no write approval, as a GET does not.
+        let read = writes::http_is_write(method)
+            && writes::classified_read(method, url, headers, body).is_some();
+        self.check_send(method, url, read)
     }
 
     fn check_op(&self, op: &str, target: &str) -> Result<(), String> {
