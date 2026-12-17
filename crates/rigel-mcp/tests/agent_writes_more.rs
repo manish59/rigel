@@ -395,3 +395,52 @@ async fn a_write_does_not_follow_a_redirect_to_another_origin() {
     assert!(err && t.contains("another origin"), "{t}");
     assert_eq!(received(&other).await, 0);
 }
+
+/// ADR 0047: a POST whose content is a read needs no write approval, in `run_request` (with
+/// the reason in the result) and in `run`, whose guard judges the body it sends.
+#[tokio::test(flavor = "multi_thread")]
+async fn posts_classified_as_reads_need_no_approval() {
+    let f = Fixture::new().await;
+    let sql = |stmt: &str| rigel_model::Body::Json {
+        text: json!({ "statement": stmt, "warehouse_id": "w" }).to_string(),
+    };
+    for (name, file, stmt) in [
+        (
+            "Sql read",
+            "sql/read.req.toml",
+            "SELECT count(*) FROM orders",
+        ),
+        ("Sql write", "sql/write.req.toml", "DELETE FROM orders"),
+    ] {
+        let mut r = rigel_model::Request::new(name, "POST", "{{base_url}}/api/2.0/sql/statements");
+        r.body = sql(stmt);
+        rigel_model::fs::save_request(&f.root.join(file), &r).unwrap();
+    }
+    let mut g = rigel_model::Request::new("Gql read", "POST", "{{base_url}}/graphql");
+    g.kind = rigel_model::RequestKind::Graphql;
+    g.body = rigel_model::Body::Graphql {
+        query: "query { viewer { id } }".into(),
+        variables: None,
+    };
+    rigel_model::fs::save_request(&f.root.join("gqlrun/read.req.toml"), &g).unwrap();
+
+    // Elicitation would approve: the point is that nothing asks.
+    let s = connect(f.config(), Some(true)).await;
+    let before = received(&f.api).await;
+    let (t, err) = s
+        .call("run_request", json!({"name": "Sql read", "env": "dev"}))
+        .await;
+    assert!(!err, "{t}");
+    assert!(t.contains("sql:select:databricks"), "{t}");
+    let (t, err) = s.call("run", json!({"path": "gqlrun", "env": "dev"})).await;
+    assert!(!err, "{t}");
+    assert!(s.prompts().is_empty(), "{:?}", s.prompts());
+    assert_eq!(received(&f.api).await, before + 2);
+
+    // A SQL write still asks.
+    let s = connect(f.config(), None).await;
+    let (t, err) = s
+        .call("run_request", json!({"name": "Sql write", "env": "dev"}))
+        .await;
+    assert!(err && t.contains("--allow-agent-writes"), "{t}");
+}

@@ -200,6 +200,43 @@ pub fn effective_method(method: &str, headers: &[(String, String)], url: &str) -
     if base.is_empty() { "GET".into() } else { base }
 }
 
+/// The reason an HTTP send counts as a read despite its method (ADR 0047): a GraphQL query or
+/// a SQL read to a known statement API, judged by `rigel-policy`'s content classifiers on the
+/// headers and in-memory body as sent. `None` when it is not classifiable as a read.
+pub fn classified_read(
+    method: &str,
+    url: &str,
+    headers: &[rigel_script::Header],
+    body: Option<&[u8]>,
+) -> Option<String> {
+    let h: Vec<(&str, &str)> = headers
+        .iter()
+        .map(|h| (h.key.as_str(), h.value.as_str()))
+        .collect();
+    match rigel_policy::classify_http(method, url, &h, body) {
+        rigel_policy::ContentRead::Read(r) => Some(r),
+        _ => None,
+    }
+}
+
+/// [`classified_read`] for a saved request before it is resolved: a statement that still
+/// holds `{{variables}}` is not a read here (the run guard judges the resolved one).
+pub fn classified_read_model(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: &Body,
+) -> Option<String> {
+    let h: Vec<(&str, &str)> = headers
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    match rigel_policy::classify_model(method, url, &h, body) {
+        rigel_policy::ContentRead::Read(r) => Some(r),
+        _ => None,
+    }
+}
+
 /// True when a GraphQL document contains a `mutation` operation (subscriptions and queries
 /// do not write). Unterminated strings count as a mutation (fail closed).
 pub fn graphql_mutates(doc: &str) -> bool {
@@ -357,16 +394,10 @@ pub fn writes_of(
     match req.kind {
         RequestKind::Http | RequestKind::Graphql => {
             let eff = effective_method(method, headers, url);
-            let graphql = match &req.body {
-                Body::Graphql { query, .. } => Some(query.clone()),
-                Body::Json { text } if req.kind == RequestKind::Graphql => {
-                    serde_json::from_str::<serde_json::Value>(text)
-                        .ok()
-                        .and_then(|v| v.get("query").and_then(|q| q.as_str()).map(str::to_owned))
-                }
-                _ => None,
-            };
-            let writes = http_is_write(&eff) && graphql.as_deref().is_none_or(graphql_mutates);
+            // ADR 0047: a GraphQL query (subscriptions and mutations are writes) or a SQL read
+            // to a known statement API is a read; anything else not GET/HEAD/OPTIONS writes.
+            let writes = http_is_write(&eff)
+                && classified_read_model(&eff, url, headers, &req.body).is_none();
             if writes {
                 out.push(WriteAction {
                     what: describe_http(&eff, url),
@@ -572,6 +603,52 @@ mod tests {
         assert!(graphql_mutates("query A { a }\n# c\nmutation B { b }"));
         assert!(!graphql_mutates("query { a(s: \"mutation\") }"));
         assert!(graphql_mutates("mutation { a(s: \"unterminated) }"));
+    }
+
+    /// ADR 0047: a POST whose content is a read asks for no approval; one that is not, does.
+    #[test]
+    fn classified_reads_are_not_writes() {
+        let s = ScriptWrites::default();
+        let post = |body: Body, url: &str| {
+            let mut r = Request::new("a", "POST", url);
+            r.body = body;
+            writes_of(&r, "POST", &none(), url, s)
+        };
+        let gql = |q: &str| Body::Graphql {
+            query: q.into(),
+            variables: None,
+        };
+        assert!(post(gql("query { a }"), "http://h/graphql").is_empty());
+        assert_eq!(post(gql("subscription { a }"), "http://h/graphql").len(), 1);
+        assert_eq!(post(gql("mutation { a }"), "http://h/graphql").len(), 1);
+        let sql = |stmt: &str| Body::Json {
+            text: serde_json::json!({ "statement": stmt }).to_string(),
+        };
+        let dbx = "https://x.cloud.databricks.com/api/2.0/sql/statements";
+        assert!(post(sql("SELECT 1"), dbx).is_empty());
+        assert_eq!(post(sql("DELETE FROM t"), dbx).len(), 1);
+        // Unresolved: the approval asks; the run guard judges the resolved statement.
+        assert_eq!(post(sql("SELECT {{x}}"), dbx).len(), 1);
+        // A method override makes even a query a write.
+        let mut r = Request::new("a", "POST", "http://h/graphql");
+        r.body = gql("query { a }");
+        let h = vec![("X-HTTP-Method-Override".to_owned(), "DELETE".to_owned())];
+        assert_eq!(writes_of(&r, "POST", &h, "http://h/graphql", s).len(), 1);
+        let hdr = |k: &str, v: &str| rigel_script::Header {
+            key: k.into(),
+            value: v.into(),
+        };
+        let body = br#"{"query": "{ a }"}"#;
+        assert_eq!(
+            classified_read(
+                "POST",
+                "http://h/g",
+                &[hdr("Content-Type", "application/json")],
+                Some(body)
+            ),
+            Some("graphql:query".to_owned())
+        );
+        assert_eq!(classified_read("POST", "http://h/g", &[], None), None);
     }
 
     #[test]
