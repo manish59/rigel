@@ -744,6 +744,9 @@ struct Captured {
     got_response: bool,
     error: Option<String>,
     tests: Vec<(String, String, Option<String>)>,
+    /// Identities of key-signed OAuth 2.0 tokens the request used (ADR 0044): client id,
+    /// key thumbprint and scope, never the key or the token.
+    auth: Vec<rigel_engine::auth::oauth2::TokenIdentity>,
 }
 
 impl Captured {
@@ -783,6 +786,11 @@ impl Captured {
             "response": response,
             "tests": self.tests.iter().map(|(n, s, e)| json!({
                 "name": m(n), "status": s, "error": e.as_deref().map(m),
+            })).collect::<Vec<_>>(),
+            "auth": self.auth.iter().map(|a| json!({
+                "client_id": m(&a.client_id),
+                "key_thumbprint": a.key_thumbprint,
+                "scope": m(&a.scope),
             })).collect::<Vec<_>>(),
         })
     }
@@ -841,6 +849,11 @@ impl ResponseSink for CaptureSink {
                         t.error.clone(),
                     )
                 })
+                .collect(),
+            auth: result
+                .steps
+                .iter()
+                .filter_map(rigel_engine::auth::oauth2::TokenIdentity::from_step)
                 .collect(),
         };
         if let Some(r) = response {
@@ -2530,6 +2543,31 @@ fn lower_first(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_records_the_key_identity_not_the_key() {
+        let result: RequestResult = serde_json::from_value(serde_json::json!({
+            "iteration": 0, "path": "a.req.toml", "name": "a", "method": "GET",
+            "url": "https://api.test/a", "status": 200, "status_text": "OK", "time_ms": 1,
+            "size": 0,
+            "steps": [{
+                "kind": "auth", "name": "oauth2_token", "target": "app-1", "at_ms": 0,
+                "duration_ms": 0, "ok": true,
+                "outcome": "key x5t#S256:abc; scope https://graph.example/.default"
+            }]
+        }))
+        .unwrap();
+        let sink = CaptureSink {
+            seen: Mutex::new(BTreeSet::new()),
+            caps: Mutex::new(Vec::new()),
+        };
+        sink.record(&result, None, &[]);
+        let caps = sink.caps.lock().unwrap();
+        let v = caps[0].to_json("a", &[]);
+        assert_eq!(v["auth"][0]["client_id"], "app-1");
+        assert_eq!(v["auth"][0]["key_thumbprint"], "x5t#S256:abc");
+        assert_eq!(v["auth"][0]["scope"], "https://graph.example/.default");
+    }
 
     #[test]
     fn traceability_and_report_order_by_phase() {
