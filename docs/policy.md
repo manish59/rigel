@@ -56,7 +56,7 @@ that is set matches; empty scope fields match everything.
 | `deny_hosts = [..]`, `deny_cidrs = [..]` | These may not be called. |
 | `no_private_networks = true` | Refuse loopback, RFC 1918, link-local (cloud metadata), CGNAT, unique-local IPv6, IPv4-mapped IPv6 of those, `localhost`, `*.local`, `*.internal` and single-label names. |
 | `allow_methods = [..]`, `deny_methods = [..]` | Allowed or refused methods. |
-| `read_only = true` | Shorthand for `allow_methods = ["GET", "HEAD", "OPTIONS"]`. |
+| `read_only = true` | Shorthand for `allow_methods = ["GET", "HEAD", "OPTIONS"]`. A POST whose content is a read, or one a `[[read_requests]]` entry declares, counts as a `GET` (see [Reads sent as POST](#reads-sent-as-post)). |
 | `require_tls = true` | Only `https`/`wss`. |
 | `max_timeout_ms`, `max_response_bytes` | Ceilings. The CLI clamps its default timeout and response cap to them, and refuses requests whose own timeout is higher. |
 | `forbid_insecure_tls = true` | Refuse `verify_tls = false`, and every connection that skips certificate checks: `--insecure` / `-k` on `rigel grpc`, `ws`, `sse`, `mqtt`, `amqp`, `nats`, `redis` and `kafka`; saved WebSocket, Socket.IO, SSE, GraphQL-subscription and gRPC items with `insecure = true` (in `rigel run`, the desktop and MCP); the desktop windows' insecure option; Redis `rediss://…#insecure` addresses; SMTP connections with TLS (`security` tls or starttls) and `insecure = true`; Kafka profiles with TLS on and `tls.insecure_skip_verify`, or a TLS-weakening property; and database connections with `tls.verify = "none"` (or `"ca"` on Postgres and MySQL, which skips the host name). Not covered: TLS settings inside a database connection string (`sslmode`, `ssl-mode`, `TrustServerCertificate`, `tlsInsecure`), and Postgres or MySQL with no `[tls]` table, whose driver default uses TLS without checking the certificate (RIGEL-AUDIT-102). |
@@ -121,6 +121,70 @@ change that way. Hosts a broker or cluster announces later (Kafka brokers, Mongo
 set members, Redis Cluster nodes) are not checked. Combine these rules with `allow_hosts` for
 names you control.
 
+### Reads sent as POST
+
+Some reads travel as POST: GraphQL queries, SQL `SELECT`s sent to a data platform's statement
+API, search endpoints. Under a `read_only` rule (ADR 0047) such a request counts as a `GET`
+when a built-in classifier understands its content, or when a `[[read_requests]]` entry
+declares it. Only `read_only` is relaxed: `deny_methods`, `confirm`, a rule's `methods` scope,
+host, address and TLS rules still see the real method and host, and an `allow_methods` list
+without `read_only` is never relaxed.
+
+Built-in classifiers (anything they cannot parse is a write; each names the API version it
+parses, and a shape change fails closed):
+
+| Reason | Request | Read when |
+|---|---|---|
+| `graphql:query` | POST with a JSON body of only `query`, `operationName`, `variables`, `extensions` (GraphQL over HTTP) | every operation in `query` is a `query` (an anonymous `{ ... }` counts); a `mutation` or `subscription` anywhere is a write; a named `operationName` must exist |
+| `sql:select:databricks` | POST `/api/2.0/sql/statements` (Databricks SQL Statement Execution API 2.0) | `statement` is read-only |
+| `sql:select:snowflake` | POST `/api/v2/statements` (Snowflake SQL API v2) | `statement` is read-only and calls no `SYSTEM$` function |
+| `sql:select:athena` | POST with `X-Amz-Target: AmazonAthena.StartQueryExecution` (Athena API 2017-05-18) | `QueryString` is read-only |
+| `sql:select:redshift-data` | POST with `X-Amz-Target: RedshiftData.ExecuteStatement` (Redshift Data API 2019-12-20) | `Sql` is read-only (PostgreSQL lexing) |
+
+"Read-only" SQL is decided by the classifier that guards database connections: one statement,
+starting with `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE`, `VALUES` or `TABLE`, with no
+write keyword anywhere outside comments and strings (so a `WITH` holding a `DELETE`, a second
+statement, `UNLOAD` or `CREATE TABLE AS` is a write). A method-override header
+(`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`) or `_method` query parameter,
+a statement or document with an unresolved `{{variable}}`, a body over 1 MiB or one streamed
+from a file is never a read.
+
+For other read endpoints a policy declares them:
+
+```toml
+[[read_requests]]
+id = "es-search"                     # shown as the reason: policy:org/es-search
+methods = ["POST"]                   # required
+hosts = ["search.internal.example"]  # required; host patterns as in rules
+paths = ["/*/_search"]               # required; case-sensitive globs on the URL path
+```
+
+`*` in a path matches any run of characters, `/` included (`/*/_search` also matches
+`/a/b/_search`). Unknown keys are errors.
+
+**Level rule.** Treating a POST as a read loosens a `read_only` rule, so an entry counts only
+for rules of its own level or a lower one: an org entry relaxes org, team, workspace and local
+rules; a collection's `.rigel/policy.toml` (local) relaxes only its own local rules and never
+an org `read_only`. Collection files, environment files and agents cannot declare an entry:
+only policy files have the table, and the MCP agent policy has no such key. This is the one
+place a policy file loosens anything, and it can only loosen what its own level or a lower
+one set.
+
+Every send allowed as a read despite its method carries the reason (`graphql:query`,
+`sql:select:<api>`, `policy:<level>/<id>`): in the guard's audit entry (`read_as`), in
+`rigel run`'s summary (`policy: 2 send(s) allowed as reads (graphql:query x1, ...)`), and in
+`rigel policy explain` (`READ <request>: allowed as a read (<reason>)`). `rigel policy check`
+lists the file's entries. A refused POST says so: `method POST is not allowed in environment
+"prod" (allowed: GET, HEAD, OPTIONS); not classifiable as a read (an administrator can add a
+[[read_requests]] entry) [rule org/prod-read-only]`.
+
+`rigel run`'s preflight classifies each saved request with known variables substituted. A
+recognized statement that still holds a variable is left to the per-send guard, which judges
+the resolved body; any other send the guard refuses fails that request.
+
+The GraphQL schema fetch (`POST (GRAPHQL INTROSPECTION)`, above) keeps its own rule: it is
+judged as a `GET` against every method rule, not only `read_only`.
+
 ## Levels and merging
 
 Policies come from four levels, highest first: **org > team > workspace > local**.
@@ -128,7 +192,9 @@ Merging concatenates the rules and intersects the list settings (`[execution]`,
 `[plugins]`), so the merged policy is never more permissive than any input. A deny
 at a higher level cannot be undone below, there is no "allow" override, and the
 order files are merged in does not change any decision (both properties are tested
-with randomized rule combinations). `collection_policy = false` anywhere wins.
+with randomized rule combinations). `collection_policy = false` anywhere wins. The one
+exception, `[[read_requests]]`, relaxes only `read_only` rules of its own level or a lower one
+(see [Reads sent as POST](#reads-sent-as-post)).
 
 Rule ids in decisions carry their level: `org/prod-read-only`.
 
@@ -143,7 +209,7 @@ restrict, trusting it can make a run stricter but never looser.
 
 `Policy::evaluate_send`, `evaluate_run`, `evaluate_export` and `evaluate_plugin`
 return `Allow`, `Deny(reason)` or `Confirm(reason)`. A reason names the rule and has
-a deterministic message: `method POST is not allowed in environment "prod" (allowed: GET, HEAD, OPTIONS) [rule org/prod-read-only]`.
+a deterministic message: `method DELETE is not allowed in environment "prod" (allowed: GET, HEAD, OPTIONS); not classifiable as a read (an administrator can add a [[read_requests]] entry) [rule org/prod-read-only]`.
 Deny beats confirm. `PolicyGuard` adapts a policy to the engine's `SendGuard`; the
 engine calls it before every send and before every redirect hop, so a redirect to
 a denied host is stopped before the request leaves, and each decision is recorded
@@ -159,6 +225,24 @@ later by the guard fails that request and the run exits 1. `--policy-approve` an
 yes to `confirm` rules.
 
 ## Examples
+
+Production is read-only, but the search cluster's `_search` POSTs count as reads (GraphQL
+queries and SQL reads to the known statement APIs already do):
+
+```toml
+version = 1
+
+[[rule]]
+id = "prod-read-only"
+envs = ["prod*"]
+read_only = true
+
+[[read_requests]]
+id = "es-search"
+methods = ["POST"]
+hosts = ["https://search.prod.example.com"]
+paths = ["/*/_search", "/*/_count"]
+```
 
 Production is read-only, and writes anywhere need a confirmation:
 
