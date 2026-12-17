@@ -9223,10 +9223,12 @@ dependencies = [
 name = "rigel-policy"
 version = "0.9.0-beta.3"
 dependencies = [
+ "rigel-db",
  "rigel-engine",
  "rigel-model",
  "rigel-script",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

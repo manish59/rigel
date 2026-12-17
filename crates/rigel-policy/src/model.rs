@@ -165,6 +165,86 @@ pub struct DiscoverySpec {
     pub collection_policy: Option<bool>,
 }
 
+/// One `[[read_requests]]` entry: POSTs (or other methods) to these hosts and paths count as
+/// reads under a `read_only` rule of the same or a lower level (ADR 0047).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadRequestSpec {
+    /// Entry id shown in decisions and audit entries (unique within the file).
+    pub id: String,
+    /// Free-text note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Methods the entry covers (required).
+    #[serde(default)]
+    pub methods: Vec<String>,
+    /// Host patterns (`[scheme://]host-glob[:port]`, required).
+    #[serde(default)]
+    pub hosts: Vec<String>,
+    /// URL path globs, case-sensitive, each starting with `/` (required).
+    #[serde(default)]
+    pub paths: Vec<String>,
+}
+
+/// A validated `[[read_requests]]` entry.
+#[derive(Debug, Clone)]
+pub struct ReadRequest {
+    /// `level/id`, stable for audit.
+    pub id: String,
+    /// Level the entry came from: it relaxes only `read_only` rules of this or a lower level.
+    pub level: Level,
+    pub(crate) methods: Vec<String>,
+    pub(crate) hosts: Vec<HostEntry>,
+    pub(crate) paths: Vec<String>,
+}
+
+impl ReadRequestSpec {
+    /// Validate and compile an entry at `level`.
+    pub fn compile(&self, level: Level) -> Result<ReadRequest, PolicyError> {
+        let id = self.id.trim();
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(PolicyError::Invalid(format!(
+                "read_requests id {:?} must be non-empty printable ASCII",
+                self.id
+            )));
+        }
+        // Every field is required: an entry must not turn every POST anywhere into a read.
+        if self.methods.is_empty() || self.hosts.is_empty() || self.paths.is_empty() {
+            return Err(PolicyError::Invalid(format!(
+                "read_requests {id}: methods, hosts and paths are all required"
+            )));
+        }
+        if let Some(p) = self.paths.iter().find(|p| !p.starts_with('/')) {
+            return Err(PolicyError::Invalid(format!(
+                "read_requests {id}: path {p:?} must start with `/`"
+            )));
+        }
+        Ok(ReadRequest {
+            id: format!("{}/{id}", level.as_str()),
+            level,
+            methods: methods(&self.methods)?,
+            hosts: hosts(&self.hosts)?,
+            paths: self.paths.clone(),
+        })
+    }
+}
+
+impl ReadRequest {
+    /// The entry's patterns, for display.
+    pub fn describe(&self) -> String {
+        format!(
+            "{} {} {}",
+            self.methods.join("|"),
+            self.hosts
+                .iter()
+                .map(HostEntry::as_str)
+                .collect::<Vec<_>>()
+                .join("|"),
+            self.paths.join("|")
+        )
+    }
+}
+
 /// A policy file (`version = 1`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -186,6 +266,9 @@ pub struct PolicyFile {
     /// Rules.
     #[serde(default, rename = "rule", skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<RuleSpec>,
+    /// Requests that count as reads under `read_only` rules of this or a lower level.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_requests: Vec<ReadRequestSpec>,
     /// Managed update settings (`[updates]`), validated and enforced by `rigel-update`
     /// (ADR 0018). Kept here so one machine policy file can hold both; not used by rules.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -222,6 +305,8 @@ pub struct Rule {
     pub(crate) no_private_networks: bool,
     pub(crate) allow_methods: Option<Vec<String>>,
     pub(crate) deny_methods: Vec<String>,
+    /// Set by `read_only = true`: a request classified as a read counts as a `GET`.
+    pub(crate) read_only: bool,
     pub(crate) require_tls: bool,
     pub(crate) max_timeout_ms: Option<u64>,
     pub(crate) max_response_bytes: Option<u64>,
@@ -254,6 +339,7 @@ pub struct Policy {
     /// Names of the merged files, in level order.
     pub names: Vec<String>,
     pub(crate) rules: Vec<Rule>,
+    pub(crate) read_requests: Vec<ReadRequest>,
     pub(crate) execution: Vec<LevelList>,
     pub(crate) plugin_allow: Vec<LevelList>,
     pub(crate) plugin_deny: Vec<LevelList>,
@@ -341,6 +427,7 @@ impl RuleSpec {
             no_private_networks: self.no_private_networks,
             allow_methods,
             deny_methods: methods(&self.deny_methods)?,
+            read_only: self.read_only,
             require_tls: self.require_tls,
             max_timeout_ms: self.max_timeout_ms,
             max_response_bytes: self.max_response_bytes,
@@ -409,6 +496,17 @@ impl PolicyFile {
             }
             rules.push(r.compile(level)?);
         }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut read_requests = Vec::with_capacity(self.read_requests.len());
+        for r in &self.read_requests {
+            if !seen.insert(r.id.trim().to_owned()) {
+                return Err(PolicyError::Invalid(format!(
+                    "duplicate read_requests id {:?}",
+                    r.id
+                )));
+            }
+            read_requests.push(r.compile(level)?);
+        }
         let list = |l: &Option<Vec<String>>, what: &str| -> Result<Vec<LevelList>, PolicyError> {
             match l {
                 Some(l) => Ok(vec![(level, globs(l, what)?)]),
@@ -423,6 +521,7 @@ impl PolicyFile {
         Ok(Policy {
             names: self.name.iter().cloned().collect(),
             rules,
+            read_requests,
             execution: list(&self.execution.allow, "execution location")?,
             plugin_allow: list(&self.plugins.allow, "plugin")?,
             plugin_deny,
@@ -456,6 +555,7 @@ impl Policy {
             out.merge_in(p);
         }
         out.rules.sort_by_key(|r| r.level); // stable: file order within a level
+        out.read_requests.sort_by_key(|r| r.level);
         out
     }
 
@@ -463,6 +563,7 @@ impl Policy {
     pub fn merge_in(&mut self, other: Policy) {
         self.names.extend(other.names);
         self.rules.extend(other.rules);
+        self.read_requests.extend(other.read_requests);
         self.execution.extend(other.execution);
         self.plugin_allow.extend(other.plugin_allow);
         self.plugin_deny.extend(other.plugin_deny);
@@ -475,6 +576,11 @@ impl Policy {
     /// The rules, highest level first.
     pub fn rules(&self) -> &[Rule] {
         &self.rules
+    }
+
+    /// The `[[read_requests]]` entries, highest level first.
+    pub fn read_requests(&self) -> &[ReadRequest] {
+        &self.read_requests
     }
 
     /// True when there is nothing to enforce.

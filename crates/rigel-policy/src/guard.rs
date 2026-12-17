@@ -8,6 +8,7 @@ use rigel_engine::single::SendGuard;
 
 use crate::eval::{Decision, SendContext};
 use crate::model::Policy;
+use crate::reads::ContentRead;
 
 /// Strip credentials, query and fragment from a URL for logs and audit.
 pub fn redact_url(url: &str) -> String {
@@ -34,6 +35,9 @@ pub struct AuditEntry {
     pub decision: String,
     /// The reason, for non-allow decisions.
     pub reason: Option<String>,
+    /// Why a send whose method is not a read method was allowed as a read under a
+    /// `read_only` rule: `graphql:query`, `sql:select:<api>` or `policy:<level>/<id>`.
+    pub read_as: Option<String>,
 }
 
 /// Enforces a [`Policy`] on every send the engine makes, redirect hops
@@ -116,6 +120,7 @@ impl AddressFilter for PolicyAddressFilter {
                         url: host.to_owned(),
                         decision: "deny (resolved address)".into(),
                         reason: Some(reason.clone()),
+                        read_as: None,
                     });
                 Err(reason)
             }
@@ -140,6 +145,30 @@ impl SendGuard for PolicyGuard {
 
     fn check(&self, method: &str, url: &str) -> Result<(), String> {
         self.decide(method, method, url)
+    }
+
+    fn check_request(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[rigel_script::Header],
+        body: Option<&[u8]>,
+    ) -> Result<(), String> {
+        // Content matters only to a `read_only` rule, for a method it does not allow.
+        let content = if self.policy.has_read_only()
+            && !matches!(
+                method.to_ascii_uppercase().as_str(),
+                "GET" | "HEAD" | "OPTIONS"
+            ) {
+            let h: Vec<(&str, &str)> = headers
+                .iter()
+                .map(|h| (h.key.as_str(), h.value.as_str()))
+                .collect();
+            crate::reads::classify_http(method, url, &h, body)
+        } else {
+            ContentRead::NotInspected
+        };
+        self.decide_full(method, method, url, true, content)
     }
 
     fn check_token(&self, url: &str) -> Result<(), String> {
@@ -182,11 +211,24 @@ impl PolicyGuard {
         url: &str,
         verify_tls: bool,
     ) -> Result<(), String> {
+        self.decide_full(method, shown, url, verify_tls, ContentRead::NotInspected)
+    }
+
+    /// [`Self::decide_tls`] with what the request's content says about it only reading.
+    fn decide_full(
+        &self,
+        method: &str,
+        shown: &str,
+        url: &str,
+        verify_tls: bool,
+        content: ContentRead,
+    ) -> Result<(), String> {
         let mut ctx = SendContext::new(method, url);
         ctx.verify_tls = verify_tls;
         ctx.environment = self.environment.as_deref();
         ctx.collection = self.collection.as_deref();
-        let decision = self.policy.evaluate_send(&ctx);
+        ctx.content = content;
+        let (decision, read_as) = self.policy.evaluate_send_explained(&ctx);
         let (result, label, reason) = match &decision {
             Decision::Allow => (Ok(()), decision.label(), None),
             Decision::Confirm(r) if self.approve_confirmations => {
@@ -209,6 +251,7 @@ impl PolicyGuard {
                 url: redact_url(url),
                 decision: label,
                 reason,
+                read_as,
             });
         result
     }

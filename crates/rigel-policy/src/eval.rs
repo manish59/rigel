@@ -3,7 +3,8 @@
 use std::fmt;
 
 use crate::matching::{Target, TargetHost, glob_match};
-use crate::model::{Policy, Rule, any_glob};
+use crate::model::{Policy, ReadRequest, Rule, any_glob};
+use crate::reads::{ContentRead, path_glob};
 
 /// Why a decision was made: the rule that decided and a deterministic message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +105,11 @@ pub struct SendContext<'a> {
     /// The host is not known yet (URL still has `{{variables}}`): host
     /// restrictions are left to the per-send guard.
     pub host_deferred: bool,
+    /// What the request's content says about it only reading (ADR 0047). A `read_only` rule
+    /// lets a send whose method is not a read method through when this is a
+    /// [`ContentRead::Read`], or when a `[[read_requests]]` entry of the rule's level or a
+    /// higher one matches it.
+    pub content: ContentRead,
     target: Option<Target>,
 }
 
@@ -120,6 +126,7 @@ impl<'a> SendContext<'a> {
             request_proxy: false,
             has_auth: None,
             host_deferred: false,
+            content: ContentRead::NotInspected,
             target: Target::parse(url),
         }
     }
@@ -169,6 +176,8 @@ pub struct RequestFacts {
     pub request_proxy: bool,
     /// The request has effective authentication.
     pub has_auth: bool,
+    /// What its content says about it only reading ([`crate::classify_model_with`]).
+    pub content: ContentRead,
 }
 
 /// Where a run happens.
@@ -278,7 +287,58 @@ fn is_tls(scheme: &str) -> bool {
     matches!(scheme, "https" | "wss")
 }
 
+/// Whether a `read_only` rule lets a send whose method it does not allow through as a read.
+enum Relief {
+    /// Counted as a read, for this reason.
+    Read(String),
+    /// Preflight: decided by the per-send guard on the resolved content.
+    Deferred,
+    /// Not a read.
+    None,
+}
+
+impl ReadRequest {
+    fn matches(&self, ctx: &SendContext<'_>, method: &str) -> bool {
+        if !self.methods.iter().any(|m| m == method) {
+            return false;
+        }
+        let Some(t) = ctx.target() else {
+            return false;
+        };
+        if !self.hosts.iter().any(|h| h.matches(t)) {
+            return false;
+        }
+        let Ok(u) = url::Url::parse(ctx.url) else {
+            return false;
+        };
+        self.paths.iter().any(|p| path_glob(p, u.path()))
+    }
+}
+
 impl Rule {
+    /// ADR 0047: a send this `read_only` rule would refuse for its method still counts as a
+    /// read when a built-in classifier says so, or when a `[[read_requests]]` entry from this
+    /// rule's level or a higher one matches it. A lower level never relaxes a higher rule.
+    fn read_relief(&self, ctx: &SendContext<'_>, method: &str, reads: &[ReadRequest]) -> Relief {
+        let acts_as_get = self
+            .allow_methods
+            .as_ref()
+            .is_some_and(|a| a.iter().any(|m| m == "GET"));
+        if !self.read_only || !acts_as_get {
+            return Relief::None;
+        }
+        match &ctx.content {
+            ContentRead::Read(r) => Relief::Read(r.clone()),
+            ContentRead::Deferred => Relief::Deferred,
+            // The headers were seen and carry no method override.
+            ContentRead::NotRead(_) => reads
+                .iter()
+                .find(|e| e.level <= self.level && e.matches(ctx, method))
+                .map_or(Relief::None, |e| Relief::Read(format!("policy:{}", e.id))),
+            ContentRead::MethodOverride | ContentRead::NotInspected => Relief::None,
+        }
+    }
+
     fn scope_env_collection(&self, env: Option<&str>, collection: Option<&str>) -> bool {
         (self.envs.is_empty() || any_glob(&self.envs, env.unwrap_or("")))
             && (self.collections.is_empty()
@@ -307,7 +367,13 @@ impl Rule {
         }
     }
 
-    fn check_send(&self, ctx: &SendContext<'_>, out: &mut Vec<Finding>) {
+    fn check_send(
+        &self,
+        ctx: &SendContext<'_>,
+        read_requests: &[ReadRequest],
+        out: &mut Vec<Finding>,
+        reads: &mut Vec<String>,
+    ) {
         let method = ctx.method.to_ascii_uppercase();
         let env = ctx.environment.unwrap_or("(none)");
         if self.has_host_effect() {
@@ -331,14 +397,26 @@ impl Rule {
         if let Some(allowed) = &self.allow_methods
             && !allowed.contains(&method)
         {
-            out.push(find(
-                self,
-                Severity::Deny,
-                format!(
-                    "method {method} is not allowed in environment {env:?} (allowed: {})",
-                    allowed.join(", ")
-                ),
-            ));
+            match self.read_relief(ctx, &method, read_requests) {
+                Relief::Read(r) => reads.push(r),
+                Relief::Deferred => {}
+                Relief::None => {
+                    let hint = if self.read_only {
+                        "; not classifiable as a read (an administrator can add a \
+                         [[read_requests]] entry)"
+                    } else {
+                        ""
+                    };
+                    out.push(find(
+                        self,
+                        Severity::Deny,
+                        format!(
+                            "method {method} is not allowed in environment {env:?} (allowed: {}){hint}",
+                            allowed.join(", ")
+                        ),
+                    ));
+                }
+            }
         }
         if self.require_tls {
             let scheme = match ctx.target() {
@@ -456,11 +534,35 @@ fn limits_of<'r>(rules: impl Iterator<Item = &'r Rule>) -> Limits {
 impl Policy {
     /// Every rule that fires for one send, in rule order.
     pub fn send_findings(&self, ctx: &SendContext<'_>) -> Vec<Finding> {
+        self.send_eval(ctx).0
+    }
+
+    /// Findings, and the reasons `read_only` rules counted the send as a read.
+    fn send_eval(&self, ctx: &SendContext<'_>) -> (Vec<Finding>, Vec<String>) {
         let mut out = Vec::new();
+        let mut reads = Vec::new();
         for r in self.rules.iter().filter(|r| r.applies_to_send(ctx)) {
-            r.check_send(ctx, &mut out);
+            r.check_send(ctx, &self.read_requests, &mut out, &mut reads);
         }
-        out
+        (out, reads)
+    }
+
+    /// Decide one send, with the reason it was allowed as a read despite its method
+    /// (`graphql:query`, `sql:select:<api>`, `policy:<level>/<id>`) when a `read_only` rule
+    /// counted it as one.
+    pub fn evaluate_send_explained(&self, ctx: &SendContext<'_>) -> (Decision, Option<String>) {
+        let (findings, reads) = self.send_eval(ctx);
+        let d = decide(&findings);
+        let read = match d {
+            Decision::Allow => reads.into_iter().next(),
+            _ => None,
+        };
+        (d, read)
+    }
+
+    /// True when some rule is `read_only`, so a send's content can matter.
+    pub fn has_read_only(&self) -> bool {
+        self.rules.iter().any(|r| r.read_only)
     }
 
     /// Judge one address a host name resolved to. Only the address rules
@@ -521,9 +623,25 @@ impl Policy {
             sc.verify_tls = req.verify_tls;
             sc.request_proxy = req.request_proxy;
             sc.has_auth = Some(req.has_auth);
+            sc.content = req.content.clone();
             for mut f in self.send_findings(&sc) {
                 f.request = Some(req.name.clone());
                 out.push(f);
+            }
+        }
+        out
+    }
+
+    /// Requests of a run allowed as reads despite their method: (request, reason).
+    pub fn run_reads(&self, ctx: &RunContext<'_>) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for req in &ctx.requests {
+            let mut sc = SendContext::preflight(&req.method, &req.url);
+            sc.environment = ctx.environment;
+            sc.collection = ctx.collection;
+            sc.content = req.content.clone();
+            if let Some(r) = self.send_eval(&sc).1.into_iter().next() {
+                out.push((req.name.clone(), r));
             }
         }
         out
@@ -885,6 +1003,7 @@ mod tests {
             verify_tls: verify,
             request_proxy: false,
             has_auth: true,
+            content: ContentRead::NotInspected,
         };
         let mut ctx = RunContext {
             environment: None,
