@@ -204,6 +204,40 @@ path = "id"                # data.items[0].id style
 Other auth shapes: `type = "basic"` with `username`, `password = "{{password}}"`;
 `type = "api_key"` with `key = "X-Api-Key"`, `value = "{{api_key}}"`, `location = "header"`.
 
+OAuth 2.0 with a certificate or private key instead of a client secret (`private_key_jwt`,
+RFC 7523). Rigel signs a fresh, 5-minute assertion for every token request. The file
+names the secret that holds the key and never contains the key itself:
+
+```toml
+[auth]
+type = "oauth2"
+grant = "client_credentials"
+token_url = "https://login.microsoftonline.com/{{tenant_id}}/oauth2/v2.0/token"
+client_id = "{{client_id}}"
+client_auth = "private_key_jwt"
+client_key_var = "ENTRA_APP_CERT"            # PKCS#12 (base64) or PEM key + certificate
+client_key_password_var = "ENTRA_APP_CERT_PASSWORD"
+scope = "https://graph.microsoft.com/.default"
+# assertion_alg = "RS256"                    # RS256 (RSA default) | PS256 | ES256 (EC default)
+# assertion_audience = "..."                 # default: token_url
+```
+
+- `client_key_var` and `client_key_password_var` are bare variable names, with no
+  `{{ }}`. Each must be a variable with `secret = true` and an empty value in every
+  environment. The value comes from the OS keychain, a vault reference, or
+  `RIGEL_SECRET_<NAME>` in CI. `validate` refuses a name that is not secret, and the
+  secret scanner refuses a PEM or base64 key written in any file.
+- **Entra ID**: register the certificate on the app. Rigel sends `x5t` (SHA-1) and
+  `x5t#S256` from the certificate in the PEM or PKCS#12. One key can serve several
+  scopes (for example Graph and Power BI). Each scope gets its own cached token.
+- **Google service accounts and Salesforce**: use `grant = "jwt_bearer"` (the assertion
+  is the grant). `client_id` is the service-account e-mail (Salesforce: the consumer key),
+  `subject = "user@example.com"` impersonates a user where the provider allows it, and
+  `scope` also goes into the assertion. Leave `client_secret` empty.
+- **Okta, Auth0, Keycloak**: `private_key_jwt` with the token URL as audience (the default).
+- Run results record which identity read the system (client id, key thumbprint and scope),
+  never the key or the token.
+
 ### Database query: `kind = "db"`
 
 ```toml

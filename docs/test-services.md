@@ -127,6 +127,14 @@ redirect_uris = ["http://localhost:3000/api/auth/callback/google"]   # empty = a
 post_logout_redirect_uris = []
 public = false                   # true for SPAs / mobile: no secret, PKCE required
 
+[[clients]]                      # private_key_jwt and the JWT bearer grant (RFC 7523)
+id = "key-app"
+public_key = """
+-----BEGIN CERTIFICATE-----
+...the app's certificate or public key (PEM); never its private key...
+-----END CERTIFICATE-----
+"""
+
 [[users]]
 id = "alice"
 email = "alice@example.test"
@@ -141,6 +149,15 @@ groups = ["staff"]
 ```
 
 Never put a real provider's client secret in this file: it is meant for git.
+
+A client with a `public_key` authenticates with a signed assertion
+(`client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer`) or uses
+the JWT bearer grant (`grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`). The
+server checks the signature (RS256, PS256 or ES256), `aud` (the token endpoint or the
+issuer), `exp` (at most one hour ahead), a single-use `jti` and, with a certificate, the
+`x5t` / `x5t#S256` header, as Entra ID does. A JWT bearer assertion whose `sub` is a test
+user issues a token for that user, as Google domain-wide delegation does. Rigel's own
+OAuth 2.0 `private_key_jwt` and `jwt_bearer` settings work against it offline.
 
 ### The signing key
 
