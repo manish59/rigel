@@ -1,0 +1,9 @@
+name = "Health"
+method = "GET"
+url = "{{base_url}}/health"
+
+[[examples]]
+name = "up"
+status = 200
+content_type = "application/json"
+body = '{"status": "ok", "version": "2.4.1"}'

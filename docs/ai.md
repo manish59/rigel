@@ -66,7 +66,7 @@ HTTP and the bearer token is the only protection (put TLS in front of it). Prefe
 | `create_cross_test` | Write a cross-service test: a folder of numbered `http` / `db` / `message` / `redis` steps with Python test scripts; `save` passes values to later steps, `expect` checks them. |
 | `create_connection` | Write a connection file (`connections/<family>/<name>.toml`) for a database, broker, object store or log backend, **validated first**: known kind and required fields; literal passwords, tokens and keys, passwords inside URLs and `allow_writes = true` are refused (connections stay read-only; a person makes one writable). Returns the secret names (`*_var`) the user must store. |
 | `test_connection` | Check a connection in an environment without running a statement or sending a message: a database is opened with the stored secrets (connect, log in, ping); brokers, storage and log backends get a TCP reachability check of the addresses in the file (no login). Trusted projects only; the agent policy's host rules (`allowed_hosts`) apply to both, and so does the governance policy (host and address rules, as the desktop connection Test applies them). The database login is also held to the session-start hosts: a connection the agent wrote or pointed elsewhere during the session (`create_connection` with `replace`, `set_env_var db_host=…`) is not opened with the stored password at a new host, nor at a host:port the project used only for HTTP. |
-| `validate` | The `rigel validate` report for the project or one file/folder. |
+| `validate` | The `rigel validate` report for the project or one file/folder, with `overrides`: every reviewed `not-secret.toml` entry (a person's file; every agent write tool refuses it). |
 | `run` | Run an item or folder; one compact entry per step: ok, status, what was sent, failing assertions, output lines, end-to-end timeline; plus `what_this_tests` (the plain-English summary). |
 | `summarize` | What a folder or item tests, in plain English (as `rigel summary`): one line per check, `no check` warnings, `custom logic, review the code` for code it does not recognise. |
 | `prove` | Re-run a folder with deliberate faults (altered response, changed expected value, skipped step) and list every test that cannot fail (as `rigel prove`). Trusted projects only; refused in production environments. |
@@ -77,6 +77,8 @@ HTTP and the bearer token is the only protection (put TLS in front of it). Prefe
 | `traceability` | Requirement to test matrix and problems (untested requirement, unknown id, high risk checked only manually); `clean: true` when none. Capped. |
 | `run_protocol` | Runs the protocol and writes the evidence folder; see below. |
 | `protocol_status` | Read-only freeze status of the protocol: the latest freeze tag (commit, date, counts, digest), whether HEAD is that tag, and the requirement and test files changed since it, or `never frozen`. Agents cannot freeze: a person runs `rigel protocol freeze` or uses the app's Freeze... button. Trusted projects only. |
+| `start_fixtures` | Starts a folder's `[[fixtures]]` (Rigel's own mock from saved examples or an OpenAPI file, or a `rigel services` service) on loopback for the session; runs of those folders then reset them instead of starting their own. Trusted projects only; never another program (ADR 0048). |
+| `reset_fixtures` / `stop_fixtures` | Back to a fresh state (calls and `@N` fault counters forgotten, captures dropped) / stop. Runs (`run`, `run_collection`, `prove`, `run_protocol`) start and stop the fixtures of the folders they touch by themselves and list them under `fixtures` (evidence: setup). |
 | `verify_evidence` | Checks an evidence folder (inside the project) against its `SHA256SUMS`: `OK` or `MISMATCH` with the files, and the fingerprint. |
 
 The server also offers the file-format guide as the resource `rigel://docs/file-format`
@@ -196,7 +198,10 @@ created in-session is trusted only after the server restarts with the flag). `in
 is refused for user-level files, since trusting from the home folder would trust every project
 you open, including cloned ones you have not read; use `--scope project --trust`.
 `--trust-project` also refuses a project at the home folder or a filesystem root, and the
-walk-up discovery never looks in or above the home folder. Every tool is always listed; in
+walk-up discovery never looks in or above the home folder. Started in the home folder,
+`create_project` works only with a `dir` naming a new folder below it (relative, no `..`, no
+hidden folders) and only after the user confirms that path in the chat (MCP elicitation; a
+client that cannot ask is refused); the home folder itself is never a project (ADR 0048). Every tool is always listed; in
 no-project mode the others answer "call create_project first", and after `create_project` the
 server sends `tools/list_changed` (restart the server if your client does not show the tools).
 A project that exists but has no collection starts too: tools that need a collection say so.

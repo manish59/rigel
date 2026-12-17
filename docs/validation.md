@@ -106,6 +106,89 @@ traceability warnings that `rigel validate` shows.
 **Freezing.** A person freezes the reviewed protocol (`rigel protocol freeze`, or the Requirements
 screen). Agents cannot freeze; they can only read `protocol_status`.
 
+## Everything over MCP (for agents, ADR 0048)
+
+An agent with only Rigel's MCP server can build and check a whole protocol. Use the tools
+below instead of the CLI, hand-written files or throwaway probe runs.
+
+**Starting from the home folder.** When the server was started in your home folder,
+`create_project` needs `dir`, a new folder below it such as `work/orders-validation` (relative,
+no `..`, no hidden folders, no symlink leading out). The user is asked in the chat to confirm
+the exact path before anything is written; a client that cannot ask is refused. A project at
+the home folder itself or at a filesystem root is never created, and discovery never looks in
+or above the home folder.
+
+**Fields that look like secrets but are not.** The literal-secret check weighs the value as
+well as the name: a short, low-information value under a paging name (`continuationToken`,
+`nextPageToken`, `pageToken`, `cursor`, `next_cursor`, `skipToken`, `$skiptoken`), such as a
+date and a counter (`2026-12-03%7C1`) or an offset, is not a credential. A random-looking
+token under the same names is still refused. For any other false positive a **person** adds an
+entry to `not-secret.toml` at the project root in review:
+
+```toml partial
+[[not_secret]]
+path = "collections/tests/oq/list-runs.req.toml"   # file, relative to the project root
+key = "session_page"                               # header, parameter, variable or auth field
+reason = "opaque page number of the runs API, not a credential (reviewed by A. Reviewer)"
+```
+
+Agents never write this file (every write tool refuses it): if a field is refused and you are
+sure it is not a secret, stop and ask the user to add the entry, saying why. `validate` lists
+every entry in `overrides` (with `used: false` when it matched nothing). An override covers the
+name check only; a value a provider detector recognises (AWS, GitHub, Stripe, a signed JWT, a
+private key) is refused whatever the file says. Never move a value into a script to get past
+the check.
+
+**Cross-service test steps: `params` and `auth`.** `http` steps of `create_cross_test` take
+`params` (query parameters, `[{"key": "page", "value": "2"}]`) and `auth` (the item `[auth]`
+object), validated exactly like `create_item`:
+
+```json
+{"type": "http", "name": "List runs", "url": "{{base_url}}/runs",
+ "params": [{"key": "continuationToken", "value": "{{cursor}}"}],
+ "auth": {"type": "bearer", "token": "{{api_token}}"},
+ "expect_status": 200, "save": [{"var": "cursor", "path": "next"}]}
+```
+
+`db` steps keep `params` as the SQL values (`["{{order_id}}"]`).
+
+**Fixtures: Rigel's own test services for a run.** A folder can start a mock or a test
+service for its run and stop it after, so a stateful scenario (a throttle that answers 429
+once) starts fresh on every run, in `run`, `run_collection`, `prove`, `run_protocol`, `rigel run`
+and `rigel prove` alike. Add `[[fixtures]]` to the folder's `folder.toml`:
+
+```toml partial
+[[fixtures]]
+kind = "mock"                 # rigel mock: saved examples (a collection folder) or an OpenAPI file
+source = "mocks/runs-api"     # relative to the project root, inside it
+port = 4010                   # loopback port the environment's base_url points at (1024-65535)
+faults = ["GET /runs=status:429@1"]   # optional, rigel mock --fault rules; @1 = first call only
+
+[[fixtures]]
+kind = "service"              # one service of `rigel services`
+name = "mail"                 # mail, sms, webhooks or oidc (ports from services/services.toml)
+```
+
+Keys are exactly `kind`, `source`, `port`, `faults` (mock) and `kind`, `name` (service); any
+other key, kind or value is an error in `validate` and refuses the run. Fixtures never start
+other programs, and they start only in trusted projects (otherwise the run says they were not
+started). A run's result lists the fixtures it used under `fixtures`; a protocol's evidence
+lists them first under setup. Write the mock's examples with `create_item` in a collection
+under `mocks/` (each item with `[[examples]]`). To explore against a fixture, call
+`start_fixtures` (trusted projects; runs then reset it instead of starting their own),
+`reset_fixtures` for a fresh state, and `stop_fixtures` when done.
+
+**`prove` and `--folder`.** `rigel prove --folder <path or name>` scopes like `rigel run
+--folder`; the positional path still works.
+
+### Script sandbox
+
+Test scripts run in a sandbox without files, processes or sockets (no `open()`); only the
+modules in the allowed-module list below can be imported, and `validate` reports any other
+import before a run.
+
+<!-- Allowed modules: filled in by ADR 0046. -->
+
 ## Project files
 
 * `requirements.toml`: `[[requirement]]` with `id`, `text`, `risk`.

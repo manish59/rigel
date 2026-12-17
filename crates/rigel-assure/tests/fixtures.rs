@@ -215,3 +215,86 @@ async fn protocol_runs_start_fixtures_and_record_them_as_setup() {
     // Stopped after the run: the port is free.
     std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
 }
+
+/// Status and body of `GET path` (a fresh connection).
+async fn get(port: u16, path: &str) -> (u16, String) {
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            s,
+            "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        let code = out.split(' ').nth(1).unwrap_or("0").parse().unwrap_or(0);
+        let body = out.split("\r\n\r\n").nth(1).unwrap_or_default().to_owned();
+        (code, body)
+    })
+    .await
+    .unwrap()
+}
+
+/// The ADR 0048 reference scenario's external system (examples/agent-parity/start) loads as a
+/// fixture mock, pages by cursor and throttles once: the automated half of the release check.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_parity_reference_mock_serves_pages_and_throttles() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/agent-parity/start/mocks/runs-api");
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    write(root, "rigel-project.toml", "name = \"Runs\"\n");
+    for e in std::fs::read_dir(&src).unwrap().flatten() {
+        let text = std::fs::read_to_string(e.path()).unwrap();
+        write(
+            root,
+            &format!("mocks/runs-api/{}", e.file_name().to_string_lossy()),
+            &text,
+        );
+    }
+    let port = free_port();
+    write(root, "collections/v/rigel.toml", "name = \"v\"\n");
+    write(
+        root,
+        "collections/v/oq/folder.toml",
+        &format!(
+            "[[fixtures]]\nkind = \"mock\"\nsource = \"mocks/runs-api\"\nport = {port}\nfaults = [\"GET /runs=status:429@1\"]\n"
+        ),
+    );
+    let coll = root.join("collections/v");
+    let mut set = FixtureSet::start(&coll, plan(&coll, Some("oq")).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(get(port, "/runs").await.0, 429);
+    let (code, page1) = get(port, "/runs").await;
+    assert_eq!(code, 200);
+    assert!(
+        page1.contains("\"continuationToken\": \"2026-12-03.1\""),
+        "{page1}"
+    );
+    let (code, page2) = get(port, "/runs?continuationToken=2026-12-03.1").await;
+    assert!(code == 200 && page2.contains("r-3"), "{page2}");
+    let (code, one) = get(port, "/runs/r-1").await;
+    assert!(code == 200 && one.contains("\"checks\": 12"), "{one}");
+    assert_eq!(get(port, "/health").await.0, 200);
+    set.stop().await;
+    // The cursor the scenario uses is not a credential to the literal-secret check.
+    assert!(rigel_secretscan_free("continuationToken", "2026-12-03.1"));
+}
+
+fn rigel_secretscan_free(key: &str, value: &str) -> bool {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "rigel-project.toml", "name = \"p\"\n");
+    write(d.path(), "environments/local.toml", "name = \"local\"\n");
+    write(d.path(), "collections/c/rigel.toml", "name = \"c\"\n");
+    write(
+        d.path(),
+        "collections/c/x.req.toml",
+        &format!(
+            "name = \"x\"\nmethod = \"GET\"\nurl = \"http://h/runs\"\n\n[[params]]\nkey = \"{key}\"\nvalue = \"{value}\"\n"
+        ),
+    );
+    let r = rigel_workspace::validate::validate(d.path());
+    !r.problems.iter().any(|p| p.code == "secret")
+}
