@@ -588,6 +588,22 @@ pub struct VerifyEvidenceArgs {
     pub evidence: String,
 }
 
+/// Arguments for `render_report`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct RenderReportArgs {
+    /// Collection of the project (as for create_item).
+    pub collection: Option<String>,
+    /// Evidence folder, relative to the project root (as returned by run_protocol) or absolute
+    /// inside the project.
+    pub evidence: String,
+    /// A Typst template inside the project, normally `reports/<name>.typ`; omit for the
+    /// built-in report.
+    pub template: Option<String>,
+    /// Write PDF/A-2b (archival).
+    #[serde(default)]
+    pub pdfa: bool,
+}
+
 /// Human confirmation prompt shape.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Approval {
@@ -2440,6 +2456,26 @@ impl RigelMcp {
                 }
                 let report = rigel_assure::protocol::verify(&dir)?;
                 Ok(validation::verify_view(&report, &a.evidence))
+            })
+            .await;
+        self.finish(&peer, started, call, r).await
+    }
+
+    /// Render a PDF report of an evidence folder (ADR 0045).
+    #[tool(
+        description = "Render a PDF report of an evidence folder with the built-in template or a project template (reports/<name>.typ, Typst; read validation_guide for the template inputs) and add it to the folder: report.pdf or report-<template>.pdf. It goes through the folder's change history like a manual-step signature (refused when the folder fails verification) and never changes a result. Typst errors come back with file:line:column. Returns the file name, its sha256 and the folder's new fingerprint."
+    )]
+    async fn render_report(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<RenderReportArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let mut call = Call::new("render_report");
+        call.request = Some(a.evidence.clone());
+        let r = self
+            .on_project(&mut call, a.collection.as_deref(), move |p| {
+                crate::report::render_report(p, &a.evidence, a.template.as_deref(), a.pdfa)
             })
             .await;
         self.finish(&peer, started, call, r).await
