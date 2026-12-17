@@ -14,8 +14,12 @@ use super::{AuthContext, AuthError};
 use crate::http::{HttpResponse, PreparedBody, PreparedRequest};
 
 // `auth/mod.rs` is not ours to edit, so the flow module hangs off this one.
+#[path = "oauth2_assertion.rs"]
+pub mod oauth2_assertion;
 #[path = "oauth2_flow.rs"]
 pub mod oauth2_flow;
+
+pub use oauth2_assertion::TokenIdentity;
 
 fn has_auth_header(req: &PreparedRequest) -> bool {
     req.headers
@@ -24,17 +28,25 @@ fn has_auth_header(req: &PreparedRequest) -> bool {
 }
 
 /// Cache key of an identity: who asks (token URL, client, grant, scope,
-/// audience, user, a hash of the secrets) and, when set, the collection scope
-/// as the last line, so a token never crosses collections.
+/// audience, user, a hash of the secrets: client secret, password, refresh
+/// token and, for signed assertions, the key, its password, the subject and the
+/// assertion audience) and, when set, the collection scope as the last line, so
+/// a token never crosses collections. One key with several scopes is several
+/// identities.
 fn cache_key(cfg: &OAuth2Auth, scope: &str) -> String {
     use sha2::{Digest, Sha256};
     let grant = grant_name(cfg.grant);
     // Secret material is part of the identity, but only as a hash.
     let mut h = Sha256::new();
+    let [key, key_password] = oauth2_assertion::material_parts(cfg);
     for part in [
         cfg.client_secret.as_str(),
         cfg.password.as_deref().unwrap_or(""),
         cfg.refresh_token.as_deref().unwrap_or(""),
+        key,
+        key_password,
+        cfg.subject.as_deref().unwrap_or(""),
+        cfg.assertion_audience.as_deref().unwrap_or(""),
     ] {
         h.update((part.len() as u64).to_le_bytes());
         h.update(part.as_bytes());
@@ -64,6 +76,7 @@ fn grant_name(g: OAuth2Grant) -> &'static str {
         OAuth2Grant::AuthorizationCode => "authorization_code",
         OAuth2Grant::Implicit => "implicit",
         OAuth2Grant::DeviceCode => "device_code",
+        OAuth2Grant::JwtBearer => "jwt_bearer",
     }
 }
 
@@ -104,6 +117,17 @@ pub(super) async fn post_form(
     pairs: &[(&str, &str)],
     ctx: &AuthContext<'_>,
 ) -> Result<HttpResponse, AuthError> {
+    post_form_with(cfg, url, pairs, ctx, None).await
+}
+
+/// [`post_form`] with the signing key already loaded (`private_key_jwt`).
+async fn post_form_with(
+    cfg: &OAuth2Auth,
+    url: &str,
+    pairs: &[(&str, &str)],
+    ctx: &AuthContext<'_>,
+    key: Option<&oauth2_assertion::LoadedKey>,
+) -> Result<HttpResponse, AuthError> {
     let mut form = form_urlencoded::Serializer::new(String::new());
     for (k, v) in pairs {
         form.append_pair(k, v);
@@ -121,7 +145,27 @@ pub(super) async fn post_form(
     // A public client (no secret) in an interactive/refresh flow identifies
     // itself with `client_id` in the body instead of an empty Basic password.
     let public = cfg.client_secret.is_empty() && is_interactive_grant(cfg.grant);
+    // The JWT bearer grant authenticates with its assertion; a client secret is optional.
+    let assertion_only = cfg.client_secret.is_empty() && cfg.grant == OAuth2Grant::JwtBearer;
     match cfg.client_auth {
+        OAuth2ClientAuth::PrivateKeyJwt => {
+            let loaded;
+            let key = match key {
+                Some(k) => k,
+                None => {
+                    loaded = oauth2_assertion::load(cfg)?;
+                    &loaded
+                }
+            };
+            let assertion = oauth2_assertion::client_assertion(cfg, key)?;
+            form.append_pair("client_id", &cfg.client_id);
+            form.append_pair(
+                "client_assertion_type",
+                oauth2_assertion::CLIENT_ASSERTION_TYPE,
+            );
+            form.append_pair("client_assertion", &assertion);
+        }
+        _ if assertion_only => {}
         OAuth2ClientAuth::BasicHeader if !public => {
             let raw = format!(
                 "{}:{}",
@@ -277,7 +321,7 @@ pub const NEEDS_LOGIN: &str = "needs an interactive login";
 
 async fn fetch_token(
     cfg: &OAuth2Auth,
-    key: &str,
+    cache: &str,
     ctx: &AuthContext<'_>,
     use_refresh: bool,
 ) -> Result<TokenSet, AuthError> {
@@ -287,8 +331,13 @@ async fn fetch_token(
     // A refresh token (cached from an earlier exchange, else configured)
     // is tried first, with no browser.
     let mut refresh_err = None;
-    if use_refresh && cfg.grant != OAuth2Grant::ClientCredentials {
-        let rkey = refresh_key(key);
+    if use_refresh
+        && !matches!(
+            cfg.grant,
+            OAuth2Grant::ClientCredentials | OAuth2Grant::JwtBearer
+        )
+    {
+        let rkey = refresh_key(cache);
         let rt = ctx
             .tokens
             .get(&rkey)
@@ -298,7 +347,7 @@ async fn fetch_token(
                 Ok(mut set) => {
                     // Servers may omit a new refresh token; keep the old one.
                     set.refresh_token.get_or_insert(rt);
-                    store(key, &set, ctx);
+                    store(cache, &set, ctx);
                     return Ok(set);
                 }
                 Err(e) => {
@@ -308,7 +357,34 @@ async fn fetch_token(
             }
         }
     }
+    // A signing key is parsed once per token request and gives the identity recorded
+    // in run results and evidence.
+    let key = if oauth2_assertion::uses_key(cfg) {
+        Some(oauth2_assertion::load(cfg)?)
+    } else {
+        None
+    };
     let set = match cfg.grant {
+        OAuth2Grant::JwtBearer => {
+            let Some(k) = key.as_ref() else {
+                return Err(AuthError::Config(
+                    "oauth2 jwt_bearer: no signing key".into(),
+                ));
+            };
+            let assertion = oauth2_assertion::grant_assertion(cfg, k)?;
+            let mut pairs: Vec<(&str, &str)> = vec![
+                ("grant_type", oauth2_assertion::JWT_BEARER_GRANT),
+                ("assertion", &assertion),
+            ];
+            if let Some(s) = cfg.scope.as_deref().filter(|s| !s.is_empty()) {
+                pairs.push(("scope", s));
+            }
+            if let Some(a) = cfg.audience.as_deref().filter(|s| !s.is_empty()) {
+                pairs.push(("audience", a));
+            }
+            let resp = post_form_with(cfg, &cfg.token_url, &pairs, ctx, Some(k)).await?;
+            parse_token_response(&resp)?
+        }
         OAuth2Grant::ClientCredentials | OAuth2Grant::Password => {
             let mut pairs: Vec<(&str, &str)> = Vec::new();
             if cfg.grant == OAuth2Grant::ClientCredentials {
@@ -332,7 +408,7 @@ async fn fetch_token(
             if let Some(a) = cfg.audience.as_deref().filter(|s| !s.is_empty()) {
                 pairs.push(("audience", a));
             }
-            let resp = post_form(cfg, &cfg.token_url, &pairs, ctx).await?;
+            let resp = post_form_with(cfg, &cfg.token_url, &pairs, ctx, key.as_ref()).await?;
             parse_token_response(&resp)?
         }
         OAuth2Grant::AuthorizationCode | OAuth2Grant::Implicit | OAuth2Grant::DeviceCode => {
@@ -347,8 +423,21 @@ async fn fetch_token(
             oauth2_flow::run(cfg, ctx).await?
         }
     };
-    store(key, &set, ctx);
+    store(cache, &set, ctx);
+    if let Some(k) = &key {
+        ctx.tokens
+            .put_identity(cache, oauth2_assertion::TokenIdentity::of(cfg, k));
+    }
     Ok(set)
+}
+
+/// The identity (client id, key thumbprint, scope) of the cached token `cfg` uses, when it
+/// was obtained with a signing key. Never the key or the token.
+pub fn token_identity(cfg: &OAuth2Auth, ctx: &AuthContext<'_>) -> Option<TokenIdentity> {
+    if !oauth2_assertion::uses_key(cfg) {
+        return None;
+    }
+    ctx.tokens.identity(&cache_key(cfg, ctx.scope))
 }
 
 fn set_bearer(req: &mut PreparedRequest, token: &str) {

@@ -236,6 +236,9 @@ pub enum ApiKeyLocation {
 /// Authentication. `Inherit` (the default) walks up folder → collection.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+// One per request or folder, never in bulk: boxing OAuth 2.0 would only add an indirection
+// to every caller.
+#[allow(clippy::large_enum_variant)]
 pub enum Auth {
     #[default]
     Inherit,
@@ -289,6 +292,9 @@ pub enum OAuth2Grant {
     Implicit,
     /// Device authorization grant, RFC 8628 (interactive: user enters a code).
     DeviceCode,
+    /// JWT bearer grant, RFC 7523 §2.1: a signed assertion is the grant (Google service
+    /// accounts, Salesforce). Signed with the key named by `client_key_var`.
+    JwtBearer,
 }
 
 /// How the client authenticates to the token endpoint.
@@ -300,6 +306,36 @@ pub enum OAuth2ClientAuth {
     BasicHeader,
     /// `client_id` / `client_secret` in the form body.
     Body,
+    /// A JWT signed with the client's private key (RFC 7523 §2.2), sent as
+    /// `client_assertion`; the key comes from `client_key_var` (ADR 0044).
+    PrivateKeyJwt,
+}
+
+/// Signature algorithm of a client assertion (`assertion_alg`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OAuth2AssertionAlg {
+    /// RSASSA-PKCS1-v1_5 with SHA-256 (the default for RSA keys).
+    RS256,
+    /// RSASSA-PSS with SHA-256.
+    PS256,
+    /// ECDSA P-256 with SHA-256 (the default for EC keys).
+    ES256,
+}
+
+/// Key material resolved from `client_key_var` at send time. Never serialized, never
+/// printed: it exists only in memory between variable resolution and signing.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct OAuth2ClientKey {
+    /// PEM private key (optionally followed by its certificate) or base64 PKCS#12.
+    pub key: String,
+    /// PKCS#12 password (`client_key_password_var`).
+    pub password: Option<String>,
+}
+
+impl std::fmt::Debug for OAuth2ClientKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OAuth2ClientKey(<redacted>)")
+    }
 }
 
 /// OAuth 2.0 with tokens fetched (and cached) by Rigel.
@@ -341,6 +377,27 @@ pub struct OAuth2Auth {
     /// Extra authorization-request parameters (e.g. `prompt`, `access_type`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_params: Vec<KeyValue>,
+    /// Name of the secret holding the signing key (`private_key_jwt`, `jwt_bearer`): a PEM
+    /// private key (PKCS#8, PKCS#1 or SEC1, optionally with its certificate) or a base64
+    /// PKCS#12 bundle. A name, never the key itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_key_var: Option<String>,
+    /// Name of the secret holding the PKCS#12 password.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_key_password_var: Option<String>,
+    /// `aud` of the assertion; default the token URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assertion_audience: Option<String>,
+    /// Assertion algorithm; default RS256 for RSA keys and ES256 for EC keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assertion_alg: Option<OAuth2AssertionAlg>,
+    /// `sub` of a `jwt_bearer` assertion (impersonation where the provider allows it);
+    /// default the client id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    /// The key resolved from `client_key_var` by the engine at send time (runtime only).
+    #[serde(skip)]
+    pub resolved_key: Option<OAuth2ClientKey>,
 }
 
 /// AWS Signature Version 4.
@@ -1294,5 +1351,62 @@ impl Environment {
     /// This environment's host aliases, ready to look up.
     pub fn host_aliases(&self) -> hosts::HostAliases {
         hosts::HostAliases::new(&self.hosts)
+    }
+}
+
+#[cfg(test)]
+mod oauth2_key_tests {
+    use super::*;
+
+    #[derive(Serialize, Deserialize)]
+    struct Holder {
+        auth: Auth,
+    }
+
+    #[test]
+    fn private_key_jwt_round_trips_without_key_material() {
+        let text = r#"[auth]
+type = "oauth2"
+grant = "jwt_bearer"
+token_url = "https://oauth2.googleapis.com/token"
+client_id = "svc@p.iam.gserviceaccount.com"
+client_auth = "private_key_jwt"
+client_key_var = "GOOGLE_SA_KEY"
+client_key_password_var = "GOOGLE_SA_KEY_PASSWORD"
+assertion_audience = "https://oauth2.googleapis.com/token"
+assertion_alg = "PS256"
+subject = "alice@example.test"
+"#;
+        let h: Holder = toml::from_str(text).unwrap();
+        let Auth::OAuth2(o) = &h.auth else {
+            panic!("not oauth2")
+        };
+        assert_eq!(o.grant, OAuth2Grant::JwtBearer);
+        assert_eq!(o.client_auth, OAuth2ClientAuth::PrivateKeyJwt);
+        assert_eq!(o.client_key_var.as_deref(), Some("GOOGLE_SA_KEY"));
+        assert_eq!(o.assertion_alg, Some(OAuth2AssertionAlg::PS256));
+        assert_eq!(o.subject.as_deref(), Some("alice@example.test"));
+
+        let mut with_key = h.auth.clone();
+        if let Auth::OAuth2(o) = &mut with_key {
+            o.resolved_key = Some(OAuth2ClientKey {
+                key: "-----BEGIN PRIVATE KEY-----".into(),
+                password: Some("pw".into()),
+            });
+            assert_eq!(format!("{o:?}").matches("redacted").count(), 1);
+            assert!(!format!("{o:?}").contains("BEGIN"));
+        }
+        let back = toml::to_string(&Holder { auth: with_key }).unwrap();
+        assert!(
+            !back.contains("BEGIN") && !back.contains("resolved_key"),
+            "{back}"
+        );
+        let again: Holder = toml::from_str(&back).unwrap();
+        assert_eq!(again.auth, h.auth);
+        // A key written into the file is not a field: it is dropped (and the validator
+        // reports it as an unknown key).
+        let typo: Holder = toml::from_str(&text.replace("subject", "resolved_key")).unwrap();
+        let Auth::OAuth2(o) = typo.auth else { panic!() };
+        assert!(o.resolved_key.is_none());
     }
 }

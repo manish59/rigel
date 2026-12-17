@@ -115,7 +115,7 @@ pub(super) async fn run(cfg: &OAuth2Auth, ctx: &AuthContext<'_>) -> Result<Token
         OAuth2Grant::AuthorizationCode => authorization_code(cfg, ctx).await,
         OAuth2Grant::Implicit => implicit(cfg).await,
         OAuth2Grant::DeviceCode => device_code(cfg, ctx).await,
-        OAuth2Grant::ClientCredentials | OAuth2Grant::Password => {
+        OAuth2Grant::ClientCredentials | OAuth2Grant::Password | OAuth2Grant::JwtBearer => {
             Err(AuthError::Config("oauth2: not an interactive grant".into()))
         }
     }

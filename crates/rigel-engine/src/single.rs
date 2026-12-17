@@ -1100,6 +1100,18 @@ async fn execute_request_inner(
         };
         let mut prepared = built.prepared;
         let resolved_auth = built.resolved_auth;
+        // Evidence of who read the system: the identity of a key-signed token (ADR 0044).
+        if let rigel_model::Auth::OAuth2(c) = &resolved_auth
+            && let Some(id) = auth::oauth2::token_identity(c, &auth_ctx)
+        {
+            p.steps.record(
+                auth::oauth2::oauth2_assertion::STEP_KIND,
+                auth::oauth2::oauth2_assertion::STEP_NAME,
+                id.client_id.clone(),
+                std::time::Instant::now(),
+                Ok(id.outcome()),
+            );
+        }
         result.method = prepared.method.clone();
         // Report the URL as it was before credentials were added to the query.
         result.url = built.display_url;

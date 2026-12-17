@@ -372,6 +372,18 @@ impl Cx {
                     OAuth2Grant::Password => "password",
                     OAuth2Grant::AuthorizationCode => "authorization_code",
                     OAuth2Grant::Implicit => "implicit",
+                    _ if o.client_auth == OAuth2ClientAuth::PrivateKeyJwt => {
+                        self.warn(format!(
+                            "{label}: OAuth 2.0 private_key_jwt is not supported by Insomnia; auth dropped"
+                        ));
+                        return None;
+                    }
+                    OAuth2Grant::JwtBearer => {
+                        self.warn(format!(
+                            "{label}: OAuth 2.0 JWT bearer (signed assertion) is not supported by Insomnia; auth dropped"
+                        ));
+                        return None;
+                    }
                     OAuth2Grant::DeviceCode => {
                         self.warn(format!(
                             "{label}: OAuth 2.0 device code is not supported by Insomnia; auth dropped"
