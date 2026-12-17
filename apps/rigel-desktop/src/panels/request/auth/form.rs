@@ -173,8 +173,15 @@ const GRANTS: FieldKind = Choice(&[
     ("authorization_code", "Authorization code"),
     ("implicit", "Implicit"),
     ("device_code", "Device code"),
+    ("jwt_bearer", "JWT bearer (signed assertion)"),
 ]);
-const CLIENT_AUTH: FieldKind = Choice(&[("basic_header", "Basic header"), ("body", "Body")]);
+const CLIENT_AUTH: FieldKind = Choice(&[
+    ("basic_header", "Basic header"),
+    ("body", "Body"),
+    ("private_key_jwt", "Private key / certificate"),
+]);
+const ASSERTION_ALGS: FieldKind =
+    Choice(&[("RS256", "RS256"), ("PS256", "PS256"), ("ES256", "ES256")]);
 const JWT_ALGS: FieldKind = Choice(&[
     ("HS256", "HS256"),
     ("HS384", "HS384"),
@@ -256,10 +263,37 @@ pub fn fields(auth: &Auth) -> Vec<FieldSpec> {
                     v.push(f("device_auth_url", "Device authorization URL", Text, ""));
                 }
                 OAuth2Grant::ClientCredentials => {}
+                OAuth2Grant::JwtBearer => {
+                    v.push(f("subject", "Subject (impersonate)", Text, ""));
+                }
             }
             v.push(f("scope", "Scope", Text, "read write"));
             v.push(f("audience", "Audience", Text, ""));
             v.push(f("client_auth", "Client authentication", CLIENT_AUTH, ""));
+            if c.client_auth == rigel_model::OAuth2ClientAuth::PrivateKeyJwt
+                || c.grant == OAuth2Grant::JwtBearer
+            {
+                // Names of secrets, never the key itself (ADR 0044).
+                v.push(f("client_key_var", "Key secret name", Text, "APP_CERT"));
+                v.push(f(
+                    "client_key_password_var",
+                    "PKCS#12 password secret name",
+                    Text,
+                    "APP_CERT_PASSWORD",
+                ));
+                v.push(f(
+                    "assertion_alg",
+                    "Assertion algorithm",
+                    ASSERTION_ALGS,
+                    "",
+                ));
+                v.push(f(
+                    "assertion_audience",
+                    "Assertion audience",
+                    Text,
+                    "token URL",
+                ));
+            }
             if c.grant == OAuth2Grant::AuthorizationCode {
                 v.push(f("disable_pkce", "Disable PKCE", Bool, ""));
             }

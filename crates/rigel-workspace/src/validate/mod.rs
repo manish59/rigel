@@ -333,6 +333,16 @@ struct Use {
 struct EnvInfo {
     name: String,
     keys: BTreeSet<String>,
+    /// Keys marked `secret = true`.
+    secret_keys: BTreeSet<String>,
+}
+
+/// A secret named by an OAuth 2.0 `client_key_var` / `client_key_password_var` (ADR 0044).
+struct KeyVar {
+    var: String,
+    field: &'static str,
+    file: String,
+    line: Option<usize>,
 }
 
 /// Validation state: context (environments, connections, run values) and problems.
@@ -345,6 +355,7 @@ struct Validator {
     msg_conns: BTreeMap<String, String>,
     run_set: BTreeSet<String>,
     uses: Vec<Use>,
+    key_vars: Vec<KeyVar>,
     problems: Vec<Problem>,
     files: usize,
     /// Files checked, relative to `base`.
@@ -364,6 +375,7 @@ impl Validator {
             msg_conns: BTreeMap::new(),
             run_set: BTreeSet::new(),
             uses: Vec::new(),
+            key_vars: Vec::new(),
             problems: Vec::new(),
             files: 0,
             checked: Vec::new(),
@@ -409,6 +421,7 @@ impl Validator {
 
     fn finish(mut self) -> Report {
         self.check_variables();
+        self.check_key_vars();
         if !self.report_on.is_empty() {
             let only = &self.report_on;
             self.problems.retain(|p| only.contains(&p.file));
@@ -740,6 +753,12 @@ impl Validator {
         }
         self.envs.push(EnvInfo {
             name: env.name,
+            secret_keys: env
+                .variables
+                .iter()
+                .filter(|v| v.secret)
+                .map(|v| v.key.clone())
+                .collect(),
             keys: env.variables.into_iter().map(|v| v.key).collect(),
         });
     }
@@ -910,7 +929,125 @@ impl Validator {
         self.note_uses(file, text, &serde_json::to_value(&meta.auth).ok());
     }
 
+    /// OAuth 2.0 signed assertions (ADR 0044): the key is named, never written. A missing
+    /// or malformed name is reported here; whether the name is a secret variable is checked
+    /// once every environment is known ([`Self::check_key_vars`]).
+    fn key_var_problems(&mut self, file: &Path, text: &str, auth: &rigel_model::Auth) {
+        let rigel_model::Auth::OAuth2(o) = auth else {
+            return;
+        };
+        let signs = o.client_auth == rigel_model::OAuth2ClientAuth::PrivateKeyJwt
+            || o.grant == rigel_model::OAuth2Grant::JwtBearer;
+        if !signs {
+            return;
+        }
+        let at = |k: &str| line_of_key(text, &[Seg::Key("auth".into()), Seg::Key(k.into())]);
+        let name = o.client_key_var.as_deref().map(str::trim).unwrap_or("");
+        if name.is_empty() {
+            self.push(
+                Level::Error,
+                code::SECRET,
+                file,
+                at("client_auth").or_else(|| at("grant")),
+                "OAuth 2.0 private_key_jwt / jwt_bearer needs `client_key_var`".into(),
+                "add `client_key_var = \"APP_CERT\"`: the name of a secret variable holding \
+                 the PEM private key or base64 PKCS#12 bundle (value in the OS keychain, a vault \
+                 reference or RIGEL_SECRET_APP_CERT)"
+                    .into(),
+            );
+        }
+        for (field, value) in [
+            ("client_key_var", o.client_key_var.as_deref()),
+            (
+                "client_key_password_var",
+                o.client_key_password_var.as_deref(),
+            ),
+        ] {
+            let Some(v) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+                continue;
+            };
+            let is_name = v.len() <= 128
+                && v.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+            if !is_name {
+                self.push(
+                    Level::Error,
+                    code::SECRET,
+                    file,
+                    at(field),
+                    format!("`auth.{field}` must be the name of a secret, not a value"),
+                    "write the bare variable name (`APP_CERT`, no {{braces}}); the key or \
+                     password itself lives in the OS keychain, a vault reference or \
+                     RIGEL_SECRET_<NAME> (rotate it if it was committed)"
+                        .into(),
+                );
+                continue;
+            }
+            let rel = self.rel(file);
+            self.key_vars.push(KeyVar {
+                var: v.to_owned(),
+                field,
+                file: rel,
+                line: at(field),
+            });
+        }
+    }
+
+    /// Every `client_key_var` must name a secret variable: defined but not secret is an
+    /// error (its value would be stored in the file and shown); defined nowhere is a
+    /// warning (it can still come from RIGEL_SECRET_<NAME> in CI).
+    fn check_key_vars(&mut self) {
+        if !self.envs_loaded || self.envs.is_empty() {
+            return;
+        }
+        let vars = std::mem::take(&mut self.key_vars);
+        for k in &vars {
+            let plain: Vec<&str> = self
+                .envs
+                .iter()
+                .filter(|e| e.keys.contains(&k.var) && !e.secret_keys.contains(&k.var))
+                .map(|e| e.name.as_str())
+                .collect();
+            let anywhere = self.envs.iter().any(|e| e.keys.contains(&k.var));
+            let (level, message) = if !plain.is_empty() {
+                (
+                    Level::Error,
+                    format!(
+                        "`{}` (auth.{}) is not marked secret in environment(s): {}",
+                        k.var,
+                        k.field,
+                        plain.join(", ")
+                    ),
+                )
+            } else if !anywhere {
+                (
+                    Level::Warning,
+                    format!(
+                        "`{}` (auth.{}) is not a secret variable of any environment",
+                        k.var, k.field
+                    ),
+                )
+            } else {
+                continue;
+            };
+            self.problems.push(Problem {
+                level,
+                code: code::SECRET,
+                file: k.file.clone(),
+                line: k.line,
+                message,
+                hint: format!(
+                    "add `{}` with `secret = true` and an empty value to every environment \
+                     (value in the OS keychain or a vault reference), or set RIGEL_SECRET_{} in CI",
+                    k.var, k.var
+                ),
+            });
+        }
+        self.key_vars = vars;
+    }
+
     fn auth_problems(&mut self, file: &Path, text: &str, auth: &rigel_model::Auth, at: &str) {
+        self.key_var_problems(file, text, auth);
         for field in checks::auth_literals(auth, at) {
             let leaf = field.rsplit('.').next().unwrap_or(&field).to_owned();
             self.push(
@@ -974,6 +1111,7 @@ impl Validator {
                 "add `name = \"Create order\"` (shown in the sidebar and reports)".into(),
             );
         }
+        self.key_var_problems(file, text, &r.auth);
         for (field, key) in checks::request_literals(&r) {
             self.push(
                 Level::Error,

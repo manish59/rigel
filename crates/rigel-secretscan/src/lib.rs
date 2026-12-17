@@ -117,6 +117,14 @@ fn rules() -> &'static [Rule] {
                 r"(-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----)",
                 0.0,
             ),
+            // A key without PEM armour: base64 DER of a PKCS#12 bundle (version 3), an
+            // unencrypted PKCS#8 RSA key or a PKCS#8 P-256 key (ADR 0044).
+            mk(
+                "private_key.der_base64",
+                Severity::High,
+                r"\b((?:MII[A-Za-z0-9+/]{3}IBAzCC|MII[A-Za-z0-9+/]{3}IBADANBgkqhkiG9w0BAQEF|MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEH)[A-Za-z0-9+/]{32,}={0,2})",
+                3.0,
+            ),
             mk(
                 "jwt",
                 Severity::Medium,
@@ -832,6 +840,31 @@ mod tests {
         add_ignore(dir.path(), &f[0]).unwrap();
         assert!(scan_dir(dir.path()).unwrap().is_empty());
         assert_eq!(load_ignore(dir.path()).len(), 1);
+    }
+
+    #[test]
+    fn base64_der_keys_and_bundles_are_found() {
+        // Prefixes of real encodings (PKCS#12 from `openssl pkcs12 -export`, PKCS#8 RSA and
+        // P-256 keys) padded with test bytes; never a usable key.
+        let tail = "Q2xhdWRlVGVzdE9ubHlOb3RBUmVhbEtleUJ5dGVzMTIzNDU2Nzg5MGFiY2RlZg==";
+        for prefix in [
+            "MIIJ5wIBAzCCCZUGCSqGSIb3DQEHAaCCCYYEggmC",
+            "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ",
+            "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg",
+        ] {
+            let line = format!("client_key = \"{prefix}{tail}\"");
+            let f = scan_text("a.req.toml", &line);
+            assert_eq!(f.len(), 1, "{prefix}");
+            assert_eq!(f[0].rule, "private_key.der_base64");
+            assert!(!f[0].redacted.contains(prefix), "{}", f[0].redacted);
+        }
+        // A certificate or public key is not a secret.
+        assert!(
+            rules_of("MIIDazCCAlOgAwIBAgIUQ2xhdWRlVGVzdE9ubHlOb3RBUmVhbEtleUJ5dGVz").is_empty()
+        );
+        assert!(
+            rules_of("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEQ2xhdWRlVGVzdE9ubHlOb3RB").is_empty()
+        );
     }
 
     #[test]

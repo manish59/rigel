@@ -403,3 +403,100 @@ fn a_known_table_holding_only_unknown_keys_is_reported() {
     assert_eq!(odd.len(), 1, "{unknown:#?}");
     assert!(odd[0].1.contains("`extra`"), "{unknown:#?}");
 }
+
+#[test]
+fn oauth2_signing_key_is_named_by_a_secret_variable() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    good(root);
+    // `ENTRA_APP_CERT` is secret in local, plain in staging; `MISSING` is defined nowhere.
+    write(
+        root,
+        "environments/local.toml",
+        "name = \"local\"\n\n[[variables]]\nkey = \"base_url\"\nvalue = \"http://localhost\"\n\n\
+         [[variables]]\nkey = \"api_token\"\nvalue = \"\"\nsecret = true\n\n\
+         [[variables]]\nkey = \"ENTRA_APP_CERT\"\nvalue = \"\"\nsecret = true\n",
+    );
+    write(
+        root,
+        "environments/staging.toml",
+        "name = \"staging\"\n\n[[variables]]\nkey = \"base_url\"\nvalue = \"http://localhost\"\n\n\
+         [[variables]]\nkey = \"api_token\"\nvalue = \"\"\nsecret = true\n\n\
+         [[variables]]\nkey = \"ENTRA_APP_CERT\"\nvalue = \"cert.p12\"\nsecret = false\n",
+    );
+    let item = |var_line: &str| {
+        format!(
+            "name = \"Graph\"\nmethod = \"GET\"\nurl = \"{{{{base_url}}}}/me\"\n\n[auth]\n\
+             type = \"oauth2\"\ntoken_url = \"https://login.example/token\"\nclient_id = \"app\"\n\
+             client_auth = \"private_key_jwt\"\n{var_line}scope = \"https://graph.example/.default\"\n"
+        )
+    };
+    write(
+        root,
+        "collections/orders/checkout/10-plain.req.toml",
+        &item("client_key_var = \"ENTRA_APP_CERT\"\n"),
+    );
+    write(
+        root,
+        "collections/orders/checkout/11-none.req.toml",
+        &item(""),
+    );
+    write(
+        root,
+        "collections/orders/checkout/12-braces.req.toml",
+        &item("client_key_var = \"{{ENTRA_APP_CERT}}\"\nclient_key_password_var = \"MISSING\"\n"),
+    );
+    let r = validate(root);
+    let got = codes(&r);
+    let has = |file: &str, needle: &str, level: Level| {
+        r.problems
+            .iter()
+            .any(|p| p.file.ends_with(file) && p.message.contains(needle) && p.level == level)
+    };
+    assert!(
+        has(
+            "10-plain.req.toml",
+            "not marked secret in environment(s): staging",
+            Level::Error
+        ),
+        "{got:?}"
+    );
+    assert!(
+        has("11-none.req.toml", "needs `client_key_var`", Level::Error),
+        "{got:?}"
+    );
+    assert!(
+        has(
+            "12-braces.req.toml",
+            "must be the name of a secret",
+            Level::Error
+        ),
+        "{got:?}"
+    );
+    assert!(
+        has(
+            "12-braces.req.toml",
+            "`MISSING` (auth.client_key_password_var) is not a secret variable",
+            Level::Warning
+        ),
+        "{got:?}"
+    );
+    // A key written into the item instead is refused by the scanner and as an unknown key.
+    write(
+        root,
+        "collections/orders/checkout/13-literal.req.toml",
+        &item(
+            "client_key = \"-----BEGIN PRIVATE KEY-----\\nMIIEvQ\"\nclient_key_var = \"ENTRA_APP_CERT\"\n",
+        ),
+    );
+    let r = validate(root);
+    assert!(
+        r.problems
+            .iter()
+            .any(|p| p.file.ends_with("13-literal.req.toml")
+                && p.level == Level::Error
+                && p.message.contains("private_key")),
+        "{:?}",
+        codes(&r)
+    );
+}

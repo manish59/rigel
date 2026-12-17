@@ -9532,6 +9532,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "mail-parser",
+ "rcgen",
  "regex",
  "reqwest 0.13.5",
  "rigel-engine",
