@@ -82,6 +82,10 @@ pub struct McpConfig {
     /// The folder `create_project` may create a project in, or inside (the directory the
     /// server was started in). `None` disables `create_project`.
     pub create_root: Option<PathBuf>,
+    /// `create_root` is the user's home folder: `create_project` needs a `dir` naming a new
+    /// folder below it and the user's confirmation in the client (MCP elicitation), and never
+    /// creates the project at the home folder itself (ADR 0048).
+    pub create_in_home: bool,
     /// A project that exists but has no collection yet (the server starts anyway; tools that
     /// need a collection say how to add one). `None` when collections are served or when
     /// there is no project at all.
@@ -114,6 +118,7 @@ impl McpConfig {
             max_cache_bytes: 512 * 1024 * 1024,
             trusted_roots: Vec::new(),
             create_root: None,
+            create_in_home: false,
             project_root: None,
             allow_agent_writes: false,
         }
@@ -164,6 +169,8 @@ struct Inner {
     /// Places each served collection used when the session started: HTTP origins (the hosts a
     /// send may go to besides `allowed_hosts`) and connection endpoints, kept apart.
     baseline: BTreeMap<PathBuf, SessionHosts>,
+    /// Fixtures `start_fixtures` started for this session (ADR 0048).
+    fixtures: crate::fixtures::SessionFixtures,
 }
 
 /// The places a collection used when the session started, kept apart by kind so a database
@@ -423,7 +430,9 @@ pub struct SetEnvVarArgs {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct CreateProjectArgs {
     /// Folder for the project: the folder the server was started in (default) or a folder
-    /// inside it, e.g. `qa`. Never outside it.
+    /// inside it, e.g. `qa`. Never outside it. When the server was started in the home folder,
+    /// `dir` is required (a relative path such as `work/orders-validation`, no `..`, no hidden
+    /// folders) and the user confirms in the client before anything is written.
     pub dir: Option<String>,
     /// Project name (default: the folder name).
     pub name: Option<String>,
@@ -432,6 +441,16 @@ pub struct CreateProjectArgs {
     pub base_url: Option<String>,
     /// Name of the first, empty collection (default `tests`).
     pub collection: Option<String>,
+}
+
+/// Arguments for `start_fixtures`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct FixturesArgs {
+    /// Collection (as for create_item).
+    pub collection: Option<String>,
+    /// Folder whose `[[fixtures]]` start (with those of the folders above and below it);
+    /// omit for every fixture of the collection.
+    pub folder: Option<String>,
 }
 
 /// Arguments for `validation_guide`.
@@ -1364,6 +1383,7 @@ impl RigelMcp {
             .collect();
         let inner = Inner {
             baseline,
+            fixtures: Default::default(),
             collections: std::sync::RwLock::new(cfg.collections.clone()),
             http: HttpClient::new(Some(cfg.request_timeout)),
             tokens: TokenCache::default(),
@@ -2104,7 +2124,7 @@ impl RigelMcp {
 
     /// Generate a cross-service test folder.
     #[tool(
-        description = "Create a cross-service test as a folder of numbered items with Python test scripts: steps of type http (method, url, headers, json, expect_status), db (connection, sql with $1/?/@P1 placeholders, params, expect_rows), message (source like kafka:order-events, connection, match {key, body_contains, json_path, equals}, timeout_ms) and redis (connection, key). With `validation` it is written into every step (any failing step fails the requirement). Each step may `expect` [{path, equals | not_equals | equals_var | not_equals_var | contains | exists}] and `save` [{var, path}] values that later steps use as {{var}}. Returns the paths and any problems; the user sees the files in the Rigel app and runs them."
+        description = "Create a cross-service test as a folder of numbered items with Python test scripts: steps of type http (method, url, headers, params [{key, value}] as query parameters, auth as the item [auth] object e.g. {\"type\": \"bearer\", \"token\": \"{{api_token}}\"}, json, expect_status), db (connection, sql with $1/?/@P1 placeholders, params, expect_rows), message (source like kafka:order-events, connection, match {key, body_contains, json_path, equals}, timeout_ms) and redis (connection, key). With `validation` it is written into every step (any failing step fails the requirement). Each step may `expect` [{path, equals | not_equals | equals_var | not_equals_var | contains | exists}] and `save` [{var, path}] values that later steps use as {{var}}. Every step is validated like create_item: literal secrets in headers, params or auth refuse the write. Returns the paths and any problems; the user sees the files in the Rigel app and runs them."
     )]
     async fn create_cross_test(
         &self,
@@ -2120,7 +2140,7 @@ impl RigelMcp {
 
     /// `rigel validate` over MCP.
     #[tool(
-        description = "Validate the project (or one file/folder of it): every problem with file, line, code and a fix hint (TOML errors, unknown keys, missing connections, {{var}} in SQL, params count, script lang, variables no environment defines, literal secrets). Values are never quoted."
+        description = "Validate the project (or one file/folder of it): every problem with file, line, code and a fix hint (TOML errors, unknown keys, missing connections, {{var}} in SQL, params count, script lang, variables no environment defines, literal secrets, folder [[fixtures]]). Values are never quoted. `overrides` lists every reviewed not-secret.toml entry (written by a person, never by an agent)."
     )]
     async fn validate(
         &self,
@@ -2458,7 +2478,7 @@ impl RigelMcp {
 
     /// Create the project (project-less start).
     #[tool(
-        description = "Create a Rigel project (rigel-project.toml, a `local` environment, .gitignore, AGENTS.md) and a first empty collection in the folder this server was started in, or in a folder inside it (`dir`). Only available while there is no project; refuses when one exists and never writes outside the starting folder. The session switches to the new project at once: no restart. The new project is not trusted to run scripts (run_protocol needs the user to start the server with --trust-project)."
+        description = "Create a Rigel project (rigel-project.toml, a `local` environment, .gitignore, AGENTS.md) and a first empty collection in the folder this server was started in, or in a folder inside it (`dir`). Only available while there is no project; refuses when one exists and never writes outside the starting folder. Started in the home folder: give `dir` (a relative folder below it, no `..`, not hidden); the user is asked to confirm in the chat first, and a project at the home folder itself or a filesystem root is always refused. The session switches to the new project at once: no restart. The new project is not trusted to run scripts (run_protocol needs the user to start the server with --trust-project)."
     )]
     async fn create_project(
         &self,
@@ -2538,6 +2558,57 @@ impl RigelMcp {
         self.finish(&peer, started, call, r).await
     }
 
+    /// Start the folder fixtures for the session.
+    #[tool(
+        description = "Start the `[[fixtures]]` of a folder (and of the folders above and below it), or of the whole collection: Rigel's own test services only, `rigel mock` serving saved examples or an OpenAPI file and `rigel services` (mail, sms, webhooks, oidc), on loopback. Trusted projects only. They stay up for the session: runs of those folders reset them instead of starting their own. Runs start and stop fixtures by themselves, so call this only to explore against them (run_request). Returns what runs and the run values (rigel_mock_base, ...)."
+    )]
+    async fn start_fixtures(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<FixturesArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let mut call = Call::new("start_fixtures");
+        call.request = a.folder.clone();
+        let r = async {
+            let root = self.resolve_root(a.collection.as_deref())?;
+            let trust = self.inner.cfg.trust_for(&root);
+            let out = self
+                .inner
+                .fixtures
+                .start(&root, a.folder.as_deref(), trust)
+                .await;
+            if out.is_err() && trust != Trust::Full {
+                call.decision = "deny: project not trusted".into();
+            }
+            out
+        }
+        .await;
+        self.finish(&peer, started, call, r).await
+    }
+
+    /// Reset the session's fixtures.
+    #[tool(
+        description = "Put the fixtures started with start_fixtures back to a fresh state without restarting them: a mock forgets its calls and its `@N` fault counters (a throttle answers 429 again), services drop what they captured."
+    )]
+    async fn reset_fixtures(&self, peer: Peer<RoleServer>) -> CallToolResult {
+        let started = Instant::now();
+        let call = Call::new("reset_fixtures");
+        let r = self.inner.fixtures.reset().await;
+        self.finish(&peer, started, call, r).await
+    }
+
+    /// Stop the session's fixtures.
+    #[tool(
+        description = "Stop the fixtures started with start_fixtures (they also stop when the session ends)."
+    )]
+    async fn stop_fixtures(&self, peer: Peer<RoleServer>) -> CallToolResult {
+        let started = Instant::now();
+        let call = Call::new("stop_fixtures");
+        let r = self.inner.fixtures.stop().await;
+        self.finish(&peer, started, call, r).await
+    }
+
     /// The validation guide as a tool.
     #[tool(
         description = "Read-only: the validation guide (also the prompt validation_guide and the resource rigel://docs/validation, for agents that cannot call prompts). With `platform` (databricks, aws, snowflake, postgres, mysql) it includes the order of work, safety rules and a request example per phase; without, the general guide. Call this first when building a validation protocol."
@@ -2583,8 +2654,37 @@ impl RigelMcp {
             return Err("a Rigel project is already open in this session; create_project only works before one exists".into());
         }
         let base = self.inner.cfg.create_root.clone().ok_or(
-            "there is no folder here where a project may be created (the server was started in your home folder, a filesystem root or without a folder): start your agent inside the repository folder",
+            "there is no folder here where a project may be created (the server was started in a filesystem root or without a folder): start your agent inside the repository folder",
         )?;
+        let in_home = self.inner.cfg.create_in_home;
+        if in_home {
+            let dir = home_dir_arg(a.dir.as_deref())?;
+            let (name, _, _) = client_identity(peer);
+            let prompt = format!(
+                "Create a Rigel project in {}? The MCP server was started in your home folder, \
+                 so the agent asks first. Rigel writes rigel-project.toml, a `local` \
+                 environment, .gitignore, AGENTS.md and an empty collection there, nothing \
+                 else. Requested by the MCP client {name}.",
+                base.join(&dir).display()
+            );
+            match peer.elicit::<Approval>(prompt).await {
+                Ok(Some(ap)) if ap.approve => {}
+                Ok(_) | Err(ElicitationError::UserDeclined | ElicitationError::UserCancelled) => {
+                    return Err(
+                        "the user declined creating a project there; nothing was written".into(),
+                    );
+                }
+                Err(_) => {
+                    return Err(
+                        "the server was started in your home folder, where creating a project \
+                         needs the user's confirmation in the chat, and this client cannot ask \
+                         (no elicitation support); nothing was written. Ask the user to start \
+                         the agent inside the project's folder instead"
+                            .into(),
+                    );
+                }
+            }
+        }
         let url = a
             .base_url
             .as_deref()
@@ -2611,7 +2711,7 @@ impl RigelMcp {
             .filter(|c| !c.trim().is_empty())
             .unwrap_or_else(|| "tests".into());
         let (project, collection) = tokio::task::spawn_blocking(move || {
-            create_project_in(&base, &dir, name.as_deref(), url.as_deref(), &coll)
+            create_project_in(&base, &dir, name.as_deref(), url.as_deref(), &coll, in_home)
         })
         .await
         .map_err(|e| e.to_string())??;
@@ -2649,8 +2749,12 @@ fn create_project_in(
     name: Option<&str>,
     base_url: Option<&str>,
     collection: &str,
+    in_home: bool,
 ) -> Result<(PathBuf, PathBuf), String> {
     use std::path::Component;
+    if in_home {
+        home_dir_arg(Some(dir))?;
+    }
     let rel = Path::new(dir.trim());
     if rel
         .components()
@@ -2673,7 +2777,10 @@ fn create_project_in(
     let real = std::fs::canonicalize(existing).map_err(|e| e.to_string())?;
     let home = directories::BaseDirs::new().and_then(|b| std::fs::canonicalize(b.home_dir()).ok());
     let unfit = |p: &Path| p.parent().is_none() || home.as_deref() == Some(p);
-    if unfit(&base) || (existing == target && unfit(&real)) {
+    // Started in the home folder (confirmed by the user): only a folder below it, never the
+    // home folder itself, whatever `dir` resolves to.
+    let base_ok = in_home && base.parent().is_some() && real != base;
+    if (unfit(&base) && !base_ok) || (existing == target && unfit(&real)) {
         return Err(
             "refusing to create a project in your home folder or a filesystem root: start your agent inside the repository folder"
                 .into(),
@@ -2738,6 +2845,29 @@ fn create_project_in(
         )
     })?;
     Ok((target, coll))
+}
+
+/// `dir` for a project below the home folder: required, relative, no `..`, no hidden or empty
+/// parts (so never `~/.ssh/x`, never the home folder itself).
+fn home_dir_arg(dir: Option<&str>) -> Result<String, String> {
+    use std::path::Component;
+    let d = dir.map(str::trim).unwrap_or_default();
+    let rel = Path::new(d);
+    let parts: Vec<Component> = rel.components().collect();
+    let plain = !parts.is_empty()
+        && parts.iter().all(|c| match c {
+            Component::Normal(s) => !s.to_string_lossy().starts_with('.'),
+            _ => false,
+        });
+    if d.is_empty() || rel.is_absolute() || !plain || d.len() > 200 {
+        return Err(
+            "the server was started in your home folder: give `dir`, a new folder below it \
+             such as `work/orders-validation` (relative, no `..`, no hidden folders). A \
+             project at the home folder itself is never created"
+                .into(),
+        );
+    }
+    Ok(d.to_owned())
 }
 
 fn clean_name(n: &str) -> Result<(), String> {
@@ -4075,6 +4205,12 @@ impl RigelMcp {
             crate::protocol::preflight(g, &c, scopes.env.as_ref())?;
         }
         let iterations = a.iterations.unwrap_or(1).clamp(1, 1000);
+        // Folder fixtures (ADR 0048): the session's, reset, or fresh ones for this run.
+        let mut fixtures = self
+            .inner
+            .fixtures
+            .for_run(&root, a.folder.as_deref(), self.inner.cfg.trust_for(&root))
+            .await?;
 
         let selected: Vec<_> = c
             .flatten()
@@ -4248,6 +4384,8 @@ impl RigelMcp {
             trust: self.inner.cfg.trust_for(&root),
             secret_resolver: resolver.map(|r| r as Arc<dyn rigel_engine::SecretResolver>),
             response_fault,
+            run_values: fixtures.run_values.iter().cloned().collect(),
+            capture: fixtures.capture.clone(),
             ..Default::default()
         };
         let runner = Runner::new(self.inner.http.clone(), Engines::default());
@@ -4337,11 +4475,15 @@ impl RigelMcp {
             tokio::task::spawn_blocking(move || rigel_engine::scope::project_name(&r2))
                 .await
                 .ok();
+        fixtures.finish().await;
+        let mut warnings = runtime.warnings;
+        warnings.extend(fixtures.note.take());
         Ok(Executed {
             scope: initial_scope,
             summary,
             denials,
-            warnings: runtime.warnings,
+            warnings,
+            fixtures: fixtures.lines(),
         })
     }
 
@@ -4355,6 +4497,7 @@ impl RigelMcp {
             summary,
             denials,
             warnings,
+            fixtures,
             ..
         } = self.execute(peer, call, a).await?;
         let all_failed: Vec<_> = summary.results.iter().filter(|r| r.failed()).collect();
@@ -4397,6 +4540,9 @@ impl RigelMcp {
             // Untrusted collection: say what was not done instead of passing silently.
             out["incomplete"] = json!(true);
             out["warnings"] = json!(restricted_notes);
+        }
+        if !fixtures.is_empty() {
+            out["fixtures"] = json!(fixtures);
         }
         Ok(out)
     }
@@ -4503,6 +4649,9 @@ fn run_view(ex: &Executed) -> Value {
         out["incomplete"] = json!(true);
         out["warnings"] = json!(ex.warnings);
     }
+    if !ex.fixtures.is_empty() {
+        out["fixtures"] = json!(ex.fixtures);
+    }
     out
 }
 
@@ -4535,6 +4684,8 @@ struct Executed {
     summary: rigel_engine::RunSummary,
     denials: Vec<String>,
     warnings: Vec<String>,
+    /// Fixtures the run used, one line each (started and stopped, or reset).
+    fixtures: Vec<String>,
 }
 
 /// Checks every send a run makes (including script-driven ones) against the

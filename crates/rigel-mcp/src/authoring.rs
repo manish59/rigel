@@ -336,7 +336,9 @@ pub fn set_env_var(
     if value.len() > 4096 {
         return Err("`value` is longer than 4096 bytes; it is not a plain setting".into());
     }
-    if secret_looking_key(key) {
+    // A paging cursor (`continuationToken = "2026-12-03|1"`) is a position, not a secret:
+    // the value is weighed with the name (ADR 0048).
+    if secret_looking_key(key) && !rigel_secretscan::is_paging_cursor(key, value) {
         return Err(format!(
             "`{key}` looks like a secret, so set_env_var will not write it. {SECRETS_ELSEWHERE}"
         ));

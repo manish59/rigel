@@ -63,6 +63,12 @@ fn check(s: &Snippet) -> usize {
         rigel_model::Body::deserialize(body.clone())
             .unwrap_or_else(|e| panic!("{}: bad [body]: {e}\n{}", s.source, s.text));
     }
+    // Folder fixtures (ADR 0048) parse with the runner's own parser (unknown keys refused).
+    if table.contains_key("fixtures") {
+        let f = rigel_assure::fixtures::parse(&s.text)
+            .unwrap_or_else(|e| panic!("{}: bad [[fixtures]]: {e}\n{}", s.source, s.text));
+        assert!(!f.is_empty(), "{}", s.source);
+    }
     if s.partial {
         return 0;
     }
