@@ -221,6 +221,73 @@ fn jwt_is_signed(tok: &str) -> bool {
     !alg.eq_ignore_ascii_case("none") && !sig.is_empty()
 }
 
+/// Key names (compared lowercase with `_`, `-`, `$` and spaces removed) that name a paging
+/// cursor: a position in a list, not a credential, even though some contain "token".
+const PAGING_NAMES: &[&str] = &[
+    "continuationtoken",
+    "nextpagetoken",
+    "pagetoken",
+    "nexttoken",
+    "cursor",
+    "nextcursor",
+    "pagecursor",
+    "skiptoken",
+];
+
+/// Longest value (in characters, after percent-decoding) that can pass as a paging cursor.
+const MAX_CURSOR_CHARS: usize = 40;
+
+/// True when `name` is a paging-cursor name (`continuationToken`, `nextPageToken`,
+/// `pageToken`, `cursor`, `next_cursor`, `skipToken`, `$skiptoken`, ...).
+pub fn is_paging_name(name: &str) -> bool {
+    let n: String = name
+        .chars()
+        .filter(|c| !matches!(c, '-' | '_' | ' ' | '$'))
+        .flat_map(char::to_lowercase)
+        .collect();
+    PAGING_NAMES.contains(&n.as_str())
+}
+
+/// `%XX` escapes decoded byte for byte (invalid escapes kept), for measuring a value.
+fn percent_decoded(v: &str) -> String {
+    let b = v.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Some(x) = std::str::from_utf8(&b[i + 1..i + 3])
+                .ok()
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(x);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// True when `value`, held by a key called `name`, is a paging cursor and not a credential:
+/// the name is a paging name ([`is_paging_name`]) and the value is short (at most 40
+/// characters) and low in information: mostly digits and separators (a date, a counter, an
+/// offset), or low entropy. A value any detector flags, or one that looks like a random token
+/// (long, letter-heavy, high entropy), is still a credential under any name.
+pub fn is_paging_cursor(name: &str, value: &str) -> bool {
+    if !is_paging_name(name) {
+        return false;
+    }
+    let v = percent_decoded(value.trim());
+    let n = v.chars().count();
+    if n == 0 || n > MAX_CURSOR_CHARS || !scan_text("value", &v).is_empty() {
+        return false;
+    }
+    let letters = v.chars().filter(char::is_ascii_alphabetic).count();
+    letters * 3 <= n || entropy(&v) < 3.0
+}
+
 /// Scan one text blob; `file` is only used to label findings.
 pub fn scan_text(file: &str, text: &str) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::new();
@@ -769,6 +836,41 @@ mod tests {
         assert_eq!(f[0].rule, "authorization.high_entropy");
         assert_eq!(f[0].line, 2);
         assert!(!f[0].redacted.contains("Zk9PxL4m"));
+    }
+
+    #[test]
+    fn paging_cursors_are_not_credentials() {
+        // The value that was refused in the field (a date and a counter, percent-encoded).
+        for (k, v) in [
+            ("continuationToken", "'2026-12-03%7C1'"),
+            ("continuationToken", "2026-12-03%7C1"),
+            ("nextPageToken", "20"),
+            ("pageToken", "page2"),
+            ("cursor", "1700000000"),
+            ("next_cursor", "abc"),
+            ("skipToken", "100"),
+            ("$skiptoken", "500"),
+        ] {
+            assert!(is_paging_cursor(k, v), "{k}={v}");
+        }
+    }
+
+    #[test]
+    fn real_tokens_under_paging_names_still_flag() {
+        for (k, v) in [
+            ("continuationToken", "AbCdEfGh1234IjKlMnOp5678"),
+            ("nextPageToken", "c2VjcmV0LXRva2VuLXZhbHVlLTEyMzQ1"),
+            ("cursor", "ghp_aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6"),
+            ("pageToken", "x9Qm2LpZ7vRt4KwB8nYc"),
+            ("skipToken", &"7".repeat(41)),
+            ("pageToken", ""),
+        ] {
+            assert!(!is_paging_cursor(k, v), "{k}={v}");
+        }
+        // Not a paging name: never a cursor, whatever the value.
+        for k in ["token", "access_token", "api_key", "session"] {
+            assert!(!is_paging_cursor(k, "20"), "{k}");
+        }
     }
 
     #[test]
