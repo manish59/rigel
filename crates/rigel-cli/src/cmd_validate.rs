@@ -59,6 +59,17 @@ pub fn run(args: ValidateArgs, json: bool) -> Result<bool> {
     for p in &report.problems {
         println!("{p}");
     }
+    // Every reviewed override shows, so none hides a credential silently (ADR 0048).
+    for o in &report.overrides {
+        println!(
+            "{}: not-secret override: `{}` in {} ({}){}",
+            validate::NOT_SECRET_FILE,
+            o.key,
+            o.path,
+            o.reason,
+            if o.used { "" } else { " [matched nothing]" }
+        );
+    }
     let errors = report.errors;
     let warnings = report.warnings;
     let files = report.files;

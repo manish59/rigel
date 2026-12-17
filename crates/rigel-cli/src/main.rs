@@ -905,6 +905,28 @@ async fn run_collection_once(
         }
         notices.push(n);
     }
+    // Folder fixtures (ADR 0048): Rigel's own mock/services for the folders this run
+    // touches, started fresh now and stopped when the run ends (dropped at return).
+    let (run_fixtures, fixture_note) =
+        rigel_assure::fixtures::start_for_run(dir, args.folder.as_deref(), trust)
+            .await
+            .map_err(anyhow::Error::msg)?;
+    if let Some(n) = fixture_note {
+        if !json {
+            eprintln!("warning: {n}");
+        }
+        notices.push(n);
+    }
+    if !json {
+        for f in run_fixtures.describe() {
+            eprintln!("{}", f.line());
+        }
+    }
+    for (k, v) in run_fixtures.run_values() {
+        globals.entry(k).or_insert(v);
+    }
+    let script_capture =
+        script_capture.or_else(|| run_fixtures.capture_service(Some(run_id.clone())));
     // Governance: refuse the whole run up front when a policy forbids it, then
     // enforce the policy on every send (redirect hops included).
     let collection_name = collection.meta.name.clone();
