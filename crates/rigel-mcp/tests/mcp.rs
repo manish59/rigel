@@ -39,6 +39,7 @@ async fn lists_every_tool() {
             "project_overview",
             "protocol_status",
             "prove",
+            "render_report",
             "run",
             "run_collection",
             "run_protocol",

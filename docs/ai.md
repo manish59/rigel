@@ -78,6 +78,7 @@ HTTP and the bearer token is the only protection (put TLS in front of it). Prefe
 | `run_protocol` | Runs the protocol and writes the evidence folder; see below. |
 | `protocol_status` | Read-only freeze status of the protocol: the latest freeze tag (commit, date, counts, digest), whether HEAD is that tag, and the requirement and test files changed since it, or `never frozen`. Agents cannot freeze: a person runs `rigel protocol freeze` or uses the app's Freeze... button. Trusted projects only. |
 | `verify_evidence` | Checks an evidence folder (inside the project) against its `SHA256SUMS`: `OK` or `MISMATCH` with the files, and the fingerprint. |
+| `render_report` | Renders a PDF report of an evidence folder (built-in or `reports/<name>.typ` Typst template) and adds it through the folder's change history; never changes a result. |
 
 The server also offers the file-format guide as the resource `rigel://docs/file-format`
 (text/markdown), the validation guide as `rigel://docs/validation`, and the prompts

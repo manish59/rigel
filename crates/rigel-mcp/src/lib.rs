@@ -12,6 +12,7 @@ pub mod install;
 pub mod policy;
 pub mod protocol;
 pub mod redact;
+pub mod report;
 pub mod server;
 pub mod shape;
 pub mod validation;

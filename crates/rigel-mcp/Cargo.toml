@@ -36,6 +36,8 @@ tokio-util = "0.7"
 schemars = "1.2.3"
 
 [dev-dependencies]
+# render_report renders in tests (the `rigel` binary enables `pdf` by default).
+rigel-assure = { workspace = true, features = ["pdf"] }
 wiremock.workspace = true
 tempfile.workspace = true
 reqwest.workspace = true

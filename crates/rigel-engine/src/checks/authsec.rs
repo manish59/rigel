@@ -485,6 +485,7 @@ pub async fn run_auth_tests(
                 error: None,
                 skipped: false,
                 visualizer: None,
+                published: Default::default(),
             };
             let mut outcome = VariantOutcome {
                 path: item.path.clone(),

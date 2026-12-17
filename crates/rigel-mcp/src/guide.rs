@@ -394,6 +394,27 @@ fn notes(platform: &str) -> &'static str {
 
 /// The text of the `validation_guide` prompt for `platform`, with the user's own description of
 /// the system when given. `Err` names the supported platforms.
+/// The reports part of the validation guide (ADR 0045); the example template follows it.
+const REPORTS_GUIDE: &str = "## Reports (PDF)\n\
+     * A test script hands computed findings to the report with \
+     `rigel.evidence.publish(key, value)` (JavaScript or Python; `pm.evidence.publish` is the \
+     same): a JSON value stored under the step's `published` in evidence.json, secrets masked, \
+     hashed with the rest. Keys: 1-64 characters of A-Z a-z 0-9 _ . -; at most 256 KiB per step \
+     (beyond that the script errors and the step fails). Example: \
+     `rigel.evidence.publish(\"rule.R-7\", {ok: true, checked: rows.length})`.\n\
+     * render_report (or `rigel protocol report <evidence> [--template reports/<name>.typ] \
+     [--pdfa]`) renders a PDF with Typst and adds it to the evidence folder through its change \
+     history; it never changes a result. Without a template it renders the built-in report.\n\
+     * Project templates are `reports/<name>.typ`, reviewed in the pull request; everything \
+     under `reports/` is in the freeze digest. A template reads `json(\"evidence.json\")`, the \
+     captures and screenshots it names, and files next to the template (no `..`, no symlinks, \
+     no network, no `@preview` packages: vendor one next to the template). `sys.inputs` has \
+     `evidence-sha256`, `verdict` (pass|fail|incomplete), `verdict-text`, `freeze-line`, \
+     `frozen`, `scope`, `rigel-version`, `template`. Only the bundled font (Libertinus Serif) \
+     is available; the date is the run's end time, so the same inputs give the same bytes. \
+     Typst errors come back as `reports/<name>.typ:line:column: error: ...`.\n\
+     * A complete template:\n```typst\n";
+
 pub fn validation_guide(platform: &str, system: Option<&str>) -> Result<String, String> {
     let platform = platform.trim().to_ascii_lowercase();
     let exs = examples(&platform).ok_or_else(|| {
@@ -473,6 +494,9 @@ pub fn validation_guide(platform: &str, system: Option<&str>) -> Result<String, 
          * Say plainly in `expected` what a reviewer should see. A test that asserts nothing is \
          flagged by summarize.\n\n",
     );
+    t.push_str(REPORTS_GUIDE);
+    t.push_str(rigel_assure::report_pdf::EXAMPLE_TEMPLATE);
+    t.push_str("```\n\n");
     t.push_str("## How to call this platform\n");
     t.push_str(notes(&platform));
     t.push_str("\n\n## Examples (adapt names; they validate as written)\n");
@@ -492,6 +516,18 @@ pub fn validation_guide(platform: &str, system: Option<&str>) -> Result<String, 
 mod tests {
     use super::*;
     use rigel_model::{Request, RequestKind};
+
+    #[test]
+    fn reports_are_documented_with_the_same_example_template() {
+        let ex = rigel_assure::report_pdf::EXAMPLE_TEMPLATE;
+        let g = validation_guide("postgres", None).unwrap();
+        assert!(g.contains("rigel.evidence.publish") && g.contains("render_report"));
+        assert!(g.contains(ex), "the guide lost the example template");
+        assert!(
+            VALIDATION_DOC.contains(ex),
+            "docs/validation.md differs from report_example.typ"
+        );
+    }
 
     #[test]
     fn every_example_parses_through_the_model() {

@@ -257,6 +257,9 @@ pub struct RequestResult {
     /// `pm.visualizer.set` output, if a script set one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visualizer: Option<Visualizer>,
+    /// Values the request's scripts published with `rigel.evidence.publish` (ADR 0045).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub published: BTreeMap<String, serde_json::Value>,
     /// Times the request was sent (1 unless retried).
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub attempts: u32,
@@ -1071,6 +1074,7 @@ fn blank_result(iteration: u32, ancestors: &[&Folder], item: &RequestItem) -> Re
         error: None,
         skipped: false,
         visualizer: None,
+        published: Default::default(),
         attempts: 1,
         flaky: false,
         quarantined: false,

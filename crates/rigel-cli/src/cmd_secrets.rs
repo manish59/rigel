@@ -698,6 +698,7 @@ mod tests {
             error: Some("bad hunter2-secret".into()),
             skipped: false,
             visualizer: None,
+            published: Default::default(),
             attempts: 1,
             flaky: false,
             quarantined: false,

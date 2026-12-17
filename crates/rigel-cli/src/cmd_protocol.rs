@@ -1,4 +1,4 @@
-//! `rigel protocol run | sign-step | verify | freeze | status`: validation protocol runs and their evidence
+//! `rigel protocol run | sign-step | report | verify | freeze | status`: validation protocol runs and their evidence
 //! folder (ADR 0041, `docs/validation.md`).
 //!
 //! Exit codes of `run`: 0 every step passed, 1 any deviation or an incomplete scope (a
@@ -11,8 +11,8 @@ use std::sync::Arc;
 use anyhow::Result;
 use clap::{Args, Subcommand};
 use rigel_assure::protocol::{
-    Evidence, ManualResult, PolicyHook, ProtocolOptions, SignOptions, StepResult, fingerprint,
-    run_protocol, sign_step, verify,
+    Evidence, ManualResult, PolicyHook, ProtocolOptions, ReportOptions, SignOptions, StepResult,
+    add_report, fingerprint, run_protocol, sign_step, verify,
 };
 use rigel_assure::protocol_policy::GovernanceHook;
 use rigel_assure::protocols::Protocols;
@@ -73,6 +73,21 @@ enum ProtocolCommand {
         /// A screenshot to keep with the evidence.
         #[arg(long)]
         screenshot: Option<PathBuf>,
+    },
+    /// Render a PDF report of an evidence folder and add it to the folder (kept in its history
+    /// like a signature; results never change).
+    Report {
+        /// Evidence folder written by `rigel protocol run`.
+        evidence_dir: PathBuf,
+        /// A Typst template (the project's reports/*.typ); default: the built-in report.
+        #[arg(long)]
+        template: Option<PathBuf>,
+        /// Write a PDF (the default and only format; accepted for scripts that say so).
+        #[arg(long)]
+        pdf: bool,
+        /// Write PDF/A-2b (archival).
+        #[arg(long)]
+        pdfa: bool,
     },
     /// Check every file of an evidence folder against its SHA256SUMS.
     Verify {
@@ -158,6 +173,12 @@ pub async fn run(args: ProtocolArgs, json: bool) -> Result<bool> {
             )
             .await
         }
+        ProtocolCommand::Report {
+            evidence_dir,
+            template,
+            pdf: _,
+            pdfa,
+        } => report_cmd(evidence_dir, template, pdfa, json).await,
         ProtocolCommand::Verify { evidence_dir } => verify_cmd(evidence_dir, json).await,
     };
     match res {
@@ -351,6 +372,38 @@ async fn sign_cmd(
         if let Ok(f) = fingerprint(&dir) {
             println!("fingerprint: {f} (sha256 of SHA256SUMS; record it outside the folder)");
         }
+    }
+    Ok(true)
+}
+
+async fn report_cmd(
+    dir: PathBuf,
+    template: Option<PathBuf>,
+    pdfa: bool,
+    json: bool,
+) -> Result<bool, String> {
+    let d = dir.clone();
+    let out = tokio::task::spawn_blocking(move || add_report(&d, ReportOptions { template, pdfa }))
+        .await
+        .map_err(|e| e.to_string())??;
+    if json {
+        json_out::emit("protocol", true, &out, &[]);
+    } else {
+        for w in &out.warnings {
+            eprintln!("warning: {w}");
+        }
+        println!(
+            "wrote {} ({}template {}) in {}",
+            out.output,
+            if out.pdfa { "PDF/A-2b, " } else { "" },
+            out.template,
+            dir.display()
+        );
+        println!("sha256: {}", out.sha256);
+        println!(
+            "fingerprint: {} (sha256 of SHA256SUMS; record it outside the folder)",
+            out.fingerprint
+        );
     }
     Ok(true)
 }

@@ -875,6 +875,7 @@ async fn execute_request_inner(
         error: None,
         skipped: false,
         visualizer: None,
+        published: Default::default(),
         attempts: 1,
         flaky: false,
         quarantined: false,
@@ -1278,7 +1279,9 @@ async fn execute_request_inner(
                     if out.visualizer.is_some() {
                         result.visualizer = out.visualizer;
                     }
-                    if let Some(e) = out.error {
+                    let published =
+                        rigel_script::publish::merge(&mut result.published, out.published);
+                    if let Some(e) = out.error.or(published.err()) {
                         result.error = Some(script_error("test", &owner, e));
                         break;
                     }
@@ -1351,7 +1354,8 @@ pub(crate) async fn run_pre_request(
                 if out.visualizer.is_some() {
                     result.visualizer = out.visualizer;
                 }
-                if let Some(e) = out.error {
+                let published = rigel_script::publish::merge(&mut result.published, out.published);
+                if let Some(e) = out.error.or(published.err()) {
                     result.error = Some(script_error("pre-request", &owner, e));
                     break;
                 }
