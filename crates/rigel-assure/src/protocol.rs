@@ -1304,13 +1304,16 @@ pub async fn run_protocol(o: ProtocolOptions) -> Result<ProtocolRun, String> {
     let mut order: Vec<String> = Vec::new();
     let mut captures: BTreeMap<String, Vec<Captured>> = BTreeMap::new();
     let mut targets: BTreeSet<String> = BTreeSet::new();
+    // Fixtures each collection started (ADR 0048), listed first in the setup.
+    let mut fixture_setup: Vec<SetupStep> = Vec::new();
     for c in std::mem::take(&mut p.colls).into_iter().filter(|c| c.run) {
         secrets.extend(c.secrets.iter().cloned());
         let sink = Arc::new(CaptureSink {
             seen: Mutex::new(BTreeSet::new()),
             caps: Mutex::new(Vec::new()),
         });
-        let summary = run_collection(&o, &c, sink.clone()).await?;
+        let (summary, fixtures) = run_collection(&o, &c, sink.clone()).await?;
+        fixture_setup.extend(fixtures);
         for r in summary.results {
             let path = prefixed(&c.prefix, &r.path);
             if !results.contains_key(&path) {
@@ -1403,24 +1406,30 @@ pub async fn run_protocol(o: ProtocolOptions) -> Result<ProtocolRun, String> {
     }
     // Everything else that ran: setup (logins, fixtures), in run order.
     let step_paths: HashSet<&str> = p.planned.iter().map(|x| x.item.path.as_str()).collect();
-    let setup: Vec<SetupStep> = order
-        .iter()
-        .filter(|path| !step_paths.contains(path.as_str()) && !p.manual_paths.contains(*path))
-        .filter_map(|path| {
-            let r = results.get(path)?;
-            let (status, detail) = if r.skipped {
-                ("skipped", format!("skipped: {}", r.status_text))
-            } else if r.failed() {
-                ("fail", actual_summary(r))
-            } else {
-                ("pass", actual_summary(r))
-            };
-            Some(SetupStep {
-                path: path.clone(),
-                status: status.to_owned(),
-                detail: mask_text(&detail, &secrets),
-            })
-        })
+    let setup: Vec<SetupStep> = fixture_setup
+        .into_iter()
+        .chain(
+            order
+                .iter()
+                .filter(|path| {
+                    !step_paths.contains(path.as_str()) && !p.manual_paths.contains(*path)
+                })
+                .filter_map(|path| {
+                    let r = results.get(path)?;
+                    let (status, detail) = if r.skipped {
+                        ("skipped", format!("skipped: {}", r.status_text))
+                    } else if r.failed() {
+                        ("fail", actual_summary(r))
+                    } else {
+                        ("pass", actual_summary(r))
+                    };
+                    Some(SetupStep {
+                        path: path.clone(),
+                        status: status.to_owned(),
+                        detail: mask_text(&detail, &secrets),
+                    })
+                }),
+        )
         .collect();
 
     let ended = utc_rfc3339(SystemTime::now());
@@ -1496,8 +1505,35 @@ async fn run_collection(
     o: &ProtocolOptions,
     c: &CollPlan,
     sink: Arc<CaptureSink>,
-) -> Result<rigel_engine::RunSummary, String> {
+) -> Result<(rigel_engine::RunSummary, Vec<SetupStep>), String> {
     let run_id = format!("protocol-{}", utc_stamp(SystemTime::now()));
+    // The collection's folder fixtures (ADR 0048): started fresh for this run, stopped after.
+    let dir = c.dir.clone();
+    let planned = tokio::task::spawn_blocking(move || crate::fixtures::plan(&dir, None))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("fixtures: {e}"))?;
+    let mut fixtures = crate::fixtures::FixtureSet::start(&c.dir, planned)
+        .await
+        .map_err(|e| format!("fixtures: {e}"))?;
+    let fixture_setup: Vec<SetupStep> = fixtures
+        .describe()
+        .iter()
+        .map(|f| SetupStep {
+            path: prefixed(
+                &c.prefix,
+                &if f.folder.is_empty() {
+                    rigel_model::fs::FOLDER_FILE.to_owned()
+                } else {
+                    format!("{}/{}", f.folder, rigel_model::fs::FOLDER_FILE)
+                },
+            ),
+            status: "pass".to_owned(),
+            detail: format!("started {}; stopped after the run", f.line()),
+        })
+        .collect();
+    let run_values: VarMap = fixtures.run_values().into_iter().collect();
+    let capture = fixtures.capture_service(Some(run_id.clone()));
     let guard = o.policy.as_ref().map(|p| p.guard(&c.coll, c.env.as_ref()));
     let hub_inputs = rigel_hubs::HubInputs {
         dir: &c.dir,
@@ -1531,6 +1567,8 @@ async fn run_collection(
         protocols: o.protocols.clone(),
         guard,
         responses: Some(sink),
+        capture,
+        run_values,
         ..Default::default()
     };
     let runner = Runner::new(o.http.clone(), Engines::default());
@@ -1541,7 +1579,8 @@ async fn run_collection(
     if let Some(m) = msgs {
         m.close_all().await;
     }
-    Ok(summary)
+    fixtures.stop().await;
+    Ok((summary, fixture_setup))
 }
 
 /// At least one check (a test of the item's own or an inherited script) passed or failed.

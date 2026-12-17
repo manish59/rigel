@@ -16,6 +16,7 @@
 
 pub mod author;
 pub mod coverage;
+pub mod fixtures;
 pub mod freeze;
 pub mod local;
 pub mod protocol;

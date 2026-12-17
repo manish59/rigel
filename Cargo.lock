@@ -8749,9 +8749,11 @@ name = "rigel-assure"
 version = "0.9.0-beta.3"
 dependencies = [
  "regex",
+ "rigel-capture",
  "rigel-engine",
  "rigel-grpc",
  "rigel-hubs",
+ "rigel-mock",
  "rigel-model",
  "rigel-policy",
  "rigel-realtime",
