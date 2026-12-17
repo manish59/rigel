@@ -291,7 +291,8 @@ code stays the integrity result.
 
 For a signed folder it also replays the signature history: each replaced manifest must hash to
 the fingerprint the log names and still match the files that never change, and each signature
-may change only its own manual step. Every `sign-step` line in `log.jsonl`, the latest
+may change only its own manual step; a `report` line (`rigel protocol report`) may only add its
+PDF. Every `sign-step` line in `log.jsonl`, the latest
 included, must say what its manual record says: `who` is the record's tester, `at` its time and
 `detail` its step, verdict and screenshot (any other change prints `HISTORY ...` and fails). It then
 prints `run fingerprint: <sha256>`, the fingerprint the folder had when the run ended. Folders
@@ -303,11 +304,113 @@ does not read as evidence is an `ERROR`, and a `report.html` written by another 
 must still carry the SHA-256 of `evidence.json`. `sha256sum -c SHA256SUMS`
 checks the listed files but does not notice extra files; `rigel protocol verify` does.
 
+## `rigel protocol report`
+
+```sh
+rigel protocol report <evidence-dir> [--template reports/<name>.typ] [--pdfa]
+```
+
+Renders a PDF of an evidence folder in-process with [Typst](https://typst.app) (ADR 0045) and
+adds it to the folder: `report.pdf` for the built-in report (what `report.html` shows: header,
+freeze, verdict, traceability matrix, steps, setup, deviations and the SHA-256 of
+`evidence.json`), `report-<name>.pdf` for a project template. A name that is taken gets
+`-NNN` (the change number); a report never replaces a file. `--pdfa` writes PDF/A-2b for
+archiving. The MCP tool `render_report` does the same.
+
+**Provable like a signature.** The report takes the folder's lock, refuses a folder that fails
+`verify`, keeps the current `SHA256SUMS` and `evidence.json` in `history/NNN-*` (the same
+numbering as `sign-step`), writes the PDF, appends a `report` line to `log.jsonl` (template and
+its SHA-256, the template-folder files it read and their SHA-256, Rigel version, output file and
+its SHA-256, `pdfa`) and rewrites `SHA256SUMS` last. `rigel protocol verify` replays it with the
+signatures: a report may only add its own PDF (a file the replaced manifest did not list, with
+the hash its log line records) and `evidence.json` must be byte for byte the same before and
+after, so a report can never change a step result.
+
+**Reproducible.** The output depends only on the template, `evidence.json` and the Rigel
+version: fonts are bundled (Libertinus Serif, SIL Open Font License 1.1), the document date and
+`datetime.today()` are the run's end time, and nothing else reads a clock. A reviewer can render
+the same folder again and compare hashes.
+
+**Project templates** live in `reports/*.typ`. Everything under `reports/` is part of the
+protocol freeze digest, so a frozen protocol fixes its report layout, and `rigel protocol
+status` lists changed templates. A template reads only:
+
+* `evidence.json` (`json("evidence.json")`) and the captures and screenshots it names
+  (`json("captures/01-x.json")`, `image("screenshots/03-x.png")`);
+* files in the template's own folder (for example `reports/lib/*.typ`, a logo), never through a
+  symlink, never hidden files, never `..`. They are hashed into the log line;
+* `sys.inputs`: `evidence-sha256`, `verdict` (`pass`, `fail`, `incomplete`), `verdict-text`,
+  `freeze-line`, `frozen` (`"true"`/`"false"`), `scope`, `rigel-version`, `template`.
+
+There is no network, no other file and no Typst package (`@preview/...` is refused: copy a
+package next to the template and import it by relative path). Typst errors come back as
+`reports/<name>.typ:<line>:<column>: error: ...`.
+
+**Computed findings: `rigel.evidence.publish(key, value)`.** A test script (JavaScript or Python;
+`pm.evidence.publish` is the same) attaches a JSON value to its step's record. The values appear
+in `evidence.json` under the step's `published` (so they are hashed with everything else),
+secrets masked. Keys are 1-64 characters of `A-Z a-z 0-9 _ . -`; a later value for the same key
+replaces the earlier one; at most 256 KiB per step, beyond that the script gets an error and the
+step fails. Scripts still cannot write files.
+
+```js
+const rows = rigel.response.json().rows;
+rigel.evidence.publish("orders.count", rows.length);
+rigel.evidence.publish("rule.R-7", { ok: rows.every((r) => r.total >= 0), checked: rows.length });
+```
+
+```python
+rows = rigel.response.json()["rows"]
+rigel.evidence.publish("orders.count", len(rows))
+```
+
+A complete template (`reports/summary.typ`):
+
+```typst
+// reports/summary.typ: a one-page validation summary.
+#let ev = json("evidence.json")
+#set document(title: "Validation summary: " + ev.protocol)
+#set page(paper: "a4", numbering: "1 / 1")
+#set text(size: 10pt)
+
+= Validation summary: #ev.protocol
+
+#table(
+  columns: (auto, 1fr),
+  [Commit], [#ev.commit],
+  [Frozen], [#sys.inputs.at("freeze-line")],
+  [Tester], [#ev.tester],
+  [Run], [#ev.started to #ev.ended (UTC)],
+  [Verdict], [*#sys.inputs.at("verdict-text")*],
+)
+
+== Requirements
+#table(
+  columns: (auto, 1fr, auto),
+  [*Id*], [*Requirement*], [*Status*],
+  ..ev.traceability.map(t => (
+    t.requirement,
+    ev.requirements.find(r => r.id == t.requirement).text,
+    upper(t.status),
+  )).flatten(),
+)
+
+== Findings
+// Values a test published with rigel.evidence.publish(key, value).
+#for s in ev.steps.filter(s => s.at("published", default: (:)).len() > 0) [
+  *#s.name* (#upper(s.result)):
+  #for (k, v) in s.published [ #k = #repr(v); ]
+  \
+]
+
+SHA-256 of evidence.json: #raw(sys.inputs.at("evidence-sha256"))
+```
+
 ## What the hashes do and do not prove
 
 The hashes detect accidental or naive changes. They do **not** stop someone with write access
 to the folder from changing the files and `SHA256SUMS` together. Record the fingerprint (the
-SHA-256 of `SHA256SUMS`, printed by `run`, `sign-step` and `verify`) outside the folder: in the
+SHA-256 of `SHA256SUMS`, printed by `run`, `sign-step`, `report` and `verify`) outside the folder: in the
 change ticket, in a commit, or in write-once storage, right after the run. A reviewer compares it
 with the `run fingerprint` that `rigel protocol verify` prints (the plain `fingerprint` once no
 step has been signed). If it does not match, the folder was changed between the run and the first
@@ -339,5 +442,6 @@ compliant with Part 11, GxP or SOX; that depends on your own procedures and vali
 
 * `run_protocol(ProtocolOptions) -> Result<ProtocolRun, String>` (async); `ProtocolOptions::new(root, tester)` starts restricted: set `trust = Trust::Full` once the project is trusted, `run_protocol` refuses anything else. `policy: Option<Arc<dyn PolicyHook>>` carries governance: `protocol_policy::GovernanceHook` is the shared implementation (CLI and desktop), and `protocols::Protocols` is the WebSocket/SSE/gRPC backend to pass as `protocols`. The desktop loads the project's policy the way its other sends do and refuses a "needs confirmation" decision (a run cannot ask); refused sends show on the evidence screen.
 * `sign_step(dir, SignOptions) -> Result<Evidence, String>` (blocking).
+* `add_report(dir, ReportOptions) -> Result<ReportOutcome, String>` (blocking, CPU-heavy) and `report_pdf::render(dir, template, pdfa)` (renders without writing); built with the `pdf` cargo feature (on in the `rigel` and desktop binaries).
 * `verify(dir) -> Result<VerifyReport, String>` and `fingerprint(dir)` (blocking).
 * `git_state(root) -> GitState` (blocking; git can run configured programs, so it only runs after the trust check).
