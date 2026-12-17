@@ -38,18 +38,29 @@ fn cache_key(cfg: &OAuth2Auth, scope: &str) -> String {
     let grant = grant_name(cfg.grant);
     // Secret material is part of the identity, but only as a hash.
     let mut h = Sha256::new();
-    let [key, key_password] = oauth2_assertion::material_parts(cfg);
+    let mut hash = |part: &str| {
+        h.update((part.len() as u64).to_le_bytes());
+        h.update(part.as_bytes());
+    };
     for part in [
         cfg.client_secret.as_str(),
         cfg.password.as_deref().unwrap_or(""),
         cfg.refresh_token.as_deref().unwrap_or(""),
-        key,
-        key_password,
-        cfg.subject.as_deref().unwrap_or(""),
-        cfg.assertion_audience.as_deref().unwrap_or(""),
     ] {
-        h.update((part.len() as u64).to_le_bytes());
-        h.update(part.as_bytes());
+        hash(part);
+    }
+    // Signed assertions: the key, its password, the subject and audience are part of the
+    // identity too (added only for them, so secret-based keys are unchanged).
+    if oauth2_assertion::uses_key(cfg) {
+        let [key, key_password] = oauth2_assertion::material_parts(cfg);
+        for part in [
+            key,
+            key_password,
+            cfg.subject.as_deref().unwrap_or(""),
+            cfg.assertion_audience.as_deref().unwrap_or(""),
+        ] {
+            hash(part);
+        }
     }
     let secrets = hex::encode(&h.finalize()[..8]);
     let parts = [
