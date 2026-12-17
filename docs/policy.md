@@ -59,7 +59,7 @@ that is set matches; empty scope fields match everything.
 | `read_only = true` | Shorthand for `allow_methods = ["GET", "HEAD", "OPTIONS"]`. |
 | `require_tls = true` | Only `https`/`wss`. |
 | `max_timeout_ms`, `max_response_bytes` | Ceilings. The CLI clamps its default timeout and response cap to them, and refuses requests whose own timeout is higher. |
-| `forbid_insecure_tls = true` | Refuse `verify_tls = false`, and every connection that skips certificate checks: `--insecure` / `-k` on `rigel grpc`, `ws`, `sse`, `mqtt`, `amqp`, `nats`, `redis` and `kafka`; saved WebSocket, Socket.IO, SSE, GraphQL-subscription and gRPC items with `insecure = true` (in `rigel run`, the desktop and MCP `run_protocol`); the desktop windows' insecure option; Redis `rediss://…#insecure` addresses; SMTP connections with TLS (`security` tls or starttls) and `insecure = true`; Kafka profiles with TLS on and `tls.insecure_skip_verify`, or a TLS-weakening property; and database connections with `tls.verify = "none"` (or `"ca"` on Postgres and MySQL, which skips the host name). Not covered: TLS settings inside a database connection string (`sslmode`, `ssl-mode`, `TrustServerCertificate`, `tlsInsecure`), and Postgres or MySQL with no `[tls]` table, whose driver default uses TLS without checking the certificate (RIGEL-AUDIT-102). MCP `run`, `run_request`, `run_collection` and `test_connection` apply the agent policy, not the governance policy (RIGEL-AUDIT-101). |
+| `forbid_insecure_tls = true` | Refuse `verify_tls = false`, and every connection that skips certificate checks: `--insecure` / `-k` on `rigel grpc`, `ws`, `sse`, `mqtt`, `amqp`, `nats`, `redis` and `kafka`; saved WebSocket, Socket.IO, SSE, GraphQL-subscription and gRPC items with `insecure = true` (in `rigel run`, the desktop and MCP); the desktop windows' insecure option; Redis `rediss://…#insecure` addresses; SMTP connections with TLS (`security` tls or starttls) and `insecure = true`; Kafka profiles with TLS on and `tls.insecure_skip_verify`, or a TLS-weakening property; and database connections with `tls.verify = "none"` (or `"ca"` on Postgres and MySQL, which skips the host name). Not covered: TLS settings inside a database connection string (`sslmode`, `ssl-mode`, `TrustServerCertificate`, `tlsInsecure`), and Postgres or MySQL with no `[tls]` table, whose driver default uses TLS without checking the certificate (RIGEL-AUDIT-102). |
 | `forbid_request_proxy = true` | Refuse requests (or collections) that set their own proxy. |
 | `forbid_secret_export = true` | Secrets may not be exported or printed (`evaluate_export`). |
 | `confirm = true` | Matching sends need a human's confirmation. |
@@ -87,13 +87,13 @@ IP as it is). An alias or a DNS answer that points at a refused address is refus
 name that cannot be resolved is refused too. Without such a rule nothing extra is looked up.
 Through an SSH tunnel only the tunnel host is resolved here; the database behind it is
 reached by the tunnel host. This applies to `rigel run`, `rigel test`, scripts, MCP
-`run_protocol` and the desktop app's Database, Kafka, messaging, gRPC and realtime
+`run`, `run_request`, `run_collection`, `send_request`, `test_connection` and `run_protocol`,
+and the desktop app's Database, Kafka, messaging, gRPC and realtime
 (WebSocket, Socket.IO, SSE, GraphQL-WS) windows and connection Test, which load the
 governance policy, and to the CLI's direct connection commands
 (`rigel mqtt`, `amqp`, `nats`, `kafka`, `redis`, `sqs`, `sns`, `pubsub`, `servicebus`, `db`,
 `grpc`, `ws` and `sse`; see [cli.md](cli.md#direct-connection-commands-and-the-policy)), which
-load it the same way and check the hosts their client dials before connecting; other MCP tools follow the agent policy,
-which has no address rules. Brokers and databases are judged as `tcp://host:port/`; gRPC,
+load it the same way and check the hosts their client dials before connecting. Brokers and databases are judged as `tcp://host:port/`; gRPC,
 WebSocket, Socket.IO, SSE and GraphQL-WS are judged with their URL's own scheme
 (`ws`/`wss`, `http`/`https`; a bare gRPC `host:port` as `https`, or `http` with plaintext),
 as `rigel run` judges those items, so `require_tls` and scheme-pinned host patterns apply.
