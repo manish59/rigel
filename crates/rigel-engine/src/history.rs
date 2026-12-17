@@ -213,6 +213,7 @@ mod tests {
             error: None,
             skipped: false,
             visualizer: None,
+            published: Default::default(),
             attempts: if flaky { 2 } else { 1 },
             flaky,
             quarantined: false,

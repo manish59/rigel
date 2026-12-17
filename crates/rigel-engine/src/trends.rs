@@ -190,6 +190,7 @@ mod tests {
             error: None,
             skipped: false,
             visualizer: None,
+            published: Default::default(),
             attempts: 1,
             flaky: retried,
             quarantined: false,

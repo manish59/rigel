@@ -247,6 +247,7 @@ fn blank_result(path: &str) -> RequestResult {
         error: None,
         skipped: false,
         visualizer: None,
+        published: Default::default(),
         attempts: 1,
         flaky: false,
         quarantined: false,

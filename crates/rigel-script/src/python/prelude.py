@@ -1999,6 +1999,29 @@ class _Visualizer:
         _flags["viz"] = {"template": _s(template), "data": data}
 
 
+_published = {}
+_KEY_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-"
+
+
+class _Evidence:
+    # ADR 0045: a JSON value for this step's evidence record (the engine re-checks both).
+    def publish(self, key, value):
+        k = str(key)
+        if not (0 < len(k) <= 64) or k[0] in ".-" or any(c not in _KEY_CHARS for c in k):
+            raise ValueError("rigel.evidence.publish: invalid key " + repr(k) + " (1-64 characters of A-Z a-z 0-9 _ . -)")
+        try:
+            text = _dumps(value)
+        except Exception:
+            raise TypeError("rigel.evidence.publish: the value is not JSON")
+        size = len(k) + len(text)
+        for other in _published:
+            if other != k:
+                size += len(other) + len(_dumps(_published[other]))
+        if size > 256 * 1024:
+            raise ValueError("rigel.evidence.publish: more than 256 KiB published for this step")
+        _published[k] = _loads(text)
+
+
 class _Run:
     id = _info.get("run_id", "")
     seed = _info.get("seed")
@@ -2248,6 +2271,7 @@ class _PM:
         self.run = _Run()
         self.execution = _Execution()
         self.visualizer = _Visualizer()
+        self.evidence = _Evidence()
         self.mail = _Mail("mail")
         self.webhook = _Capture("webhook")
         self.sms = _Capture("sms")
@@ -2498,6 +2522,8 @@ def finish(error):
         out["next_request"] = {"name": _flags["next"]}
     if _flags["viz"] is not None:
         out["visualizer"] = _flags["viz"]
+    if _published:
+        out["published"] = _published
     return _dumps(out)
 
 

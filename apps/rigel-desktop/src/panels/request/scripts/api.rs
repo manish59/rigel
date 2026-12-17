@@ -99,6 +99,7 @@ pub const API: &[ApiItem] = &[
     it("rigel.cookies.jar", "rigel.cookies.jar()", "Cookie jar (set, get, getAll, unset, clear)"),
     it("rigel.sendRequest", "rigel.sendRequest(\"\", (err, res) => {\n  \n});", "Send an HTTP request from a script"),
     it("rigel.visualizer.set", "rigel.visualizer.set(\"\", {})", "Render an HTML template with data"),
+    it("rigel.evidence.publish", "rigel.evidence.publish(\"\", )", "Add a JSON value to this step's evidence record"),
     it("rigel.info.eventName", "rigel.info.eventName", "prerequest or test"),
     it("rigel.info.requestName", "rigel.info.requestName", "Current request name"),
     it("rigel.info.requestId", "rigel.info.requestId", "Current request path"),

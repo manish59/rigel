@@ -194,6 +194,7 @@ mod tests {
             error: error.map(str::to_owned),
             skipped: false,
             visualizer: None,
+            published: Default::default(),
             attempts: 1,
             flaky: false,
             quarantined: false,
