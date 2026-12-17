@@ -795,6 +795,12 @@ fn save_items(dir: &Path, items: &[Item], is_root: bool) -> Result<(), FsError> 
         match item {
             Item::Folder(f) => {
                 let sub = dir.join(unique(&mut taken, slugify(&f.name)));
+                // `[[fixtures]]` live only in the file: keep the ones already there.
+                let fixtures = std::fs::read_to_string(sub.join(FOLDER_FILE))
+                    .ok()
+                    .and_then(|t| toml::from_str::<FolderMeta>(&t).ok())
+                    .map(|m| m.fixtures)
+                    .unwrap_or_default();
                 save_folder_meta(
                     &sub,
                     &FolderMeta {
@@ -806,6 +812,7 @@ fn save_items(dir: &Path, items: &[Item], is_root: bool) -> Result<(), FsError> 
                             ..f.scripts.clone()
                         },
                         parallel: f.scripts.parallel,
+                        fixtures,
                     },
                 )?;
                 save_items(&sub, &f.items, false)?;
@@ -913,6 +920,30 @@ pub(crate) mod tests {
         std::fs::write(&attrs, "custom\n").unwrap();
         save_collection(dir.path(), &empty_collection(vec![], vec![])).unwrap();
         assert_eq!(std::fs::read_to_string(&attrs).unwrap(), "custom\n");
+    }
+
+    /// `[[fixtures]]` exist only in folder.toml (not in the in-memory tree): a full save of
+    /// the collection keeps them (ADR 0048).
+    #[test]
+    fn save_collection_keeps_folder_fixtures() {
+        let dir = project_dir();
+        save_collection(dir.path(), &empty_collection(vec![], vec![])).unwrap();
+        let meta = FolderMeta {
+            name: Some("Flow".into()),
+            fixtures: vec![crate::FixtureSpec {
+                kind: "mock".into(),
+                source: Some("mocks/api".into()),
+                port: Some(4010),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        save_folder_meta(&dir.path().join("flow"), &meta).unwrap();
+        let c = load_collection(dir.path()).unwrap();
+        save_collection(dir.path(), &c).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("flow").join(FOLDER_FILE)).unwrap();
+        let back: FolderMeta = toml::from_str(&text).unwrap();
+        assert_eq!(back.fixtures, meta.fixtures, "{text}");
     }
 
     fn first_request(c: &Collection) -> Request {

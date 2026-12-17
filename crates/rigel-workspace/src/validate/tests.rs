@@ -403,3 +403,138 @@ fn a_known_table_holding_only_unknown_keys_is_reported() {
     assert_eq!(odd.len(), 1, "{unknown:#?}");
     assert!(odd[0].1.contains("`extra`"), "{unknown:#?}");
 }
+
+/// ADR 0048: a paging cursor under a "token" name is not a credential; a real-looking token
+/// under the same name still is.
+#[test]
+fn paging_cursors_pass_and_real_tokens_still_flag() {
+    let d = tempfile::tempdir().unwrap();
+    good(d.path());
+    let item = |value: &str| {
+        format!(
+            "name = \"Page\"\nmethod = \"GET\"\nurl = \"{{{{base_url}}}}/runs?continuationToken={value}\"\n\n[[params]]\nkey = \"nextPageToken\"\nvalue = \"{value}\"\n"
+        )
+    };
+    write(
+        d.path(),
+        "collections/orders/paging/list.req.toml",
+        &item("2026-12-03%7C1"),
+    );
+    let r = validate(d.path());
+    assert!(
+        !r.problems.iter().any(|p| p.code == code::SECRET),
+        "{:#?}",
+        r.problems
+    );
+    write(
+        d.path(),
+        "collections/orders/paging/list.req.toml",
+        &item("x9Qm2LpZ7vRt4KwB8nYc"),
+    );
+    let r = validate(d.path());
+    let secrets: Vec<_> = r
+        .problems
+        .iter()
+        .filter(|p| p.code == code::SECRET)
+        .collect();
+    assert_eq!(secrets.len(), 2, "{secrets:#?}");
+}
+
+/// A reviewed `not-secret.toml` entry clears the key-name check for that file and key only,
+/// and `validate` lists it; provider-format secrets stay flagged.
+#[test]
+fn reviewed_overrides_clear_one_field_and_are_listed() {
+    let d = tempfile::tempdir().unwrap();
+    good(d.path());
+    write(
+        d.path(),
+        "collections/orders/paging/list.req.toml",
+        "name = \"Page\"\nmethod = \"GET\"\nurl = \"{{base_url}}/runs\"\n\n[[params]]\nkey = \"session_page\"\nvalue = \"x9Qm2LpZ7vRt4KwB8nYc\"\n\n[[params]]\nkey = \"api_token\"\nvalue = \"x9Qm2LpZ7vRt4KwB8nYd\"\n",
+    );
+    let before = validate(d.path());
+    assert_eq!(
+        before
+            .problems
+            .iter()
+            .filter(|p| p.code == code::SECRET)
+            .count(),
+        2
+    );
+    write(
+        d.path(),
+        NOT_SECRET_FILE,
+        "[[not_secret]]\npath = \"collections/orders/paging/list.req.toml\"\nkey = \"session_page\"\nreason = \"opaque page handle, not a credential (reviewed)\"\n\n[[not_secret]]\npath = \"collections/orders/gone.req.toml\"\nkey = \"token\"\nreason = \"old\"\n",
+    );
+    let r = validate(d.path());
+    let secrets: Vec<_> = r
+        .problems
+        .iter()
+        .filter(|p| p.code == code::SECRET)
+        .collect();
+    assert_eq!(secrets.len(), 1, "{secrets:#?}");
+    assert!(secrets[0].message.contains("api_token"));
+    assert_eq!(r.overrides.len(), 2);
+    assert!(r.overrides[0].used && !r.overrides[1].used);
+    // A provider-format secret is never overridable.
+    write(
+        d.path(),
+        "collections/orders/paging/list.req.toml",
+        "name = \"Page\"\nmethod = \"GET\"\nurl = \"{{base_url}}/runs\"\n\n[[params]]\nkey = \"session_page\"\nvalue = \"ghp_aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6\"\n",
+    );
+    let r = validate(d.path());
+    assert!(r.problems.iter().any(|p| p.code == code::SECRET));
+    // A broken entry is an error of the overrides file.
+    write(
+        d.path(),
+        NOT_SECRET_FILE,
+        "[[not_secret]]\npath = \"x\"\nkey = \"k\"\n",
+    );
+    let r = validate(d.path());
+    assert!(
+        r.problems
+            .iter()
+            .any(|p| p.file == NOT_SECRET_FILE && p.message.contains("reason")),
+        "{:#?}",
+        r.problems
+    );
+}
+
+/// `[[fixtures]]` in folder.toml: kinds, keys, sources inside the project, ports, services.
+#[test]
+fn fixtures_are_validated() {
+    let d = tempfile::tempdir().unwrap();
+    good(d.path());
+    write(d.path(), "mocks/api/rigel.toml", "name = \"Mock\"\n");
+    write(
+        d.path(),
+        "collections/orders/flow/folder.toml",
+        "name = \"Flow\"\n\n[[fixtures]]\nkind = \"mock\"\nsource = \"mocks/api\"\nport = 4010\nfaults = [\"GET /items=status:429@1\"]\n\n[[fixtures]]\nkind = \"service\"\nname = \"mail\"\n",
+    );
+    let r = validate(d.path());
+    assert!(r.ok(), "{:#?}", r.problems);
+    write(
+        d.path(),
+        "collections/orders/flow/folder.toml",
+        "name = \"Flow\"\n\n[[fixtures]]\nkind = \"program\"\n\n[[fixtures]]\nkind = \"mock\"\nsource = \"../outside\"\nport = 80\nfaults = [\"nonsense\"]\n\n[[fixtures]]\nkind = \"mock\"\nsource = \"mocks/missing\"\n\n[[fixtures]]\nkind = \"service\"\nname = \"shell\"\nport = 1\n\n[[fixtures]]\nkind = \"mock\"\nsource = \"mocks/api\"\nport = 4011\ncommand = \"rm -rf /\"\n",
+    );
+    let r = validate(d.path());
+    let msgs: Vec<&str> = r
+        .problems
+        .iter()
+        .filter(|p| p.file.ends_with("folder.toml"))
+        .map(|p| p.message.as_str())
+        .collect();
+    for want in [
+        "unknown fixture kind",
+        "inside the project",
+        "below 1024",
+        "is not `[METHOD ]PATH",
+        "does not exist",
+        "needs `port`",
+        "unknown service",
+        "does not apply",
+        "unknown key `fixtures",
+    ] {
+        assert!(msgs.iter().any(|m| m.contains(want)), "{want}: {msgs:#?}");
+    }
+}
