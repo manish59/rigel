@@ -130,7 +130,9 @@ pub(crate) fn pair_literals(kv: &[KeyValue], headers: bool, at: &str) -> Vec<(St
             let lower = p.key.to_ascii_lowercase();
             let secret =
                 (headers && SECRET_HEADERS.contains(&lower.as_str())) || is_secret_name(&p.key);
-            secret && !is_reference(&p.value)
+            secret
+                && !is_reference(&p.value)
+                && !rigel_secretscan::is_paging_cursor(&p.key, &p.value)
         })
         .map(|(i, p)| (format!("{at}[{i}]"), p.key.clone()))
         .collect()
@@ -156,6 +158,7 @@ pub(crate) fn request_literals(r: &Request) -> Vec<(String, String)> {
             if let Some((k, v)) = kv.split_once('=')
                 && is_secret_name(k)
                 && !is_reference(v)
+                && !rigel_secretscan::is_paging_cursor(k, v)
             {
                 out.push((format!("url query parameter `{k}`"), format!("{k}=")));
             }

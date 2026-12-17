@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use rigel_model::fs::{MANUAL_EXT, REQUEST_EXT, slugify};
 use rigel_model::project::{self, CONNECTIONS_DIR};
 use rigel_model::{
-    Body, DbSpec, KeyValue, MessageMatch, MessageSpec, Request, RequestKind, Script, ScriptLang,
-    Scripts, WaitSpec,
+    Auth, Body, DbSpec, KeyValue, MessageMatch, MessageSpec, Request, RequestKind, Script,
+    ScriptLang, Scripts, WaitSpec,
 };
 use rigel_workspace::validate::{self, Problem};
 use schemars::JsonSchema;
@@ -175,6 +175,26 @@ pub fn write_items(
     extra: Option<(PathBuf, String)>,
 ) -> Result<Value, Value> {
     let project = project_root(collection);
+    // The reviewed "not a secret" overrides are a person's file, never an agent's (ADR 0048).
+    let reserved = |p: &PathBuf| {
+        p.file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case(validate::NOT_SECRET_FILE))
+    };
+    if files
+        .iter()
+        .map(|(p, _)| p)
+        .chain(extra.iter().map(|(p, _)| p))
+        .any(reserved)
+    {
+        return Err(json!({
+            "written": false,
+            "error": format!(
+                "{} is written by a person in review, never by an agent: ask the user to add \
+                 the override and explain why the field is not a secret",
+                validate::NOT_SECRET_FILE
+            ),
+        }));
+    }
     let problems = validate::check_items_text(collection, files);
     let blocking: Vec<&Problem> = problems
         .iter()
@@ -292,8 +312,15 @@ pub struct Step {
     pub connection: Option<String>,
     /// SQL statement with placeholders (`$1`, `?`, `@P1`); values go in `params`.
     pub sql: Option<String>,
-    /// SQL parameter values, e.g. `["{{order_id}}"]`.
-    pub params: Option<Vec<String>>,
+    /// `db` steps: SQL parameter values, e.g. `["{{order_id}}"]`. `http` steps: query
+    /// parameters as `[{"key": "page", "value": "2"}]` (written as `[[params]]`; credentials
+    /// as `{{variables}}` only).
+    pub params: Option<StepParams>,
+    /// `http` steps: authentication, the same object as an item's `[auth]`, e.g.
+    /// `{"type": "bearer", "token": "{{api_token}}"}` or
+    /// `{"type": "basic", "username": "{{user}}", "password": "{{password}}"}`. Literal
+    /// secrets are refused, as in items. Omit to inherit the folder's or collection's auth.
+    pub auth: Option<Value>,
     /// Redis key to GET, e.g. `order:{{order_id}}`.
     pub key: Option<String>,
     /// Number of rows the query must return.
@@ -309,6 +336,39 @@ pub struct Step {
     pub expect: Option<Vec<Expect>>,
     /// Values saved for later steps.
     pub save: Option<Vec<Save>>,
+}
+
+/// `params` of a step: SQL values for `db`, query parameters for `http`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum StepParams {
+    /// SQL parameter values (`db` steps).
+    Sql(Vec<String>),
+    /// Query parameters (`http` steps).
+    Query(Vec<QueryParam>),
+}
+
+/// One query parameter of an `http` step.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QueryParam {
+    /// Parameter name.
+    pub key: String,
+    /// Value; `{{variables}}` allowed.
+    pub value: String,
+}
+
+impl StepParams {
+    /// Every value (and query key), for finding the `{{variables}}` a step uses.
+    fn texts(&self) -> Vec<&str> {
+        match self {
+            StepParams::Sql(v) => v.iter().map(String::as_str).collect(),
+            StepParams::Query(q) => q
+                .iter()
+                .flat_map(|p| [p.key.as_str(), p.value.as_str()])
+                .collect(),
+        }
+    }
 }
 
 const AT_HELPER: &str = r#"def _at(value, path):
@@ -508,6 +568,12 @@ fn step_item(n: usize, step: &Step, listen: &[String]) -> Result<Request, String
             return Err(at("`distinct_from_vars` needs at least one variable name"));
         }
     }
+    if step.auth.is_some() && step.kind != "http" {
+        return Err(at("`auth` applies to http steps only"));
+    }
+    if step.params.is_some() && !matches!(step.kind.as_str(), "http" | "db") {
+        return Err(at("`params` applies to http and db steps only"));
+    }
     let mut r = Request::new(step.name.clone(), "GET", "");
     r.seq = n as u32;
     let mut tests = String::from(HEADER);
@@ -537,6 +603,25 @@ fn step_item(n: usize, step: &Step, listen: &[String]) -> Result<Request, String
                 },
                 (None, None) => Body::None,
             };
+            r.params = match &step.params {
+                None => Vec::new(),
+                Some(StepParams::Query(q)) => {
+                    q.iter().map(|p| KeyValue::new(&p.key, &p.value)).collect()
+                }
+                Some(StepParams::Sql(v)) if v.is_empty() => Vec::new(),
+                Some(StepParams::Sql(_)) => {
+                    return Err(at("`params` of an http step are query parameters: \
+                         [{\"key\": \"page\", \"value\": \"2\"}]"));
+                }
+            };
+            if let Some(a) = &step.auth {
+                r.auth = serde_json::from_value::<Auth>(a.clone()).map_err(|e| {
+                    at(&format!(
+                        "`auth` is not a valid auth object ({e}); use the item [auth] shape, \
+                         e.g. {{\"type\": \"bearer\", \"token\": \"{{{{api_token}}}}\"}}"
+                    ))
+                })?;
+            }
             tests.push_str(
                 "\n\ntry:\n    body = rigel.response.json()\nexcept Exception:\n    body = None\n",
             );
@@ -566,9 +651,18 @@ fn step_item(n: usize, step: &Step, listen: &[String]) -> Result<Request, String
                 let stmt = json!({"op": "get", "target": key});
                 (format!("SELECT {stmt}"), Vec::new())
             } else {
+                let params = match &step.params {
+                    None => Vec::new(),
+                    Some(StepParams::Sql(v)) => v.clone(),
+                    Some(StepParams::Query(_)) => {
+                        return Err(at(
+                            "`params` of a db step are SQL values: [\"{{order_id}}\"]",
+                        ));
+                    }
+                };
                 (
                     step.sql.clone().ok_or_else(|| at("`sql` is required"))?,
-                    step.params.clone().unwrap_or_default(),
+                    params,
                 )
             };
             r.kind = RequestKind::Db;
@@ -790,8 +884,12 @@ pub fn unset_before_use(collection: &Path, steps: &[Step]) -> Vec<(usize, String
             text.push_str(t);
             text.push('\n');
         }
-        for p in s.params.iter().flatten() {
+        for p in s.params.iter().flat_map(StepParams::texts) {
             text.push_str(p);
+            text.push('\n');
+        }
+        if let Some(a) = &s.auth {
+            text.push_str(&a.to_string());
             text.push('\n');
         }
         for (k, v) in s.headers.iter().flatten() {

@@ -38,6 +38,10 @@ impl LocalRun {
         scope: &str,
         fault: Option<Arc<dyn ResponseFault>>,
     ) -> Result<RunSummary, String> {
+        // Folder fixtures start fresh for every run (each fault run of `prove` too).
+        let scope_sel = (!scope.is_empty()).then_some(scope);
+        let (mut fixtures, _) =
+            crate::fixtures::start_for_run(&self.root, scope_sel, self.trust).await?;
         let (db, msgs) = rigel_hubs::build_hubs(&rigel_hubs::HubInputs {
             dir: &self.root,
             environment: self.environment.as_ref(),
@@ -65,6 +69,8 @@ impl LocalRun {
             response_fault: fault,
             guard: self.guard.clone(),
             secret_resolver: self.secret_resolver.clone(),
+            run_values: fixtures.run_values().into_iter().collect(),
+            capture: fixtures.capture_service(None),
             ..Default::default()
         };
         let runner = Runner::new(self.http.clone(), Engines::default());
@@ -75,6 +81,7 @@ impl LocalRun {
         if let Some(m) = msgs {
             m.close_all().await;
         }
+        fixtures.stop().await;
         Ok(summary)
     }
 }

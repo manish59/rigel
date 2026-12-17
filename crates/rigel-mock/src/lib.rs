@@ -524,6 +524,23 @@ pub async fn serve(
     Ok(())
 }
 
+/// Bind `addr` and serve `mock` until `stop` resolves; `ready` gets the bound address. On stop
+/// the listener closes and open connections end (idle keep-alive ones at once), so a server
+/// started again on the same port starts with fresh state.
+pub async fn serve_until(
+    mock: Mock,
+    addr: SocketAddr,
+    ready: impl FnOnce(SocketAddr),
+    stop: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<(), MockError> {
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    ready(listener.local_addr()?);
+    axum::serve(listener, mock.router())
+        .with_graceful_shutdown(stop)
+        .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

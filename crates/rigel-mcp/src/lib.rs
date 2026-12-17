@@ -7,6 +7,7 @@
 pub mod audit;
 pub mod authoring;
 pub mod connections;
+mod fixtures;
 pub mod guide;
 pub mod install;
 pub mod policy;

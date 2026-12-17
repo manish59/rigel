@@ -13,6 +13,7 @@
 
 mod checks;
 mod keys;
+mod overrides;
 #[cfg(test)]
 mod tests;
 
@@ -24,6 +25,8 @@ use rigel_model::project::{self, CONNECTIONS_DIR, PROJECT_FILE, ProjectMeta};
 use rigel_model::{CollectionMeta, Environment, FolderMeta, Request, RequestKind};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+
+pub use overrides::{NOT_SECRET_FILE, SecretOverride};
 
 use keys::{Seg, line_at, line_of, line_of_key, path_text, unknown_key_hint, unknown_keys};
 
@@ -115,6 +118,10 @@ pub struct Report {
     pub warnings: usize,
     /// Every problem, by file and line.
     pub problems: Vec<Problem>,
+    /// Reviewed "not a secret" overrides in force (`not-secret.toml`, ADR 0048), each listed
+    /// so none hides silently.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub overrides: Vec<SecretOverride>,
 }
 
 impl Report {
@@ -310,6 +317,129 @@ fn collection_root_of(dir: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Line of the `i`-th `[[fixtures]]` header.
+fn fixture_line(text: &str, i: usize) -> Option<usize> {
+    text.lines()
+        .enumerate()
+        .filter(|(_, l)| l.trim_start().starts_with("[[fixtures]]"))
+        .nth(i)
+        .map(|(n, _)| n + 1)
+}
+
+/// Service names a `kind = "service"` fixture may start.
+pub const FIXTURE_SERVICES: [&str; 4] = ["mail", "sms", "webhooks", "oidc"];
+
+/// Problems of one fixture (message, hint); `project` resolves a mock `source`. Shared with
+/// the runner, which refuses a fixture with any problem before starting anything.
+pub fn fixture_problems(project: &Path, f: &rigel_model::FixtureSpec) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut not_for = |key: &str, set: bool, kind: &str| {
+        if set {
+            out.push((
+                format!("`{key}` does not apply to a `{kind}` fixture"),
+                "remove it".to_owned(),
+            ));
+        }
+    };
+    match f.kind.as_str() {
+        "mock" => {
+            not_for("name", f.name.is_some(), "mock");
+        }
+        "service" => {
+            not_for("source", f.source.is_some(), "service");
+            not_for("port", f.port.is_some(), "service");
+            not_for("faults", !f.faults.is_empty(), "service");
+        }
+        _ => {}
+    }
+    match f.kind.as_str() {
+        "mock" => {
+            match f.source.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                None => out.push((
+                    "a mock fixture needs `source`".into(),
+                    "a collection folder or OpenAPI file, relative to the project root, e.g. \
+                     `source = \"mocks/orders\"`"
+                        .into(),
+                )),
+                Some(src) => {
+                    let rel = Path::new(src);
+                    let outside = rel.is_absolute()
+                        || rel
+                            .components()
+                            .any(|c| !matches!(c, std::path::Component::Normal(_)));
+                    if outside {
+                        out.push((
+                            "the mock `source` must be a path inside the project (no `..`, \
+                             not absolute)"
+                                .into(),
+                            String::new(),
+                        ));
+                    } else {
+                        let full = project.join(rel);
+                        let inside = std::fs::canonicalize(&full)
+                            .ok()
+                            .zip(std::fs::canonicalize(project).ok());
+                        match inside {
+                            None => out.push((
+                                format!("the mock `source` {src} does not exist"),
+                                "save the mock's examples there (a collection folder) or put \
+                                 the OpenAPI file there"
+                                    .into(),
+                            )),
+                            Some((real, root)) if !real.starts_with(&root) => out.push((
+                                "the mock `source` leads outside the project (symlink)".into(),
+                                String::new(),
+                            )),
+                            Some(_) => {}
+                        }
+                    }
+                }
+            }
+            match f.port {
+                None => out.push((
+                    "a mock fixture needs `port`".into(),
+                    "a fixed loopback port the environment's base URL points at, e.g. \
+                     `port = 4010`"
+                        .into(),
+                )),
+                Some(p) if p < 1024 => out.push((
+                    format!("port {p} is below 1024"),
+                    "use a port from 1024 to 65535".into(),
+                )),
+                Some(_) => {}
+            }
+            for rule in &f.faults {
+                let shaped = rule
+                    .rsplit_once('=')
+                    .is_some_and(|(l, r)| !l.trim().is_empty() && !r.trim().is_empty());
+                if !shaped {
+                    out.push((
+                        format!("fault rule {rule:?} is not `[METHOD ]PATH=KIND[:ARG][@N]`"),
+                        "e.g. `GET /items=status:429@1` answers 429 to the first GET".into(),
+                    ));
+                }
+            }
+        }
+        "service" => match f.name.as_deref() {
+            Some(n) if FIXTURE_SERVICES.contains(&n) => {}
+            other => out.push((
+                format!("unknown service {:?}", other.unwrap_or_default()),
+                format!(
+                    "`name` is one of: {} (ports from services/services.toml)",
+                    FIXTURE_SERVICES.join(", ")
+                ),
+            )),
+        },
+        other => out.push((
+            format!("unknown fixture kind {other:?}"),
+            "`kind` is `mock` (rigel mock) or `service` (rigel services); fixtures never \
+             start other programs"
+                .into(),
+        )),
+    }
+    out
+}
+
 fn is_connection_file(file: &Path) -> bool {
     let fam = file.parent().and_then(Path::file_name);
     let top = file
@@ -362,11 +492,14 @@ struct Validator {
     checked: Vec<String>,
     /// Report only problems of files under this folder (`rel/`).
     report_under: Option<String>,
+    /// Reviewed "not a secret" overrides of the project (`not-secret.toml`).
+    overrides: Vec<SecretOverride>,
 }
 
 impl Validator {
     fn new(base: PathBuf) -> Self {
-        Self {
+        let (overrides, file_problems) = overrides::load(&base);
+        let mut v = Self {
             base,
             report_on: Vec::new(),
             envs: Vec::new(),
@@ -380,7 +513,27 @@ impl Validator {
             files: 0,
             checked: Vec::new(),
             report_under: None,
+            overrides,
+        };
+        let file = v.base.join(NOT_SECRET_FILE);
+        for (line, message, hint) in file_problems {
+            v.push(Level::Error, code::PROJECT, &file, line, message, hint);
         }
+        v
+    }
+
+    /// True when a reviewed override marks `key` in `file` as not a secret (marks it used).
+    fn overridden(&mut self, file: &Path, key: &str) -> bool {
+        let rel = self.rel(file);
+        let key = key.trim_end_matches('=');
+        let mut hit = false;
+        for o in &mut self.overrides {
+            if o.path == rel && o.key.eq_ignore_ascii_case(key) {
+                o.used = true;
+                hit = true;
+            }
+        }
+        hit
     }
 
     fn rel(&self, p: &Path) -> String {
@@ -425,10 +578,13 @@ impl Validator {
         if !self.report_on.is_empty() {
             let only = &self.report_on;
             self.problems.retain(|p| only.contains(&p.file));
+            self.overrides.retain(|o| only.contains(&o.path));
         }
         if let Some(prefix) = &self.report_under {
             self.problems
                 .retain(|p| p.file.starts_with(prefix.as_str()));
+            self.overrides
+                .retain(|o| o.path.starts_with(prefix.as_str()));
             self.files = self
                 .checked
                 .iter()
@@ -449,6 +605,7 @@ impl Validator {
             errors,
             warnings: self.problems.len() - errors,
             problems: self.problems,
+            overrides: self.overrides,
         }
     }
 
@@ -722,7 +879,13 @@ impl Validator {
                         secret_env(&var.key)
                     ),
                 );
-            } else if !var.secret && !unmarked && literal && checks::is_secret_name(&var.key) {
+            } else if !var.secret
+                && !unmarked
+                && literal
+                && checks::is_secret_name(&var.key)
+                && !rigel_secretscan::is_paging_cursor(&var.key, &var.value)
+                && !self.overridden(file, &var.key)
+            {
                 self.push(
                     Level::Error,
                     code::SECRET,
@@ -927,6 +1090,32 @@ impl Validator {
         };
         self.auth_problems(file, text, &meta.auth, "auth");
         self.note_uses(file, text, &serde_json::to_value(&meta.auth).ok());
+        self.check_fixtures(file, text, &meta.fixtures);
+    }
+
+    /// `[[fixtures]]` of a folder (ADR 0048): a known kind with its own keys, a mock source
+    /// inside the project, a loopback port in 1024..=65535 used once, fault rules shaped as
+    /// `rigel mock --fault` takes them, a known service name.
+    fn check_fixtures(&mut self, file: &Path, text: &str, fixtures: &[rigel_model::FixtureSpec]) {
+        let mut ports = BTreeSet::new();
+        for (i, f) in fixtures.iter().enumerate() {
+            let line = fixture_line(text, i);
+            for (message, hint) in fixture_problems(&self.base, f) {
+                self.push(Level::Error, code::KIND, file, line, message, hint);
+            }
+            if let Some(p) = f.port
+                && !ports.insert(p)
+            {
+                self.push(
+                    Level::Error,
+                    code::KIND,
+                    file,
+                    line,
+                    format!("port {p} is used by two fixtures of this folder"),
+                    "give each mock its own port".into(),
+                );
+            }
+        }
     }
 
     /// OAuth 2.0 signed assertions (ADR 0044): the key is named, never written. A missing
@@ -1050,6 +1239,9 @@ impl Validator {
         self.key_var_problems(file, text, auth);
         for field in checks::auth_literals(auth, at) {
             let leaf = field.rsplit('.').next().unwrap_or(&field).to_owned();
+            if self.overridden(file, &leaf) {
+                continue;
+            }
             self.push(
                 Level::Error,
                 code::SECRET,
@@ -1113,6 +1305,9 @@ impl Validator {
         }
         self.key_var_problems(file, text, &r.auth);
         for (field, key) in checks::request_literals(&r) {
+            if self.overridden(file, &key) {
+                continue;
+            }
             self.push(
                 Level::Error,
                 code::SECRET,

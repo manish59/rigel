@@ -1183,6 +1183,41 @@ pub struct FolderMeta {
     /// Requests of this folder may run concurrently when the runner has workers.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub parallel: bool,
+    /// Rigel's own test services started for a run of this folder and stopped after it
+    /// (`[[fixtures]]`, ADR 0048).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixtures: Vec<FixtureSpec>,
+}
+
+/// Fixture kinds a folder may start (`kind` in `[[fixtures]]`).
+pub const FIXTURE_KINDS: [&str; 2] = ["mock", "service"];
+
+/// Keys a `[[fixtures]]` entry may hold.
+pub const FIXTURE_KEYS: [&str; 5] = ["kind", "source", "port", "faults", "name"];
+
+/// One of Rigel's own test services a folder starts for its run (`[[fixtures]]` in
+/// `folder.toml`, ADR 0048): `rigel mock` serving saved examples or an OpenAPI spec
+/// (`kind = "mock"`), or one service of the `rigel services` stack (`kind = "service"`).
+/// Never an arbitrary program. The kind and values are checked by `rigel validate` and again
+/// before a run starts the fixture.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FixtureSpec {
+    /// `mock` or `service`.
+    pub kind: String,
+    /// Mock: a collection folder or a spec file (OpenAPI, Postman, HAR), relative to the
+    /// project root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// Mock: the loopback port it listens on (1024 to 65535).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// Mock: misbehaviour rules as `rigel mock --fault` takes them
+    /// (`[METHOD ]PATH=KIND[:ARG][@N]`, e.g. `GET /items=status:429@1`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub faults: Vec<String>,
+    /// Service: `mail`, `sms`, `webhooks` or `oidc` (ports from `services/services.toml`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -693,6 +693,7 @@ pub async fn run(args: McpArgs) -> Result<bool> {
     }
     let mut cols = Vec::new();
     let mut create_root = None;
+    let mut create_in_home = false;
     let mut trust_roots = Vec::new();
     let cwd = std::env::current_dir()?;
     let cwd = rigel_model::portable::canonicalize(&cwd).unwrap_or(cwd);
@@ -705,9 +706,14 @@ pub async fn run(args: McpArgs) -> Result<bool> {
         } else if let Some(p) = discover_project(&cwd, home.as_deref()) {
             vec![p]
         } else {
-            // Never offer to create a project in the home folder or a filesystem root.
+            // Never create a project at the home folder or a filesystem root. Started in the
+            // home folder, create_project may make one in a named folder below it, after the
+            // user confirms in the client (ADR 0048).
             if !is_home_or_root(&cwd, home.as_deref()) {
                 create_root = Some(cwd.clone());
+            } else if home.as_deref() == Some(cwd.as_path()) && cwd.parent().is_some() {
+                create_root = Some(cwd.clone());
+                create_in_home = true;
             }
             Vec::new()
         }
@@ -775,6 +781,7 @@ pub async fn run(args: McpArgs) -> Result<bool> {
     }
     cfg.allow_agent_writes = args.allow_agent_writes;
     cfg.create_root = create_root;
+    cfg.create_in_home = create_in_home;
     if cfg.collections.is_empty() {
         cfg.project_root = empty_project;
     }

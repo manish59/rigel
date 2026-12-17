@@ -161,7 +161,23 @@ lang = "python"
 code = '''
 rigel.environment.set("order_ref", "it-" + rigel.faker.uuid())
 '''
+
+# Rigel's own test services, started for a run of this folder and stopped after it, so a
+# stateful mock starts fresh every run (ADR 0048). Only these two kinds; nothing else starts.
+[[fixtures]]
+kind = "mock"                          # rigel mock: a collection folder of examples or an OpenAPI file
+source = "mocks/orders-api"            # relative to the project root
+port = 4010                            # loopback; point the environment's base_url at it
+faults = ["POST /orders=status:429@1"] # optional: rigel mock --fault rules (@1: first call only)
+
+[[fixtures]]
+kind = "service"
+name = "mail"                          # mail, sms, webhooks or oidc (services/services.toml)
 ```
+
+Fixtures start only in trusted projects; unknown keys, kinds or values are errors. The
+validation guide's "Fixtures" part has the details and the MCP tools (`start_fixtures`,
+`reset_fixtures`, `stop_fixtures`).
 
 ## Items: `*.req.toml`
 
@@ -640,7 +656,8 @@ never values; without `--trust`, `run` executes no scripts and reaches no databa
 | `project_overview` | Environments (variable names), connections (name, kind, family), collections, folders and items. Start here. |
 | `create_item` | Write one item from TOML text (`toml`) or a JSON object (`item`) into `folder`. Validated first. |
 | `update_item` | Replace an existing item by its `path`. |
-| `create_cross_test` | Write a folder of numbered steps (`http`, `db`, `message`, `redis`) with Python scripts; `save: [{var, path}]` passes values to later steps, `expect: [{path, equals}]` checks them. |
+| `create_cross_test` | Write a folder of numbered steps (`http`, `db`, `message`, `redis`) with Python scripts; `save: [{var, path}]` passes values to later steps, `expect: [{path, equals}]` checks them. `http` steps take `params` (`[{"key", "value"}]` query parameters) and `auth` (the item `[auth]` object), validated like items. |
+| `start_fixtures` / `reset_fixtures` / `stop_fixtures` | Start a folder's `[[fixtures]]` for the session, put them back to a fresh state, stop them. Runs start and stop fixtures themselves; trusted projects only. |
 | `create_connection` | Write `connections/<family>/<name>.toml` from `kind` and a `settings` object. Credentials only as `*_var` names; literal secrets, passwords in URLs and `allow_writes` are refused. Returns the secret names the user must set. |
 | `test_connection` | Check a connection in an environment: databases are opened (connect, log in, ping); brokers, storage and log backends get a TCP reachability check. Trusted projects only. |
 | `validate` | The `rigel validate` report. |
@@ -687,7 +704,7 @@ row, `message` into the JSON payload (`$key` and `$body` for the key and raw bod
 | `sql-variable` | `{{variable}}` inside SQL text. |
 | `params-count` | Placeholders and `params` disagree, or the wrong placeholder style for the driver. |
 | `missing-variable` | A `{{name}}` no environment defines and no earlier step sets (error), or one some environments lack (warning). |
-| `secret` | A literal credential in a file. |
+| `secret` | A literal credential in a file. A short paging cursor (`continuationToken = "2026-12-03%7C1"`) is not one. A person (never an agent) may mark a field as not secret in `not-secret.toml` (`[[not_secret]] path, key, reason`); `validate` lists every such override. |
 | `requirements` | `requirements.toml` does not load: bad `risk`, missing `id`/`text`/`risk`, duplicate id (error, with line). |
 | `unknown-requirement` | A `[validation] verifies` id that is not in `requirements.toml` (error). |
 | `untested-requirement` | A requirement no test verifies (warning). |

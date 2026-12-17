@@ -1,0 +1,21 @@
+name = "List runs"
+method = "GET"
+url = "{{base_url}}/runs"
+
+# Page 2: asked for with the cursor page 1 returned (a date and a counter, not a secret).
+[[examples]]
+name = "page 2"
+status = 200
+content_type = "application/json"
+body = '{"runs": [{"id": "r-3", "status": "passed"}], "continuationToken": null}'
+
+[[examples.match_query]]
+key = "continuationToken"
+value = "2026-12-03.1"
+
+# Page 1 (no cursor).
+[[examples]]
+name = "page 1"
+status = 200
+content_type = "application/json"
+body = '{"runs": [{"id": "r-1", "status": "passed"}, {"id": "r-2", "status": "failed"}], "continuationToken": "2026-12-03.1"}'

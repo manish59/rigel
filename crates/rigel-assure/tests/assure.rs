@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rigel_assure::author::{CrossTestSpec, Expect, Save, Step, create_cross_test};
+use rigel_assure::author::{CrossTestSpec, Expect, Save, Step, StepParams, create_cross_test};
 use rigel_assure::coverage::Status;
 use rigel_assure::local::{LocalRun, pick_environment};
 use rigel_assure::prove::{ProveOptions, refuse_production};
@@ -92,7 +92,7 @@ fn real_spec(folder: &str) -> CrossTestSpec {
                 name: "Order row".into(),
                 connection: Some("app".into()),
                 sql: Some("SELECT status, total FROM orders WHERE id = ?".into()),
-                params: Some(vec!["{{order_id}}".into()]),
+                params: Some(StepParams::Sql(vec!["{{order_id}}".into()])),
                 expect_rows: Some(1),
                 expect: Some(vec![
                     Expect {
