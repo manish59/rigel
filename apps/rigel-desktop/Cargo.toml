@@ -15,8 +15,10 @@ path = "src/main.rs"
 
 [features]
 # Python request scripts (on by default; `--no-default-features` for a lean build).
-default = ["python"]
+default = ["python", "pdf"]
 python = ["rigel-script/python"]
+# PDF evidence reports (the embedded MCP server's render_report, ADR 0045).
+pdf = ["rigel-assure/pdf"]
 
 [dependencies]
 # Pinned exact: this pair builds on stable Rust (see docs/desktop.md).
