@@ -2711,7 +2711,17 @@ impl RigelMcp {
             .filter(|c| !c.trim().is_empty())
             .unwrap_or_else(|| "tests".into());
         let (project, collection) = tokio::task::spawn_blocking(move || {
-            create_project_in(&base, &dir, name.as_deref(), url.as_deref(), &coll, in_home)
+            let home =
+                directories::BaseDirs::new().and_then(|b| std::fs::canonicalize(b.home_dir()).ok());
+            create_project_in(
+                &base,
+                &dir,
+                name.as_deref(),
+                url.as_deref(),
+                &coll,
+                in_home,
+                home.as_deref(),
+            )
         })
         .await
         .map_err(|e| e.to_string())??;
@@ -2750,6 +2760,7 @@ fn create_project_in(
     base_url: Option<&str>,
     collection: &str,
     in_home: bool,
+    home: Option<&Path>,
 ) -> Result<(PathBuf, PathBuf), String> {
     use std::path::Component;
     if in_home {
@@ -2775,11 +2786,11 @@ fn create_project_in(
         existing = existing.parent().ok_or("`dir` is not a usable folder")?;
     }
     let real = std::fs::canonicalize(existing).map_err(|e| e.to_string())?;
-    let home = directories::BaseDirs::new().and_then(|b| std::fs::canonicalize(b.home_dir()).ok());
-    let unfit = |p: &Path| p.parent().is_none() || home.as_deref() == Some(p);
-    // Started in the home folder (confirmed by the user): only a folder below it, never the
-    // home folder itself, whatever `dir` resolves to.
-    let base_ok = in_home && base.parent().is_some() && real != base;
+    let unfit = |p: &Path| p.parent().is_none() || home == Some(p);
+    // Started in the home folder (confirmed by the user): a new folder below it. `dir` is a
+    // plain relative path (checked above), so the target is never the home folder itself;
+    // an existing target that resolves to home or a root is refused just below.
+    let base_ok = in_home && base.parent().is_some() && target != base;
     if (unfit(&base) && !base_ok) || (existing == target && unfit(&real)) {
         return Err(
             "refusing to create a project in your home folder or a filesystem root: start your agent inside the repository folder"
@@ -5199,6 +5210,37 @@ impl ServerHandler for RigelMcp {
             .with_description("Rigel file format for AI agents")
             .into(),
         )
+    }
+}
+
+#[cfg(test)]
+mod home_tests {
+    use super::*;
+
+    /// ADR 0048: with the start folder being the home folder, a new nested folder below it is
+    /// created (its first part need not exist), while home itself, a symlink back to home and
+    /// a symlink out of it are refused; without `in_home` home stays refused.
+    #[test]
+    fn create_below_home_only() {
+        let d = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(d.path()).unwrap();
+        let mk = |dir: &str, in_home: bool| {
+            create_project_in(&home, dir, None, None, "tests", in_home, Some(&home))
+        };
+        assert!(mk("work/a", false).is_err());
+        assert!(mk(".", true).is_err());
+        let (p, _) = mk("work/a", true).unwrap();
+        assert_eq!(p, home.join("work/a"));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&home, home.join("back")).unwrap();
+            let e = mk("back", true).unwrap_err();
+            assert!(e.contains("home folder"), "{e}");
+            let out = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(out.path(), home.join("out")).unwrap();
+            assert!(mk("out/x", true).is_err());
+            assert!(!out.path().join("x/rigel-project.toml").exists());
+        }
     }
 }
 
