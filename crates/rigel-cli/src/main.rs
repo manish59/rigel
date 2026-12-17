@@ -1371,6 +1371,21 @@ async fn run_collection_once(
     }
     let mut ok = summary.success() && baseline_ok && !incomplete && !summary.cancelled;
     if let Some(g) = &policy_guard {
+        // ADR 0047: sends a read_only rule let through as reads despite their method.
+        let mut reads: std::collections::BTreeMap<String, usize> = Default::default();
+        for e in g.audit() {
+            if let Some(r) = e.read_as {
+                *reads.entry(r).or_default() += 1;
+            }
+        }
+        if !reads.is_empty() {
+            let list: Vec<String> = reads.iter().map(|(r, n)| format!("{r} x{n}")).collect();
+            eprintln!(
+                "policy: {} send(s) allowed as reads ({})",
+                reads.values().sum::<usize>(),
+                list.join(", ")
+            );
+        }
         let denied = g.denials();
         if !denied.is_empty() {
             ok = false;

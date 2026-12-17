@@ -386,6 +386,76 @@ async fn policy_explain_lists_what_would_be_blocked() {
     );
 }
 
+/// ADR 0047: under a production `read_only` rule a GraphQL query and a declared search POST
+/// run, are reported as reads, and `policy check` / `explain` show the entry and the reasons.
+#[tokio::test(flavor = "multi_thread")]
+async fn reads_sent_as_post_pass_read_only() {
+    let s = server().await;
+    let dir = tempfile::tempdir().unwrap();
+    collection(dir.path(), &s.uri());
+    std::fs::remove_file(dir.path().join("write.req.toml")).unwrap();
+    let mut gql = Request::new("gql", "POST", "{{base}}/graphql");
+    gql.body = rigel_model::Body::Graphql {
+        query: "query { viewer { id } }".into(),
+        variables: None,
+    };
+    save_request(&dir.path().join("gql.req.toml"), &gql).unwrap();
+    let mut search = Request::new("search", "POST", "{{base}}/logs/_search");
+    search.body = rigel_model::Body::Json {
+        text: "{\"query\": {\"match_all\": {}}}".into(),
+    };
+    save_request(&dir.path().join("search.req.toml"), &search).unwrap();
+    let pol = dir.path().join("org.toml");
+    write(
+        &pol,
+        &format!(
+            "{PROD_RO}[[read_requests]]\nid = \"es-search\"\nmethods = [\"POST\"]\n\
+             hosts = [\"127.0.0.1\"]\npaths = [\"/*/_search\"]\n"
+        ),
+    );
+    let out = rigel(
+        vec!["policy".into(), "check".into(), pol.display().to_string()],
+        vec![],
+    )
+    .await;
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("1 read request(s)"), "{text}");
+    assert!(text.contains("read request org/es-search"), "{text}");
+
+    let explain = vec![
+        "policy".to_owned(),
+        "explain".into(),
+        dir.path().display().to_string(),
+        "--env".into(),
+        "prod".into(),
+        "--policy".into(),
+        pol.display().to_string(),
+    ];
+    let out = rigel(explain, vec![]).await;
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("READ gql.req.toml: allowed as a read (graphql:query)"),
+        "{text}"
+    );
+    assert!(text.contains("(policy:org/es-search)"), "{text}");
+
+    let out = rigel(
+        run_args(
+            dir.path(),
+            &["-e", "prod", "--policy", pol.to_str().unwrap()],
+        ),
+        vec![],
+    )
+    .await;
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(err.contains("allowed as reads"), "{err}");
+    assert!(err.contains("graphql:query x1"), "{err}");
+    assert!(err.contains("policy:org/es-search x1"), "{err}");
+    assert_eq!(s.received_requests().await.unwrap().len(), 3);
+}
+
 /// `rigel` with config, data and cache directories of this test process only, so tests never
 /// write to the developer's trust store, history or vault (RIGEL-AUDIT-053).
 fn rigel_isolated() -> Command {
