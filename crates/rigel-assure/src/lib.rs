@@ -9,6 +9,7 @@
 //! * [`freeze`]: freezing a protocol with a git tag.
 //! * [`trace`]: requirement-to-test traceability for validation protocols.
 //! * [`protocol`]: protocol runs and the evidence package (report, captures, hashes).
+//! * [`report_pdf`]: PDF reports of an evidence folder from Typst templates (ADR 0045).
 //! * [`protocol_policy`] and [`protocols`]: the governance policy and the WebSocket, SSE and
 //!   gRPC backend every protocol run uses, whichever app starts it.
 //! * [`author`]: the cross-service test builder behind MCP `create_cross_test` and the
@@ -23,6 +24,7 @@ pub mod protocol_policy;
 mod protocol_report;
 pub mod protocols;
 pub mod prove;
+pub mod report_pdf;
 pub mod script;
 pub mod summary;
 pub mod trace;
