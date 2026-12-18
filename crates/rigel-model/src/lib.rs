@@ -155,6 +155,41 @@ pub enum ScriptLang {
     Python,
 }
 
+/// Rigel's own modules a Python script may import: `json`, `rigel`, a `sys` stub and
+/// `builtins`. The project's `scripts/lib/*.py` are importable too, as `lib.<name>`.
+pub const PYTHON_RIGEL_MODULES: &[&str] = &["json", "rigel", "sys", "builtins"];
+
+/// The standard modules a Python script may import (ADR 0046): audited, pure computation.
+/// `io` offers only `StringIO` and `BytesIO`; `time` is a stand-in with `time()`,
+/// `localtime()`, `gmtime()`, `strftime()` and `struct_time` (no `sleep`). The list grows only
+/// through ADR 0046 or a successor.
+pub const PYTHON_STD_MODULES: &[&str] = &[
+    "re",
+    "string",
+    "textwrap",
+    "difflib",
+    "unicodedata",
+    "hashlib",
+    "hmac",
+    "base64",
+    "binascii",
+    "datetime",
+    "math",
+    "statistics",
+    "decimal",
+    "fractions",
+    "itertools",
+    "functools",
+    "collections",
+    "collections.abc",
+    "operator",
+    "csv",
+    "urllib",
+    "urllib.parse",
+    "io",
+    "time",
+];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Script {
     #[serde(default)]

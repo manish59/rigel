@@ -427,7 +427,25 @@ one script may use both. Write `rigel.` in new tests. Exporting to Postman rewri
 itself (`rigel.send("users/get")`); in a `rigel test` file `rigel.request(...)` also sends an
 ad-hoc request.
 
-Scripts are not ES modules: never write `import` (`import random` fails). In JavaScript use `require()` with lodash, moment, crypto-js, uuid, chai, ajv, tv4, xml2js, csv-parse or cheerio. For random data use `Math.random()` or `rigel.faker`, or `{{$randomInt}}` / `{{$guid}}` in request fields.
+JavaScript scripts are not ES modules: never write `import` (`import random` fails). In JavaScript use `require()` with lodash, moment, crypto-js, uuid, chai, ajv, tv4, xml2js, csv-parse or cheerio. For random data use `Math.random()` or `rigel.faker`, or `{{$randomInt}}` / `{{$guid}}` in request fields.
+
+Python scripts may import only these modules (ADR 0046):
+
+- Rigel's own: `json`, `rigel`, `sys` (a stub), `builtins`, and the collection's
+  `scripts/lib/<name>.py` as `lib.<name>`.
+- Standard modules that only compute: `re`, `string`, `textwrap`, `difflib`, `unicodedata`,
+  `hashlib`, `hmac`, `base64`, `binascii`, `datetime`, `math`, `statistics`, `decimal`,
+  `fractions`, `itertools`, `functools`, `collections` (and `collections.abc`), `operator`,
+  `csv`, `urllib.parse` (and `urllib` for it), `io` (only `StringIO` and `BytesIO`) and
+  `time` (only `time()`, `localtime()`, `gmtime()`, `strftime()` and `struct_time`; no
+  `sleep`).
+
+Anything else (`os`, `random`, `requests`, `pathlib`, ...) raises an `ImportError` that lists
+the allowed modules, and `open()` does not exist; `rigel validate` reports both before a run
+(`script-import`, `script-open`). For random data use `rigel.faker`. `datetime.strptime` is not
+available: use `datetime.fromisoformat` or `re`. The modules come from
+[RustPython](https://github.com/RustPython/RustPython) and behave like CPython's except where
+RustPython differs.
 
 Python API (JavaScript has the same in camelCase, with `await` for `rigel.db` and `rigel.messages`):
 
@@ -699,6 +717,8 @@ row, `message` into the JSON payload (`$key` and `$body` for the key and raw bod
 | `schema` | A value of the wrong type or an unknown variant (`kind`, `type`, `from`). |
 | `unknown-key` | A key Rigel does not read, usually a typo (`query` for `sql`). |
 | `script-lang` | `lang` other than `python` or `js`. |
+| `script-import` | A Python script (in `[scripts.*]` or `scripts/lib/*.py`) imports a module the sandbox does not provide (error, with line and the allowed list). |
+| `script-open` | A Python script calls `open(`: scripts have no file access (error, with line). |
 | `kind` | A kind without its section or a required field (`[db]` without `sql`). |
 | `missing-connection` | An item names a connection with no file in `connections/`. |
 | `sql-variable` | `{{variable}}` inside SQL text. |

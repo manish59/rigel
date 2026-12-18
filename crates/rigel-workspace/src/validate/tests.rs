@@ -634,3 +634,108 @@ fn fixtures_are_validated() {
         assert!(msgs.iter().any(|m| m.contains(want)), "{want}: {msgs:#?}");
     }
 }
+
+
+/// ADR 0046: a Python script that imports a module the sandbox does not provide, or calls
+/// `open(`, is reported with its file line before anything runs; JavaScript is not scanned.
+#[test]
+fn python_scripts_with_refused_imports_or_open() {
+    let d = tempfile::tempdir().unwrap();
+    good(d.path());
+    write(
+        d.path(),
+        "collections/orders/checkout/04-py.req.toml",
+        r#"name = "Py"
+seq = 4
+method = "GET"
+url = "{{base_url}}/x"
+
+[scripts.pre_request]
+lang = "js"
+code = "const os = require('os'); // import os"
+
+[scripts.tests]
+lang = "python"
+code = '''
+import re, hmac
+import random
+x = "import os"  # import socket
+data = open("secrets.txt").read()
+'''
+"#,
+    );
+    write(
+        d.path(),
+        "collections/orders/checkout/folder.toml",
+        "[scripts.setup]\nlang = \"python\"\ncode = \"from subprocess import run\"\n",
+    );
+    write(
+        d.path(),
+        "collections/orders/scripts/lib/helpers.py",
+        "import json\nfrom datetime import datetime\n\nimport os.path\n",
+    );
+    let r = validate(d.path());
+    let got: Vec<_> = codes(&r)
+        .into_iter()
+        .filter(|(c, _, _)| c.starts_with("script-"))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (
+                code::SCRIPT_IMPORT,
+                "collections/orders/checkout/04-py.req.toml",
+                Some(14)
+            ),
+            (
+                code::SCRIPT_OPEN,
+                "collections/orders/checkout/04-py.req.toml",
+                Some(16)
+            ),
+            (
+                code::SCRIPT_IMPORT,
+                "collections/orders/checkout/folder.toml",
+                Some(3)
+            ),
+            (
+                code::SCRIPT_IMPORT,
+                "collections/orders/scripts/lib/helpers.py",
+                Some(4)
+            ),
+        ],
+        "{:#?}",
+        r.problems
+    );
+    let random = r
+        .problems
+        .iter()
+        .find(|p| p.code == code::SCRIPT_IMPORT && p.line == Some(14))
+        .unwrap();
+    assert!(random.message.contains("`random`"), "{}", random.message);
+    assert!(random.hint.contains("rigel.faker"), "{}", random.hint);
+    assert!(
+        r.problems
+            .iter()
+            .all(|p| p.level == Level::Error || !p.code.starts_with("script-"))
+    );
+    // One file, and the library file alone, report the same.
+    let one = validate(&d.path().join("collections/orders/checkout/04-py.req.toml"));
+    assert_eq!(one.errors, 2, "{:#?}", one.problems);
+    let lib = validate(&d.path().join("collections/orders/scripts/lib/helpers.py"));
+    assert_eq!(
+        codes(&lib),
+        vec![(
+            code::SCRIPT_IMPORT,
+            "collections/orders/scripts/lib/helpers.py",
+            Some(4)
+        )]
+    );
+    // An agent's new item with a refused import is refused before it is written.
+    let coll = d.path().join("collections/orders");
+    let file = coll.join("checkout/09-new.req.toml");
+    let item = "name = \"N\"\nmethod = \"GET\"\nurl = \"{{base_url}}/\"\n[scripts.tests]\nlang = \"python\"\ncode = \"import socket\"\n";
+    let p = check_item_text(&coll, &file, item);
+    assert_eq!(p.len(), 1, "{p:#?}");
+    assert_eq!(p[0].line, Some(6));
+    assert!(blocks_write(&p[0]));
+}

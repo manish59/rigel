@@ -93,6 +93,14 @@ written by an agent: the person stores them in the vault/keychain with the Rigel
 `rigel secrets`, and CI supplies `RIGEL_SECRET_*`. `project_overview` lists variable names (and
 `secret_variables`) without values.
 
+**Certificate sign-in.** A system that signs in with a certificate or private key instead of a
+client secret (Entra ID app registrations, Google service accounts, Salesforce, Okta) uses
+`[auth] type = "oauth2"` with `client_auth = "private_key_jwt"` (or `grant = "jwt_bearer"`)
+and `client_key_var = "<SECRET_VARIABLE_NAME>"`: a bare name of a secret variable that holds
+the PKCS#12 or PEM key, which the person stores; never write a key into a file (ADR 0044;
+full example in `rigel://docs/file-format`). Evidence records which identity read the system
+(client id, key thumbprint, scope), never the key or the token.
+
 **Assertions.** `create_cross_test` steps accept `expect` entries `equals`, `not_equals`,
 `equals_var`, `not_equals_var` (compare with a value saved by an earlier step, for example two
 order ids that must differ), `distinct_from_vars` (the value differs from each listed saved
@@ -187,7 +195,14 @@ Test scripts run in a sandbox without files, processes or sockets (no `open()`);
 modules in the allowed-module list below can be imported, and `validate` reports any other
 import before a run.
 
-<!-- Allowed modules: filled in by ADR 0046. -->
+Python check scripts may import only `json`, `rigel`, `sys`, `builtins`, `lib.<name>` and the
+pure-computation standard modules `re`, `string`, `textwrap`, `difflib`, `unicodedata`,
+`hashlib`, `hmac`, `base64`, `binascii`, `datetime`, `math`, `statistics`, `decimal`,
+`fractions`, `itertools`, `functools`, `collections`, `operator`, `csv`, `urllib.parse`, `io`
+(`StringIO`/`BytesIO`) and `time` (clock reads, no `sleep`) (ADR 0046; details in
+`rigel://docs/file-format`). `rigel validate` reports any other import, and any `open(`, as
+`script-import` / `script-open` before the protocol runs. `datetime.strptime` is not available:
+use `datetime.fromisoformat` or `re`. Random values come from `rigel.faker`, not `random`.
 
 ## Project files
 

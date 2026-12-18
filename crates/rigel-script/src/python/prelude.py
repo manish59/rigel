@@ -2556,6 +2556,128 @@ _modules["rigel"] = _RigelModule(
     skip=_skip_deco, only=_only, rigel=pm, send=pm.send, request=pm.request,
 )
 
+# ------------------------------------------- standard modules (ADR 0046)
+# Pure-computation modules (`_std_names`, from the host) are imported here, while the import
+# machinery is still open, then handed out as fixed objects by `_guard_import`. Before that,
+# every loaded module's globals are audited: the real `sys`, `time` and any module outside
+# `_std_internal` (also from the host) are replaced, so nothing a script reaches through an
+# allowed module leads to a loader, a native OS module or the real `sys`.
+_ModuleType = type(sys)
+
+
+class _Closed:
+    """Stands in for a module the import machinery held or a standard module held
+    (`sys`, `_imp`, `_thread`, ...)."""
+
+    def __getattr__(self, name):
+        raise ImportError("module loading is not allowed in Rigel's Python sandbox")
+
+
+
+
+class _NoRandom:
+    """`random` for the modules that import it (`statistics`); scripts use `rigel.faker`."""
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        raise NotImplementedError(
+            "random numbers are not available in Rigel scripts; use rigel.faker (seeded per run)"
+        )
+
+
+class _CatchWarnings:
+    """`warnings.catch_warnings`: warnings are dropped, so there is nothing to catch."""
+
+    def __init__(self, *a, **k):
+        pass
+
+    def __enter__(self):
+        return []
+
+    def __exit__(self, *a):
+        return False
+
+
+def _no_warning(*a, **k):
+    return None
+
+
+# Warnings are dropped: scripts have no stderr, and showing one would read source files.
+_std_warnings = _Module(
+    warn=_no_warning, warn_explicit=_no_warning, simplefilter=_no_warning,
+    filterwarnings=_no_warning, resetwarnings=_no_warning, _deprecated=_no_warning,
+    catch_warnings=_CatchWarnings, filters=[],
+)
+# What the standard modules read from `sys`; values only, no functions of the real module.
+_std_sys_values = dict(
+    maxsize=sys.maxsize, maxunicode=sys.maxunicode, byteorder=sys.byteorder,
+    float_info=sys.float_info, hash_info=sys.hash_info, version_info=sys.version_info,
+    intern=lambda s: s, get_int_max_str_digits=lambda: 4300, getrecursionlimit=lambda: 200,
+)
+# `_datetime` imports `time` for `strftime`, `localtime` and `today()`: clock reads and
+# formatting only (no `sleep`), wrapped by the host (`_std_time` is a dict of them).
+_std_time = _Module(**_std_time)
+_modules["time"] = _std_time
+_modules["random"] = _NoRandom()
+_modules["warnings"] = _std_warnings
+_std_sys = _Module(unraisablehook=lambda args: None, modules=_modules, version="3 (rigel sandbox)", **_std_sys_values)
+
+
+def _word_in(word, text):
+    """True when `word` occurs in `text` as a whole identifier."""
+    i = text.find(word)
+    n = len(word)
+    while i >= 0:
+        before = text[i - 1] if i > 0 else " "
+        after = text[i + n] if i + n < len(text) else " "
+        if not (before.isalnum() or before == "_" or after.isalnum() or after == "_"):
+            return True
+        i = text.find(word, i + 1)
+    return False
+
+
+# Loading costs time on every run, so only the modules the script names are loaded (all of
+# them when it imports `lib` modules, whose source is read later). A name in a string or a
+# comment only loads a module that is not used.
+_std_load = _std_names if _word_in("lib", _source) else tuple(
+    n for n in _std_names if _word_in(n.partition(".")[0], _source)
+)
+_STD = {"time": _std_time}
+# A module that failed to load (a RustPython gap) is reported by name instead of crashing
+# every script.
+_std_failed = {}
+for _n in _std_load:
+    if _n in _STD:
+        continue
+    try:
+        __import__(_n)
+        _STD[_n] = _modules[_n]
+    except Exception as _e:
+        _std_failed[_n] = type(_e).__name__ + ": " + str(_e)
+# Allowed modules loaded along the way (`functools` by `re`, ...) are handed out too.
+for _n in _std_names:
+    if _n not in _STD and type(_modules.get(_n)) is _ModuleType:
+        _STD[_n] = _modules[_n]
+if "io" in _STD:
+    _STD["io"] = _Module(StringIO=_STD["io"].StringIO, BytesIO=_STD["io"].BytesIO)
+if "urllib.parse" in _STD:
+    _STD["urllib"] = _Module(parse=_STD["urllib.parse"])
+elif "urllib" in _STD:
+    del _STD["urllib"]
+_std_keep = frozenset(_std_internal)
+# By identity: a module's `__name__` may differ from its key (`_collections_abc`).
+_std_kept = [m for (k, m) in _modules.items() if k in _std_keep and type(m) is _ModuleType]
+_std_ids = {id(m) for m in _std_kept}
+for _mod in _std_kept:
+    _g = _mod.__dict__
+    for _k in list(_g.keys()):
+        _v = _g[_k]
+        if type(_v) is _ModuleType and id(_v) not in _std_ids:
+            _g[_k] = _std_sys if _v is sys else _Closed()
+    _g["__loader__"] = None
+    _g["__spec__"] = None
+
 # Nothing in the sandbox reads files or the terminal. RustPython registers its
 # native modules (posix, _io, ...) unconditionally, so close every door a script
 # could use to reach them: scrub the standard streams (a stream's class leads to
@@ -2590,12 +2712,17 @@ for _n in ("stdin", "stdout", "stderr", "__stdin__"):
         pass
 # The import machinery, kept before the scrub so it can be closed below.
 _boot = [m for m in (_modules.get(n) for n in ("_frozen_importlib", "_frozen_importlib_external")) if m is not None]
+# Kept: ours, the audited standard modules (natives such as `_sre` look some of them up in
+# `sys.modules`) and the stand-ins above.
 for _n in list(_modules.keys()):
-    if _n not in _ALLOWED:
-        try:
-            del _modules[_n]
-        except Exception:
-            pass
+    if _n in _ALLOWED or _n in ("time", "random", "warnings"):
+        continue
+    if id(_modules[_n]) in _std_ids:
+        continue
+    try:
+        del _modules[_n]
+    except Exception:
+        pass
 
 
 _lib_cache = {}
@@ -2641,12 +2768,46 @@ def _lib_import(name, fromlist):
     return _lib_root
 
 
+_IMPORT_HINTS = {
+    "random": "use rigel.faker (seeded per run) for random test data",
+    "secrets": "use rigel.faker (seeded per run) for random test data",
+    "_strptime": "datetime.strptime is not available in Rigel scripts; use datetime.fromisoformat or re",
+    "requests": "use rigel.send(...) / pm.sendRequest(...) for HTTP",
+    "urllib.request": "use rigel.send(...) / pm.sendRequest(...) for HTTP",
+}
+_FILE_MODULES = ("os", "io", "pathlib", "shutil", "glob", "tempfile", "fileinput")
+
+
+def _import_refusal(name):
+    if name in _std_failed:
+        return "module " + repr(name) + " could not be loaded in this build: " + _std_failed[name]
+    if name in _std_names:
+        return (
+            "module " + repr(name) + " is allowed but was not loaded, because the script does "
+            "not name it: write `import " + name + "` in the script"
+        )
+    top = name.partition(".")[0]
+    allowed = ", ".join(_ALLOWED + tuple(n for n in _std_names if n not in _std_failed))
+    msg = "import of " + repr(name) + " is not allowed in Rigel's Python sandbox. "
+    hint = _IMPORT_HINTS.get(name) or _IMPORT_HINTS.get(top)
+    if hint is None and top in _FILE_MODULES:
+        hint = "file and OS access is not available to scripts (io offers only StringIO and BytesIO)"
+    if hint is not None:
+        msg += hint[0].upper() + hint[1:] + ". "
+    return msg + "Allowed modules: " + allowed + ", and your own scripts/lib/*.py as lib.<name>."
+
+
 def _guard_import(name, globals=None, locals=None, fromlist=(), level=0):
-    if name in _ALLOWED and level == 0:
-        return _modules[name]
-    if level == 0 and (name == "lib" or name.startswith("lib.")):
-        return _lib_import(name, fromlist)
-    raise ImportError("import of " + repr(name) + " is not allowed in Rigel's Python sandbox", name=name)
+    if level == 0:
+        if name in _ALLOWED:
+            return _modules[name]
+        m = _STD.get(name)
+        if m is not None:
+            # `import urllib.parse` binds the package; `from urllib.parse import x` the module.
+            return m if fromlist or "." not in name else _STD[name.partition(".")[0]]
+        if name == "lib" or name.startswith("lib."):
+            return _lib_import(name, fromlist)
+    raise ImportError(_import_refusal(name), name=name)
 
 
 _builtins.__import__ = _guard_import
@@ -2663,13 +2824,6 @@ _builtins.print = _print
 # native or frozen module (`_thread`, `time`, `_io`, ...) behind `_guard_import`'s back.
 def _no_loading(*a, **k):
     raise ImportError("module loading is not allowed in Rigel's Python sandbox")
-
-
-class _Closed:
-    """Stands in for a module the import machinery held (`sys`, `_imp`, `_thread`, ...)."""
-
-    def __getattr__(self, name):
-        raise ImportError("module loading is not allowed in Rigel's Python sandbox")
 
 
 _LOADER_METHODS = (
@@ -2711,11 +2865,11 @@ try:
     sys.path_importer_cache.clear()
 except Exception:
     pass
-for _n in ("_boot", "_f", "_c", "_m", "_mod", "_g", "_k", "_v"):
+for _n in ("_boot", "_f", "_c", "_m", "_mod", "_g", "_k", "_v", "_e", "_std_kept", "_std_ids", "_std_load", "_n"):
     globals().pop(_n, None)
 
 # The interpreter itself still calls `sys.unraisablehook` through this module.
-_modules["sys"] = _Module(unraisablehook=lambda args: None, modules=_modules, version="3 (rigel sandbox)")
+_modules["sys"] = _std_sys
 del sys
 
 _exports = {

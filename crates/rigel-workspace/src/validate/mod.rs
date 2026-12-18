@@ -5,8 +5,10 @@
 //! Checked: TOML syntax and types, unknown keys, script languages, items naming connections
 //! that do not exist, `{{variables}}` pasted into SQL text, SQL placeholders against
 //! `params`, variables a request uses that no environment defines (and no earlier step sets),
-//! the selected environment, and literal secrets (credential fields, credential headers and
-//! key names, known provider formats via `rigel-secretscan`).
+//! the selected environment, literal secrets (credential fields, credential headers and
+//! key names, known provider formats via `rigel-secretscan`), and Python scripts (in
+//! `[scripts.*]` and `scripts/lib/*.py`) that import a module the sandbox does not provide or
+//! call `open(` (ADR 0046).
 //!
 //! Problems never quote a value: they name the file, line, key or variable only, so a report
 //! is safe to print, log and hand to an AI agent.
@@ -14,6 +16,7 @@
 mod checks;
 mod keys;
 mod overrides;
+mod python;
 #[cfg(test)]
 mod tests;
 
@@ -40,6 +43,10 @@ pub mod code {
     pub const UNKNOWN_KEY: &str = "unknown-key";
     /// A script `lang` other than `python` or `js`.
     pub const SCRIPT_LANG: &str = "script-lang";
+    /// A Python script imports a module the sandbox does not provide (ADR 0046).
+    pub const SCRIPT_IMPORT: &str = "script-import";
+    /// A Python script calls `open(`: scripts have no file access.
+    pub const SCRIPT_OPEN: &str = "script-open";
     /// An item's kind lacks its section or a required field.
     pub const KIND: &str = "kind";
     /// An item names a connection with no file in `connections/`.
@@ -247,6 +254,8 @@ fn validate_file(file: &Path) -> Report {
                 v.check_env_file(file, &text);
             } else if is_connection_file(file) {
                 v.check_connection_file(file, &text);
+            } else if name.ends_with(".py") {
+                v.check_python_lib(file, &text);
             } else {
                 v.toml_only(file, &text);
             }
@@ -1062,6 +1071,67 @@ impl Validator {
                 self.check_item(f, &text);
             }
         }
+        let mut libs = Vec::new();
+        python_libs(&root.join("scripts").join("lib"), 0, &mut libs);
+        for f in &libs {
+            let Ok(text) = read(f) else { continue };
+            self.count(f);
+            self.check_python_lib(f, &text);
+        }
+    }
+
+    /// Python scripts in the `[scripts]` table of `t`: refused imports and `open(` calls.
+    fn check_python_scripts(&mut self, file: &Path, text: &str, t: &toml::Table) {
+        let Some(toml::Value::Table(scripts)) = t.get("scripts") else {
+            return;
+        };
+        for hook in checks::HOOKS {
+            let Some(toml::Value::Table(h)) = scripts.get(hook) else {
+                continue;
+            };
+            if h.get("lang").and_then(toml::Value::as_str) != Some("python") {
+                continue;
+            }
+            let Some(code) = h.get("code").and_then(toml::Value::as_str) else {
+                continue;
+            };
+            let path = [
+                Seg::Key("scripts".into()),
+                Seg::Key(hook.into()),
+                Seg::Key("code".into()),
+            ];
+            let at = line_of_key(text, &path);
+            for hit in python::scan(code) {
+                let line = at.map(|l| script_line(text, l, &hit));
+                self.push_python(file, line, &hit, &format!(" in [scripts.{hook}]"));
+            }
+        }
+    }
+
+    /// A library module (`scripts/lib/*.py`).
+    fn check_python_lib(&mut self, file: &Path, text: &str) {
+        for hit in python::scan(text) {
+            self.push_python(file, Some(hit.line), &hit, "");
+        }
+    }
+
+    fn push_python(&mut self, file: &Path, line: Option<usize>, hit: &python::Hit, at: &str) {
+        let (code, message, hint) = match &hit.finding {
+            python::Finding::Import(name) => (
+                code::SCRIPT_IMPORT,
+                format!(
+                    "the Python script{at} imports `{name}`, which the sandbox does not provide"
+                ),
+                python::import_hint(name),
+            ),
+            python::Finding::Open => (
+                code::SCRIPT_OPEN,
+                format!("the Python script{at} calls `open(`; scripts have no file access"),
+                "use the response, variables or the collection's data files (data/*.csv) instead"
+                    .into(),
+            ),
+        };
+        self.push(Level::Error, code, file, line, message, hint);
     }
 
     fn check_collection_file(&mut self, file: &Path, text: &str) {
@@ -1071,6 +1141,7 @@ impl Validator {
         };
         // A bad `lang` is reported; the rest of the file is still checked.
         let patched = self.check_langs(file, text, &t);
+        self.check_python_scripts(file, text, &t);
         let Some(meta) = self.typed_as::<CollectionMeta>(file, text, patched.as_deref(), &t) else {
             return;
         };
@@ -1085,6 +1156,7 @@ impl Validator {
         };
         // A bad `lang` is reported; the rest of the file is still checked.
         let patched = self.check_langs(file, text, &t);
+        self.check_python_scripts(file, text, &t);
         let Some(meta) = self.typed_as::<FolderMeta>(file, text, patched.as_deref(), &t) else {
             return;
         };
@@ -1280,6 +1352,7 @@ impl Validator {
         };
         // A bad `lang` is reported; the rest of the file is still checked.
         let patched = self.check_langs(file, text, &t);
+        self.check_python_scripts(file, text, &t);
         let Some(mut r) = self.typed_as::<Request>(file, text, patched.as_deref(), &t) else {
             return;
         };
@@ -1725,6 +1798,52 @@ fn walk_collection(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
             || (!is_root && name == rigel_model::fs::FOLDER_FILE)
             || rigel_model::fs::is_item_file(&name)
         {
+            out.push(path);
+        }
+    }
+}
+
+/// The line in the TOML `text` of a script finding, given the line `code_line` of its `code =`
+/// key: the finding's own line when its text is found there (a `'''` string starts on the next
+/// line or on the same one), else the first later line with that text, else `code_line`.
+fn script_line(text: &str, code_line: usize, hit: &python::Hit) -> usize {
+    let lines: Vec<&str> = text.lines().collect();
+    let same = |n: usize| {
+        n >= 1 && lines.get(n - 1).is_some_and(|l| l.trim() == hit.text) && !hit.text.is_empty()
+    };
+    for n in [code_line + hit.line, code_line + hit.line - 1] {
+        if same(n) {
+            return n;
+        }
+    }
+    (code_line..=lines.len())
+        .find(|&n| same(n))
+        .unwrap_or(code_line)
+}
+
+/// `*.py` files under the script library, sorted, a few levels deep.
+fn python_libs(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > 8 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<(PathBuf, bool)> = rd
+        .filter_map(Result::ok)
+        .map(|e| (e.path(), e.file_type().is_ok_and(|t| t.is_dir())))
+        .collect();
+    entries.sort();
+    for (path, is_dir) in entries {
+        let hidden = path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with('.'));
+        if hidden {
+            continue;
+        }
+        if is_dir {
+            python_libs(&path, depth + 1, out);
+        } else if path.extension().is_some_and(|e| e == "py") {
             out.push(path);
         }
     }

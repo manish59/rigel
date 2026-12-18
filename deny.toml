@@ -63,6 +63,21 @@ crate = "rustpython-doc"
 expression = "Python-2.0.1"
 license-files = [{ path = "LICENSE", hash = 0x89e6df3c }]
 
+# ADR 0046: the audited standard modules of the Python sandbox. rustpython-pylib (build-time
+# only: `build.rs` freezes a few of its CPython `Lib/` files) ships the PSF License Agreement
+# as `Lib/PSF-LICENSE` without an SPDX expression.
+[[licenses.clarify]]
+crate = "rustpython-pylib"
+expression = "Python-2.0.1"
+license-files = [{ path = "Lib/PSF-LICENSE", hash = 0xe5f4697b }]
+# Permissive, OSI-approved licenses of rustpython-stdlib's dependencies, scoped to the crate.
+[[licenses.exceptions]]
+allow = ["PSF-2.0"]
+crate = "pymath"
+[[licenses.exceptions]]
+allow = ["bzip2-1.0.6"]
+crate = "libbz2-rs-sys"
+
 # The `malachite` big-integer crates are LGPL-3.0-only and are linked statically into
 # rigel-cli / rigel-desktop through rustpython-vm (the `python` feature, on by default).
 # Owner decision 2026-12-14 (ADR 0043): keep Python and comply (notices, FSF texts and the

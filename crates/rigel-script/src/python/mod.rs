@@ -1,8 +1,10 @@
 //! Python engine on RustPython (feature `python`).
 //!
-//! The interpreter is built *without* the standard library: no `os`, `socket`,
-//! `subprocess` or `io` module exists, so `import os` fails and `open` is not
-//! defined, by construction. The only ways out are the host calls the prelude
+//! The interpreter has no OS-facing standard library: no `os`, `socket`,
+//! `subprocess` or file `io` module is registered, so `import os` fails and `open`
+//! is not defined, by construction. Only the audited pure-computation modules of
+//! ADR 0046 (`stdlib.rs`) are registered; the prelude loads them before it closes
+//! the import machinery and hands them out by name. The only ways out are the host calls the prelude
 //! (`prelude.py`) wraps, which go through the same [`ScriptHost`] as the
 //! JavaScript engine. Each run gets a fresh interpreter on its own thread with a
 //! wall-clock deadline and a heap cap; a watcher thread enforces both by raising
@@ -10,12 +12,13 @@
 
 mod alloc;
 mod convert;
+pub mod stdlib;
 
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use rustpython_vm::builtins::{PyBaseExceptionRef, PyDict, PyStrRef};
@@ -217,13 +220,12 @@ fn run_interpreter(
 ) -> Result<String, String> {
     let mut settings = rustpython_vm::Settings::default();
     settings.install_signal_handlers = false;
-    let sig_rx = Mutex::new(Some(sig_rx));
-    let interp = Interpreter::with_init(settings, |vm| {
-        if let Some(rx) = sig_rx.lock().ok().and_then(|mut g| g.take()) {
-            vm.set_user_signal_channel(rx);
-        }
-        vm.recursion_limit.set(RECURSION_LIMIT);
-    });
+    let interp = stdlib::register(Interpreter::builder(settings))
+        .init_hook(move |vm| {
+            vm.set_user_signal_channel(sig_rx);
+            vm.recursion_limit.set(RECURSION_LIMIT);
+        })
+        .build();
     // RustPython wraps the process's fds 0, 1 and 2 in file objects that close
     // them when dropped. Keep one reference forever so neither the sandbox
     // scrub nor tearing the interpreter down closes the host's stdio.
@@ -304,6 +306,14 @@ fn run_interpreter(
             globals.set_item("_now_ms", now.into(), vm)?;
             globals.set_item("_input_json", vm.ctx.new_str(input_json).into(), vm)?;
             globals.set_item("_source", vm.ctx.new_str(code).into(), vm)?;
+            let names = |list: &[&str]| -> PyObjectRef {
+                vm.ctx
+                    .new_tuple(list.iter().map(|n| vm.ctx.new_str(*n).into()).collect())
+                    .into()
+            };
+            globals.set_item("_std_time", stdlib::time_stand_in(vm)?, vm)?;
+            globals.set_item("_std_names", names(stdlib::ALLOWED), vm)?;
+            globals.set_item("_std_internal", names(&stdlib::internal()), vm)?;
             let scope = Scope::with_builtins(None, globals.clone(), vm);
             let prelude = vm.ctx.new_code(prelude_code(vm)?);
             vm.run_code_obj(prelude, scope)?;
