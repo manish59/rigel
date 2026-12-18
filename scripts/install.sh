@@ -129,7 +129,15 @@ mcp_connect() {
   todo=$(printf '%s\n' "$found" | awk -F'\t' '$3=="not-connected"{print $2}')
   [ -n "$todo" ] || return 0
   names=$(printf '%s\n' "$todo" | paste -sd, - | sed 's/,/, /g')
-  cmd="rigel mcp install --client all --scope user --write"
+  # Every tool, validation included (`rigel mcp` alone serves only `core`, ADR 0049); a
+  # release without profiles does not know the flag.
+  has_profile=0
+  if "$bin_dir/rigel" mcp install --help 2>/dev/null | grep -q -- '--profile'; then
+    has_profile=1
+    cmd="rigel mcp install --client all --scope user --write --profile all"
+  else
+    cmd="rigel mcp install --client all --scope user --write"
+  fi
   # As root (sudo) the files would end up owned by root in someone's home: never edit them.
   if [ "$(id -u)" = 0 ]; then
     say "Found AI assistants ($names). Run this as your normal user (not root) to connect them: $cmd"
@@ -157,8 +165,11 @@ mcp_connect() {
     ""|y|Y|yes|YES|Yes) ;;
     *) say "Skipped. To connect later, run: $cmd"; return 0 ;;
   esac
-  "$bin_dir/rigel" mcp install --client all --scope user --write \
-    || say "Could not connect every assistant. Run \`$cmd\` to see why."
+  if [ "$has_profile" = 1 ]; then
+    "$bin_dir/rigel" mcp install --client all --scope user --write --profile all
+  else
+    "$bin_dir/rigel" mcp install --client all --scope user --write
+  fi || say "Could not connect every assistant. Run \`$cmd\` to see why."
 }
 
 # =================================================================== prebuilt

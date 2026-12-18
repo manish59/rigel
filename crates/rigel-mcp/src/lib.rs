@@ -30,7 +30,7 @@ use rmcp::ServiceExt;
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
-pub use server::{McpConfig, RigelMcp};
+pub use server::{McpConfig, RigelMcp, ToolProfile};
 use tokio_util::sync::CancellationToken;
 
 /// Serve over stdio until the client disconnects.

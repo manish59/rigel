@@ -1,7 +1,8 @@
 # Set up your AI assistant
 
 Rigel ships an MCP server (`rigel mcp`). Register it once with your assistant; it works in
-every project. The entry is just `rigel mcp` (no absolute paths): the server finds your project
+every project. The entry is `rigel mcp --profile validation` (no absolute paths; plain
+`rigel mcp` serves only the `core` tools, without the validation ones): the server finds your project
 by walking up from the folder the assistant starts it in, like git. In a folder with no
 project it starts anyway and the assistant creates one.
 
@@ -9,7 +10,7 @@ project it starts anyway and the assistant creates one.
 
 ```sh
 rigel mcp status                                   # which assistants were found, which are connected
-rigel mcp install --client all --scope user --write   # connect every one found
+rigel mcp install --client all --scope user --write --profile validation   # connect every one found
 rigel mcp uninstall --client all --scope user --write # disconnect again
 ```
 
@@ -35,20 +36,20 @@ it first; with `--write` it merges the entry into the file and prints the full p
 
 | Client | Command | File written (`--write`) | Applies to |
 |---|---|---|---|
-| Claude Code | `rigel mcp install --client claude` | `.mcp.json` in the project (`--scope user`: `~/.claude.json`) | this project |
-| GitHub Copilot in VS Code | `rigel mcp install --client vscode` | `.vscode/mcp.json` | this project |
-| Gemini CLI | `rigel mcp install --client gemini` | `.gemini/settings.json` (`--scope user`: `~/.gemini/settings.json`) | this project |
-| Cursor | `rigel mcp install --client cursor` | `.cursor/mcp.json` (`--scope user`: `~/.cursor/mcp.json`) | this project |
-| Codex CLI | `rigel mcp install --client codex` | `~/.codex/config.toml` (`--scope project`: `.codex/config.toml`) | every project |
-| GitHub Copilot CLI | `rigel mcp install --client copilot` | `~/.copilot/mcp-config.json` | every project |
-| Antigravity (not part of `--client all`: its docs name this file, but the IDE may read another one; check "Copy Config File Path" in its MCP Servers screen) | `rigel mcp install --client antigravity` | `~/.gemini/config/mcp_config.json` (`--scope project`: `.agents/mcp_config.json`) | every project |
+| Claude Code | `rigel mcp install --client claude --profile validation` | `.mcp.json` in the project (`--scope user`: `~/.claude.json`) | this project |
+| GitHub Copilot in VS Code | `rigel mcp install --client vscode --profile validation` | `.vscode/mcp.json` | this project |
+| Gemini CLI | `rigel mcp install --client gemini --profile validation` | `.gemini/settings.json` (`--scope user`: `~/.gemini/settings.json`) | this project |
+| Cursor | `rigel mcp install --client cursor --profile validation` | `.cursor/mcp.json` (`--scope user`: `~/.cursor/mcp.json`) | this project |
+| Codex CLI | `rigel mcp install --client codex --profile validation` | `~/.codex/config.toml` (`--scope project`: `.codex/config.toml`) | every project |
+| GitHub Copilot CLI | `rigel mcp install --client copilot --profile validation` | `~/.copilot/mcp-config.json` | every project |
+| Antigravity (not part of `--client all`: its docs name this file, but the IDE may read another one; check "Copy Config File Path" in its MCP Servers screen) | `rigel mcp install --client antigravity --profile validation` | `~/.gemini/config/mcp_config.json` (`--scope project`: `.agents/mcp_config.json`) | every project |
 | Any other client | `rigel mcp install --client generic` | nothing: prints the command | - |
 
 A file in your home folder (Codex, Copilot CLI, Antigravity) applies to every project, so you
 set it up once. Other servers and settings in the file are kept. Codex's file is TOML: Rigel
 appends a `[mcp_servers.rigel]` table and leaves everything else (comments included) alone; if
 the table already exists it refuses and tells you, rather than rewriting your file. Any other
-client: run `rigel mcp install --client generic` and add the command `rigel mcp` (stdio) in
+client: run `rigel mcp install --client generic` and add the command `rigel mcp --profile validation` (stdio) in
 its MCP settings.
 
 By default the assistant can read and author files and run single requests and tests. It
@@ -60,8 +61,8 @@ open, including cloned ones you have not read. `--trust` is therefore refused fo
 config; use `--scope project`:
 
 ```sh
-rigel mcp install --client claude --write --trust
-rigel mcp install --client codex --scope project --write --trust
+rigel mcp install --client claude --write --trust --profile validation
+rigel mcp install --client codex --scope project --write --trust --profile validation
 ```
 
 ## From an empty folder

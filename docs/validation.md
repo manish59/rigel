@@ -5,19 +5,23 @@ that verify them (automated and manual), and an evidence folder a reviewer can c
 
 ## Set up from an empty folder with your AI assistant
 
-The assistant needs only Rigel's MCP server. Register it once (the entry is just `rigel mcp`,
-no absolute paths; the server finds the project by walking up from the folder the client
-starts it in, like git, and starts without a project when there is none):
+The assistant needs only Rigel's MCP server with `--profile validation` (or `--profile all`;
+`rigel mcp` defaults to `--profile core` to keep tool context small). Register it once
+(project-scope entries keep the portable `rigel mcp` command; user-scope installs for GUI
+clients `antigravity`, `cursor` and `vscode` resolve `rigel` to an absolute path so macOS/desktop
+apps without `~/.local/bin` on `PATH` can start it. The server finds the project by walking up
+from the folder the client starts it in, like git, and starts without a project when there is
+none):
 
 | Client | Command | File written (`--write`) | Applies to |
 |---|---|---|---|
-| Claude Code | `rigel mcp install --client claude` | `.mcp.json` in the project | this project |
-| GitHub Copilot in VS Code | `rigel mcp install --client vscode` | `.vscode/mcp.json` | this project |
-| Gemini CLI | `rigel mcp install --client gemini` | `.gemini/settings.json` | this project |
-| Cursor | `rigel mcp install --client cursor` | `.cursor/mcp.json` (`--scope user`: `~/.cursor/mcp.json`) | this project |
-| Codex CLI | `rigel mcp install --client codex` | `~/.codex/config.toml` (`--scope project`: `.codex/config.toml`) | every project |
-| GitHub Copilot CLI | `rigel mcp install --client copilot` | `~/.copilot/mcp-config.json` | every project |
-| Antigravity (not part of `--client all`; check the path its MCP Servers screen shows) | `rigel mcp install --client antigravity` | `~/.gemini/config/mcp_config.json` (`--scope project`: `.agents/mcp_config.json`) | every project |
+| Claude Code | `rigel mcp install --client claude --profile validation` | `.mcp.json` in the project | this project |
+| GitHub Copilot in VS Code | `rigel mcp install --client vscode --profile validation` | `.vscode/mcp.json` | this project |
+| Gemini CLI | `rigel mcp install --client gemini --profile validation` | `.gemini/settings.json` | this project |
+| Cursor | `rigel mcp install --client cursor --profile validation` | `.cursor/mcp.json` (`--scope user`: `~/.cursor/mcp.json`) | this project |
+| Codex CLI | `rigel mcp install --client codex --profile validation` | `~/.codex/config.toml` (`--scope project`: `.codex/config.toml`) | every project |
+| GitHub Copilot CLI | `rigel mcp install --client copilot --profile validation` | `~/.copilot/mcp-config.json` | every project |
+| Antigravity (not part of `--client all`; check the path its MCP Servers screen shows) | `rigel mcp install --client antigravity --profile validation` | `~/.gemini/config/mcp_config.json` (`--scope project`: `.agents/mcp_config.json`) | every project |
 | Any other client | `rigel mcp install --client generic` | nothing: prints the command | - |
 
 Without `--write` the command only prints the snippet. With `--write` it prints the full path

@@ -103,10 +103,12 @@ asks once whether to add Rigel's MCP server to it. Say yes, or run it later:
 
 ```sh
 rigel mcp status
-rigel mcp install --client all --scope user --write
+rigel mcp install --client all --scope user --write --profile all
 ```
 
-`--with-mcp` answers yes up front and `--no-mcp` skips the question. See
+The script and the app's Connect button register `--profile all` (every tool, validation
+included); `rigel mcp` alone serves the smaller `core` set. `--with-mcp` answers yes up front
+and `--no-mcp` skips the question. See
 [Set up your AI assistant](../validation/ai-assistant.md).
 
 ## Updates

@@ -325,6 +325,94 @@ pub fn find_binary_env(client: Client, path_var: Option<&OsStr>, env: &Env) -> O
     })
 }
 
+/// True when `path`'s file name is `rigel` (or `rigel.exe`), excluding Cargo test binaries
+/// such as `rigel-<hash>`.
+fn is_rigel_binary(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let stem = name.strip_suffix(".exe").unwrap_or(name);
+    stem == "rigel"
+}
+
+/// Resolve an absolute `rigel` executable path when available:
+/// 1. If `exe` is a `rigel` binary, prefer the first `rigel` entry on `path_var` or in
+///    [`extra_bin_dirs`] that points to the same canonical file (so Homebrew or
+///    version-manager symlinks survive upgrades).
+/// 2. Otherwise search `path_var`, then [`extra_bin_dirs`] (including `~/.local/bin`), for an
+///    installed `rigel` executable (so `cargo run -- mcp install` does not write
+///    `target/debug/rigel` when an installed `rigel` exists).
+/// 3. Fall back to `exe` itself when it is an absolute `rigel` binary, else `"rigel"`.
+pub fn resolve_rigel_command(exe: Option<&Path>, path_var: Option<&OsStr>, env: &Env) -> String {
+    let search_dirs = || {
+        let from_path = path_var
+            .into_iter()
+            .flat_map(std::env::split_paths)
+            .filter(|d| d.is_absolute());
+        let from_extra = extra_bin_dirs(env).into_iter().filter(|d| d.is_absolute());
+        from_path.chain(from_extra)
+    };
+    let names = candidate_names("rigel", cfg!(windows));
+
+    if let Some(exe) = exe
+        && is_rigel_binary(exe)
+        && let Ok(want) = rigel_model::portable::canonicalize(exe)
+    {
+        for dir in search_dirs() {
+            for n in &names {
+                let c = dir.join(n);
+                if c.is_file()
+                    && rigel_model::portable::canonicalize(&c).is_ok_and(|x| x == want)
+                    && let Some(s) = c.to_str()
+                {
+                    return s.to_owned();
+                }
+            }
+        }
+    }
+
+    for dir in search_dirs() {
+        for n in &names {
+            let c = dir.join(n);
+            if c.is_file()
+                && let Some(s) = c.to_str()
+            {
+                return s.to_owned();
+            }
+        }
+    }
+
+    if let Some(exe) = exe
+        && is_rigel_binary(exe)
+        && exe.is_absolute()
+        && let Some(s) = exe.to_str()
+    {
+        return s.to_owned();
+    }
+
+    "rigel".to_owned()
+}
+
+/// Choose the `command` string to write for `client` at `scope`.
+///
+/// Project-scope configs always keep the portable `"rigel"`. User-scope configs for GUI
+/// clients ([`Client::is_gui`]: Antigravity, Cursor, VS Code) resolve `rigel` to an absolute
+/// executable path so macOS/desktop GUI apps launched without `~/.local/bin` on `PATH` can
+/// start Rigel reliably.
+pub fn command_for_install(
+    client: Client,
+    scope: Scope,
+    exe: Option<&Path>,
+    path_var: Option<&OsStr>,
+    env: &Env,
+) -> String {
+    if scope == Scope::User && client.is_gui() {
+        resolve_rigel_command(exe, path_var, env)
+    } else {
+        "rigel".to_owned()
+    }
+}
+
 /// Which assistants are installed, judged from files only: a program on `path_var` or a config
 /// folder under `home`. One entry per client in [`Client::ALL`] order.
 pub fn detect(home: &Path, path_var: Option<&OsStr>) -> Vec<Detected> {
@@ -1723,5 +1811,59 @@ esac"#;
         .unwrap();
         assert!(!again.changed);
         assert!(again.note.unwrap().contains("so nothing was changed"));
+    }
+
+    #[test]
+    fn command_for_install_resolves_gui_user_scope_and_keeps_project_portable() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let local_bin = home.join(".local").join("bin");
+        std::fs::create_dir_all(&local_bin).unwrap();
+        let bin_name = if cfg!(windows) { "rigel.exe" } else { "rigel" };
+        let local_rigel = local_bin.join(bin_name);
+        std::fs::write(&local_rigel, "").unwrap();
+        let env = Env::bare(&home);
+
+        // GUI clients at user scope resolve ~/.local/bin/rigel even without PATH.
+        for client in [Client::Antigravity, Client::Cursor, Client::Vscode] {
+            let cmd = command_for_install(client, Scope::User, Some(&local_rigel), None, &env);
+            assert_eq!(cmd, local_rigel.to_str().unwrap(), "{client:?}");
+            // Even when current_exe is not `rigel`, falls back to discovering ~/.local/bin/rigel.
+            let discovered = command_for_install(
+                client,
+                Scope::User,
+                Some(Path::new("/tmp/rigel-deadbeef")),
+                None,
+                &env,
+            );
+            assert_eq!(discovered, local_rigel.to_str().unwrap(), "{client:?}");
+            // Project scope stays portable.
+            let proj = command_for_install(client, Scope::Project, Some(&local_rigel), None, &env);
+            assert_eq!(proj, "rigel", "{client:?} project scope");
+        }
+
+        // Dev build (`target/debug/rigel`) prefers installed `~/.local/bin/rigel` over itself.
+        let dev_dir = d.path().join("target/debug");
+        std::fs::create_dir_all(&dev_dir).unwrap();
+        let dev_rigel = dev_dir.join(bin_name);
+        std::fs::write(&dev_rigel, "dev").unwrap();
+        assert_eq!(
+            command_for_install(Client::Cursor, Scope::User, Some(&dev_rigel), None, &env),
+            local_rigel.to_str().unwrap()
+        );
+
+        // Non-GUI clients keep portable "rigel" from command_for_install.
+        for client in [
+            Client::Claude,
+            Client::Gemini,
+            Client::Codex,
+            Client::Copilot,
+        ] {
+            assert_eq!(
+                command_for_install(client, Scope::User, Some(&local_rigel), None, &env),
+                "rigel",
+                "{client:?}"
+            );
+        }
     }
 }
