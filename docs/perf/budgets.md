@@ -2,7 +2,8 @@
 
 Rigel must stay fast with thousands of collections, never hang, and work on a machine with
 2 GB of RAM. This page lists the budgets (`docs/perf/budgets.toml`), how they are measured
-(`scripts/bench-scale.sh`, see `docs/TESTING_STRATEGY.md`) and the latest numbers.
+(`scripts/bench-scale.sh` for scale and `scripts/bench-binary.sh` for binary size & CLI startup;
+see `docs/TESTING_STRATEGY.md`) and the latest numbers.
 
 ## Machine and conditions
 
@@ -223,3 +224,52 @@ is on in the release build today and can be turned off:
 A lean build without Python, plugins, MongoDB, Kafka, SQL and messaging would be about 25 MiB
 smaller (roughly 60 MB stripped CLI). The gating was not done here because it touches the
 protocol panels another lane is editing.
+
+### 2026-12-18 (0.9.0-beta.5 / beta.6) — binary size & CLI startup
+
+Measured on Apple M1 Max (10 cores, 32 GB), macOS 26.5 (25F71), `rustc 1.100.1`, using
+`--profile local` (`opt-level = 3`, `strip = true`, `lto = false`, `codegen-units = 16`)
+while concurrent build lanes were active on the machine (load average ~29–84). Binary sizes
+and RSS are reported in MiB (`bytes / 1_048_576`, matching `scripts/bench-scale.sh`) alongside
+exact byte counts; official `--profile release` builds (`lto = "thin"`, `codegen-units = 1`)
+are smaller still.
+
+#### Binary size & Cargo feature breakdown (`--profile local`, stripped)
+
+| Binary / feature set | Exact bytes | Size (MiB / MB) | Gzipped | Delta vs lean |
+|---|---:|---:|---:|---:|
+| `rigel` default (`python`, `pdf`) | 156,526,912 B | 149.28 MiB (156.53 MB) | 60.66 MiB (63,604,076 B) | +52.99 MiB (+55,567,008 B) |
+| `rigel` without `pdf` (`--no-default-features --features python`) | 123,021,952 B | 117.32 MiB (123.02 MB) | 47.67 MiB (49,980,502 B) | +21.04 MiB (+22,062,048 B) |
+| `rigel` without `python` (`--no-default-features --features pdf`) | 134,627,024 B | 128.39 MiB (134.63 MB) | 52.44 MiB (54,987,437 B) | +32.11 MiB (+33,667,120 B) |
+| `rigel` lean (`--no-default-features`) | 100,959,904 B | 96.28 MiB (100.96 MB) | 39.37 MiB (41,286,155 B) | baseline |
+| `rigel-desktop` default (`python`, `pdf`) | 139,227,808 B | 132.78 MiB (139.23 MB) | 52.89 MiB (55,462,011 B) | -16.50 MiB vs CLI default |
+
+Feature size contribution in `rigel` (`--profile local`):
+
+- **`pdf` (`typst` + `typst-pdf` + `typst-layout` + `typst-assets` Libertinus Serif fonts)**:
+  adds **+31.95 MiB (+33,504,960 B)** over `python`-only (**+32.11 MiB / +33,667,120 B** over
+  lean; **+12.99 MiB** gzipped). Added in `0.9.0-beta.5` for in-process PDF evidence reports
+  (`rigel protocol report`, ADR 0045).
+- **`python` (`rustpython-vm` + `rustpython-stdlib` + frozen `rustpython-pylib` bytecode)**:
+  adds **+20.89 MiB (+21,899,888 B)** over `pdf`-only (**+21.04 MiB / +22,062,048 B** over
+  lean; **+8.22 MiB** gzipped).
+- **Why `rigel-desktop` is smaller than `rigel`**: although `apps/rigel-desktop/Cargo.toml`
+  enables `default = ["python", "pdf"]`, desktop code only imports `rigel_mcp::install::*` and
+  never reaches `rigel_assure::report_pdf::render`. The linker dead-strips Typst and the
+  bundled Libertinus fonts (`__const` is 10.72 MB in `rigel-desktop` vs 19.47 MB in `rigel`).
+
+#### CLI startup & validation (`target/local/rigel`, default features)
+
+| Scenario | Wall clock | Peak RSS (`getrusage` / `time -l`) | Peak footprint (`time -l`) | Budget (`[binary]`) |
+|---|---:|---:|---:|---:|
+| `rigel --version` (cold, fresh inode first exec on macOS) | 1,655.7 ms (6,497 ms at load ~84) | 15.66 MiB (16,416,768 B) | 8.83 MiB (9,257,488 B) | tracked (AMFI-bound) |
+| `rigel --version` (warm, median of 10 runs) | 12.22 ms (min 11.45, max 12.80; 20.86 ms at load ~84) | 15.61 MiB (16,367,616 B) | 8.72 MiB (9,142,800 B) | <= 50 ms, <= 32 MiB |
+| `rigel validate examples/cross-service-e2e/project` (207 files, median of 10 runs) | 41.83 ms (min 40.33, max 49.26; 84.66 ms at load ~84) | 21.93 MiB (22,994,944 B) | 10.88 MiB (11,403,816 B) | <= 250 ms, <= 48 MiB |
+
+Notes:
+
+- First execution of a freshly copied Mach-O binary on macOS pays AMFI / `syspolicyd`
+  verification time proportional to the binary size (~1.66 s for 149.3 MiB on this host);
+  subsequent runs hit the warm cache in ~12 ms.
+- Run `scripts/bench-binary.sh --check` (or `scripts/bench-binary.sh --no-build --check`
+  against an existing build) to re-measure and enforce `[binary]` in `docs/perf/budgets.toml`.

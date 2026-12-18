@@ -1,6 +1,7 @@
-# Scale budgets checked by scripts/bench-scale.sh (fails when a metric is more
-# than 20 % over). Measurements and the machine they come from are in
-# docs/perf/budgets.md. Units are in the metric name (_ms, _mb, _pct).
+# Scale and binary budgets checked by scripts/bench-scale.sh (fails when a scale
+# metric is more than 20 % over) and scripts/bench-binary.sh --check (fails when
+# any [binary] metric is over). Measurements and the machine they come from are
+# in docs/perf/budgets.md. Units are in the metric name (_ms, _mb, _pct).
 #
 # Desktop prefixes: d10k_* / d50k_* = `rigel-desktop --bench-scale` on the
 # generated 10,000 / 50,000-request collection; *_cold = empty index cache,
@@ -58,3 +59,15 @@ d50k_warm_stalls = 0
 killed_processes = 0
 # ---- desktop scenarios need an unlocked screen (gpui draws no frames otherwise)
 desktop_screen_locked = 0
+
+[binary]
+# Binary size and CLI startup budgets checked by scripts/bench-binary.sh --check.
+# Sizes and RSS are in MiB (bytes / 1_048_576), matching bench-scale.sh.
+# Targets the stripped `local` profile (no LTO, codegen-units = 16) with default
+# features (`python`, `pdf`); official `release` builds (thin LTO) are smaller.
+cli_binary_mb = 165
+desktop_binary_mb = 150
+cli_startup_ms = 50
+cli_startup_rss_mb = 32
+cli_validate_example_ms = 250
+cli_validate_example_rss_mb = 48
