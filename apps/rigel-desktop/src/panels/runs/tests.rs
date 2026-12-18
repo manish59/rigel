@@ -331,3 +331,100 @@ async fn editor_creates_duplicates_and_deletes_configs(cx: &mut TestAppContext) 
         2
     );
 }
+
+#[gpui::test]
+async fn copy_failure_packet_in_detail_and_compare(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (listener, port) = crate::demo_server::bind().unwrap();
+    crate::exec::runtime().spawn(crate::demo_server::serve(listener));
+    collection(dir.path(), port);
+
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::theme::set_dark(cx, true);
+    });
+    let (view, vcx) = cx.add_window_view(RunsView::new);
+    view.update(vcx, |v, cx| {
+        v.set_context(
+            RunsContext {
+                root: dir.path().to_path_buf(),
+                trust: rigel_engine::Trust::Full,
+                env_name: None,
+            },
+            cx,
+        )
+    });
+    wait(vcx, &view, |v| {
+        v.configs.len() == 1 && v.collection.is_some()
+    });
+
+    // Run 1: passes.
+    view.update(vcx, |v, cx| {
+        v.select(Sel::Config(0), cx);
+        v.run_selected(cx);
+    });
+    wait(vcx, &view, |v| {
+        v.live.is_none() && v.pane == Pane::Detail && v.all_runs.len() == 1
+    });
+
+    // Run 2: fails assertion `status matches`.
+    let cfg = view.read_with(vcx, |v, _| v.configs[0].1.clone());
+    let mut over = BTreeMap::new();
+    over.insert("expected".to_owned(), "404".to_owned());
+    view.update(vcx, |v, cx| {
+        v.run_config(
+            cfg,
+            Some("runs/smoke.run.toml".into()),
+            over,
+            None,
+            None,
+            cx,
+        );
+    });
+    wait(vcx, &view, |v| {
+        v.live.is_none()
+            && v.all_runs.len() == 2
+            && v.pane == Pane::Detail
+            && v.detail.as_ref().is_some_and(|d| !d.meta.success)
+    });
+
+    // Copy failure packet from Detail view.
+    let copied = view.update(vcx, |v, cx| v.copy_failure_packet(cx));
+    assert!(copied);
+    view.read_with(vcx, |v, _| {
+        assert!(v.packet_copied.is_some());
+        assert_eq!(
+            v.note.as_ref().map(|(k, s)| (*k, s.as_ref())),
+            Some((super::NoteKind::Ok, "Copied failure packet for agent."))
+        );
+    });
+    let clip = vcx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .unwrap_or_default();
+    assert!(clip.contains("# Rigel Failure Packet"), "{clip}");
+    assert!(clip.contains("checks/health.req.toml"), "{clip}");
+    assert!(clip.contains("status matches"), "{clip}");
+
+    // Compare with previous run and copy failure packet from Compare view.
+    view.update(vcx, |v, cx| v.compare_with_previous(cx));
+    wait(vcx, &view, |v| v.pane == Pane::Compare);
+    view.read_with(vcx, |v, _| {
+        let c = v.compare.as_ref().unwrap();
+        assert!(super::model::has_compare_regressions(
+            &c.cmp,
+            &c.cross_service,
+            &c.b
+        ));
+        assert_eq!(c.cross_service.newly_failing_assertions().count(), 1);
+    });
+    let copied_cmp = view.update(vcx, |v, cx| v.copy_failure_packet(cx));
+    assert!(copied_cmp);
+    let clip_cmp = vcx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .unwrap_or_default();
+    assert!(clip_cmp.contains("# Rigel Failure Packet"), "{clip_cmp}");
+    assert!(clip_cmp.contains("Compared against"), "{clip_cmp}");
+    assert!(clip_cmp.contains("[NEWLY FAILING]"), "{clip_cmp}");
+}
