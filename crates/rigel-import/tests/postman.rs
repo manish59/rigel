@@ -279,7 +279,7 @@ fn v21_auth_and_warnings() {
     );
     assert_eq!(
         req(c, "OAuth2 client credentials").auth,
-        Auth::OAuth2(OAuth2Auth {
+        Auth::OAuth2(Box::new(OAuth2Auth {
             grant: OAuth2Grant::ClientCredentials,
             token_url: "https://auth.test/token".into(),
             client_id: "cid".into(),
@@ -290,11 +290,11 @@ fn v21_auth_and_warnings() {
             password: None,
             client_auth: OAuth2ClientAuth::Body,
             ..Default::default()
-        })
+        }))
     );
     assert_eq!(
         req(c, "OAuth2 password").auth,
-        Auth::OAuth2(OAuth2Auth {
+        Auth::OAuth2(Box::new(OAuth2Auth {
             grant: OAuth2Grant::Password,
             token_url: "https://auth.test/token".into(),
             client_id: "cid".into(),
@@ -305,7 +305,7 @@ fn v21_auth_and_warnings() {
             password: Some("hunter2".into()),
             client_auth: OAuth2ClientAuth::BasicHeader,
             ..Default::default()
-        })
+        }))
     );
     assert_eq!(req(c, "OAuth2 code").auth, Auth::None);
     assert_eq!(
@@ -371,14 +371,14 @@ fn v20_object_style_auth() {
     assert_eq!(token.method, "POST");
     assert_eq!(
         token.auth,
-        Auth::OAuth2(OAuth2Auth {
+        Auth::OAuth2(Box::new(OAuth2Auth {
             grant: OAuth2Grant::ClientCredentials,
             token_url: "https://legacy.test/oauth".into(),
             client_id: "id".into(),
             client_secret: "sec".into(),
             scope: Some("all".into()),
             ..Default::default()
-        })
+        }))
     );
     assert_eq!(
         token.body,
@@ -566,7 +566,7 @@ fn every_auth_type_maps() {
 
     assert_eq!(
         auth_of(&imp, "OAuth2 code"),
-        Auth::OAuth2(OAuth2Auth {
+        Auth::OAuth2(Box::new(OAuth2Auth {
             grant: OAuth2Grant::AuthorizationCode,
             token_url: "https://a.test/token".into(),
             client_id: "cid".into(),
@@ -581,7 +581,7 @@ fn every_auth_type_maps() {
             }],
             disable_pkce: true,
             ..Default::default()
-        })
+        }))
     );
     assert!(matches!(auth_of(&imp, "OAuth2 pkce"),
         Auth::OAuth2(o) if o.grant == OAuth2Grant::AuthorizationCode && !o.disable_pkce

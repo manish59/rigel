@@ -1494,13 +1494,13 @@ impl Conv {
                      resolved; imported as an authorization-code grant, fill in the \
                      endpoints"
                 ));
-                Auth::OAuth2(OAuth2Auth {
+                Auth::OAuth2(Box::new(OAuth2Auth {
                     grant: OAuth2Grant::AuthorizationCode,
                     client_id: self.use_var("clientId", false),
                     client_secret: self.use_var("clientSecret", true),
                     scope: (!req_scopes.is_empty()).then(|| req_scopes.join(" ")),
                     ..OAuth2Auth::default()
-                })
+                }))
             }
             "mutualTLS" => {
                 self.warn(format!(
@@ -1587,7 +1587,7 @@ impl Conv {
             a.username = Some(self.use_var("username", false));
             a.password = Some(self.use_var("password", true));
         }
-        Auth::OAuth2(a)
+        Auth::OAuth2(Box::new(a))
     }
 }
 

@@ -47,8 +47,8 @@ fn key_cfg(server: &MockServer) -> OAuth2Auth {
 
 /// `cfg` with its variables (and key) resolved, as the engine does before a send.
 fn resolved(cfg: &OAuth2Auth, vars: &VariableScopes) -> OAuth2Auth {
-    match resolve(&Auth::OAuth2(cfg.clone()), vars) {
-        Auth::OAuth2(c) => c,
+    match resolve(&Auth::OAuth2(Box::new(cfg.clone())), vars) {
+        Auth::OAuth2(c) => *c,
         _ => unreachable!(),
     }
 }
@@ -269,10 +269,10 @@ async fn run_results_record_the_token_identity() {
             name: "Key".into(),
             format: 1,
             description: None,
-            auth: Auth::OAuth2(OAuth2Auth {
+            auth: Auth::OAuth2(Box::new(OAuth2Auth {
                 token_url: "{{base}}/token".into(),
                 ..key_cfg(&server)
-            }),
+            })),
             scripts: Scripts::default(),
         },
     )

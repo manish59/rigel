@@ -271,9 +271,6 @@ pub enum ApiKeyLocation {
 /// Authentication. `Inherit` (the default) walks up folder → collection.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-// One per request or folder, never in bulk: boxing OAuth 2.0 would only add an indirection
-// to every caller.
-#[allow(clippy::large_enum_variant)]
 pub enum Auth {
     #[default]
     Inherit,
@@ -294,7 +291,7 @@ pub enum Auth {
     },
     Digest(DigestAuth),
     #[serde(rename = "oauth2")]
-    OAuth2(OAuth2Auth),
+    OAuth2(Box<OAuth2Auth>),
     #[serde(rename = "aws_sigv4")]
     AwsSigV4(AwsSigV4Auth),
     Jwt(JwtAuth),

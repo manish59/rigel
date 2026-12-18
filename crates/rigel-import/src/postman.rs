@@ -741,7 +741,7 @@ impl Cx {
             p.remove(k);
         }
         self.warn_leftovers(p, label, "OAuth 2.0");
-        Auth::OAuth2(a)
+        Auth::OAuth2(Box::new(a))
     }
 
     fn auth_jwt(&mut self, p: &mut HashMap<String, String>, label: &str) -> Auth {

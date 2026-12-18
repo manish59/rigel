@@ -28,6 +28,13 @@ ignore = [
   # is in the AVX-512 backend, which needs a nightly-only cfg on 4.x; Rigel builds on stable and
   # never sets it. Re-check by 2027-01-31 (async-nats/nkeys moving to ed25519-dalek 3).
   { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend is not compiled on 4.1.x stable builds (re-check 2027-01-31)" },
+  # quick-xml 0.38.4 comes via typst 0.15.1 -> hayagriva 0.10 -> citationberg 0.7 (latest; every
+  # release pins ^0.38). It parses only CSL bibliography styles: typst's built-in ones, or one a
+  # report template names. Templates and their files live under reviewed `reports/` and render
+  # in Rigel's sandboxed Typst world; both bugs are denial of service (CPU, memory) of that one
+  # render. Re-check by 2027-01-31 (citationberg moving to quick-xml >= 0.39).
+  { id = "RUSTSEC-2026-0194", reason = "quick-xml via typst/citationberg parses only reviewed CSL styles; DoS of one report render (re-check 2027-01-31)" },
+  { id = "RUSTSEC-2026-0195", reason = "quick-xml via typst/citationberg parses only reviewed CSL styles; DoS of one report render (re-check 2027-01-31)" },
 ]
 
 [licenses]

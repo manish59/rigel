@@ -8,7 +8,7 @@
 
 use rigel_model::{
     AkamaiAuth, ApiKeyLocation, AsapAuth, Auth, AwsSigV4Auth, DigestAuth, HawkAuth, JwtAuth,
-    NtlmAuth, OAuth1Auth, OAuth2Auth, OAuth2Grant,
+    NtlmAuth, OAuth1Auth, OAuth2Grant,
 };
 use serde_json::Value;
 
@@ -108,7 +108,7 @@ impl Kind {
                 location: ApiKeyLocation::Header,
             },
             Kind::Digest => Auth::Digest(DigestAuth::default()),
-            Kind::OAuth2 => Auth::OAuth2(OAuth2Auth::default()),
+            Kind::OAuth2 => Auth::OAuth2(Box::default()),
             Kind::AwsSigV4 => Auth::AwsSigV4(AwsSigV4Auth::default()),
             Kind::Jwt => Auth::Jwt(JwtAuth::default()),
             Kind::OAuth1 => Auth::OAuth1(OAuth1Auth::default()),

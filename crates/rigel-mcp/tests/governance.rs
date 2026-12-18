@@ -228,12 +228,12 @@ async fn read_only_policies_allow_token_fetches_and_probes() {
         .mount(&f.api)
         .await;
     let mut r = rigel_model::Request::new("Token", "GET", "{{base_url}}/small");
-    r.auth = rigel_model::Auth::OAuth2(rigel_model::OAuth2Auth {
+    r.auth = rigel_model::Auth::OAuth2(Box::new(rigel_model::OAuth2Auth {
         token_url: "{{base_url}}/token".into(),
         client_id: "id".into(),
         client_secret: "secret".into(),
         ..Default::default()
-    });
+    }));
     rigel_model::fs::save_request(&f.root.join("token.req.toml"), &r).unwrap();
     let mut s = f.connect(no()).await;
     s.call_json(

@@ -785,7 +785,7 @@ impl Cx<'_> {
                     .and_then(Value::as_array)
                     .map(|a| a.iter().map(text).collect::<Vec<_>>().join(" "))
                     .filter(|s| !s.is_empty());
-                Some(Auth::OAuth2(OAuth2Auth {
+                Some(Auth::OAuth2(Box::new(OAuth2Auth {
                     grant,
                     token_url: settings.get("accessTokenUri").map(text).unwrap_or_default(),
                     auth_url: settings.get("authorizationUri").map(text),
@@ -793,7 +793,7 @@ impl Cx<'_> {
                     client_secret: "{{clientSecret}}".into(),
                     scope: scopes,
                     ..OAuth2Auth::default()
-                }))
+                })))
             }
             "Pass Through" => {
                 let db = scheme.get("describedBy");

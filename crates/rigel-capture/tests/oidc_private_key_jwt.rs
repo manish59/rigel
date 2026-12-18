@@ -54,8 +54,8 @@ async fn start(cfg: OidcConfig) -> (rigel_capture::ServerHandle, Arc<Idp>) {
 fn resolved(cfg: OAuth2Auth, key_pem: &str) -> OAuth2Auth {
     let mut vars = VariableScopes::default();
     vars.environment.insert("APP_CERT".into(), key_pem.into());
-    match resolve(&Auth::OAuth2(cfg), &vars) {
-        Auth::OAuth2(c) => c,
+    match resolve(&Auth::OAuth2(Box::new(cfg)), &vars) {
+        Auth::OAuth2(c) => *c,
         _ => unreachable!(),
     }
 }

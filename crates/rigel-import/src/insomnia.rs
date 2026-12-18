@@ -460,7 +460,7 @@ impl Cx {
                     }
                 };
                 let pw = grant == OAuth2Grant::Password;
-                Auth::OAuth2(OAuth2Auth {
+                Auth::OAuth2(Box::new(OAuth2Auth {
                     grant,
                     token_url: t("accessTokenUrl", self),
                     client_id: t("clientId", self),
@@ -478,7 +478,7 @@ impl Cx {
                     redirect_uri: opt(a, "redirectUrl"),
                     disable_pkce: grant == OAuth2Grant::AuthorizationCode && !flag(a, "usePkce"),
                     ..Default::default()
-                })
+                }))
             }
             other => {
                 self.warnings.push(format!(
