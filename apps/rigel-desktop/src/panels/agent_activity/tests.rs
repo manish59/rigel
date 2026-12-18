@@ -525,6 +525,173 @@ fn incremental_polling_reads_only_appends_and_handles_rotation_and_truncation() 
 }
 
 #[test]
+fn stale_append_after_manual_snapshot_is_ignored_without_duplicating_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = default_log_path(dir.path());
+    append_entries(
+        &path,
+        &[sample_entry(
+            1_000,
+            "claude-code",
+            "s1",
+            "list_requests",
+            None,
+            "allow",
+            None,
+        )],
+    );
+
+    let mut model = AgentActivityModel::new(path.clone());
+    assert!(model.reload());
+    let base_cursor = model.cursor();
+
+    // Entry 2 arrives; a background 2s poll computes an Append against `base_cursor`.
+    append_entries(
+        &path,
+        &[sample_entry(
+            2_000,
+            "cursor",
+            "s2",
+            "run_request",
+            Some("a.req.toml"),
+            "allow",
+            None,
+        )],
+    );
+    let stale_append = poll_log_incremental(&path, model.limit(), base_cursor).unwrap();
+    assert!(matches!(stale_append, PollUpdate::Append { .. }));
+
+    // Before that Append lands, a manual Refresh (Snapshot) completes and advances the cursor.
+    let manual_snapshot = poll_log_incremental(&path, model.limit(), None).unwrap();
+    assert!(matches!(manual_snapshot, PollUpdate::Snapshot { .. }));
+    assert!(model.apply_update(manual_snapshot));
+    assert_eq!(model.entries().len(), 2);
+
+    // Now the stale Append arrives — it MUST be ignored so entry 2 is not duplicated.
+    assert!(!model.apply_update(stale_append));
+    assert_eq!(model.entries().len(), 2);
+    assert_eq!(model.entries()[0].ts_ms, 2_000);
+    assert_eq!(model.entries()[1].ts_ms, 1_000);
+}
+
+#[test]
+fn snapshot_parsed_offset_matches_read_bytes_and_never_duplicates_on_next_poll() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = default_log_path(dir.path());
+    let e1 = sample_entry(
+        1_000,
+        "claude-code",
+        "s1",
+        "list_requests",
+        None,
+        "allow",
+        None,
+    );
+    let e2 = sample_entry(
+        2_000,
+        "cursor",
+        "s2",
+        "run_request",
+        Some("a.req.toml"),
+        "allow",
+        None,
+    );
+    append_entries(&path, &[e1, e2]);
+
+    let mut model = AgentActivityModel::new(path.clone());
+    let snap = poll_log_incremental(&path, model.limit(), None).unwrap();
+    assert!(model.apply_update(snap));
+    assert_eq!(model.entries().len(), 2);
+
+    // Immediate next poll with no new writes returns None (exact offset/stamp match).
+    assert!(poll_log_incremental(&path, model.limit(), model.cursor()).is_none());
+
+    // Appending a 3rd entry reads ONLY entry 3 and never duplicates entry 2.
+    append_entries(
+        &path,
+        &[sample_entry(
+            3_000,
+            "antigravity",
+            "s3",
+            "run_request",
+            Some("b.req.toml"),
+            "allow",
+            None,
+        )],
+    );
+    let upd = poll_log_incremental(&path, model.limit(), model.cursor()).unwrap();
+    match &upd {
+        PollUpdate::Append { new_entries, .. } => {
+            assert_eq!(new_entries.len(), 1);
+            assert_eq!(new_entries[0].ts_ms, 3_000);
+        }
+        other => panic!("expected Append, got {other:?}"),
+    }
+    assert!(model.apply_update(upd));
+    assert_eq!(model.entries().len(), 3);
+    assert_eq!(
+        model.entries().iter().map(|e| e.ts_ms).collect::<Vec<_>>(),
+        vec![3_000, 2_000, 1_000]
+    );
+}
+
+#[test]
+fn partial_trailing_line_over_4kib_completes_cleanly_on_next_poll() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = default_log_path(dir.path());
+
+    // Write one complete entry followed by an incomplete > 4 KiB trailing line (no `\n` yet).
+    let e1 = sample_entry(
+        1_000,
+        "claude-code",
+        "s1",
+        "list_requests",
+        None,
+        "allow",
+        None,
+    );
+    let mut e2 = sample_entry(
+        2_000,
+        "cursor",
+        "s2",
+        "run_request",
+        Some("big/request.req.toml"),
+        "allow",
+        Some(&"x".repeat(6_000)),
+    );
+    e2.status = Some(500);
+    let e1_json = serde_json::to_string(&e1).unwrap();
+    let e2_json = serde_json::to_string(&e2).unwrap();
+    assert!(e2_json.len() > 5_000);
+    let split_at = e2_json.len() - 10;
+
+    std::fs::write(&path, format!("{e1_json}\n{}", &e2_json[..split_at])).unwrap();
+
+    // First snapshot parses e1 and leaves the >4 KiB partial trailing line unconsumed.
+    let mut model = AgentActivityModel::new(path.clone());
+    assert!(model.refresh_if_changed());
+    assert_eq!(model.entries().len(), 1);
+    assert_eq!(model.entries()[0].ts_ms, 1_000);
+
+    // Writer finishes the remaining bytes + newline.
+    let mut f = OpenOptions::new().append(true).open(&path).unwrap();
+    writeln!(f, "{}", &e2_json[split_at..]).unwrap();
+    f.flush().unwrap();
+
+    // Next incremental poll reads from the end of e1 and parses the entire >4 KiB e2!
+    let upd = poll_log_incremental(&path, model.limit(), model.cursor()).unwrap();
+    assert!(matches!(upd, PollUpdate::Append { ref new_entries, .. } if new_entries.len() == 1));
+    assert!(model.apply_update(upd));
+    assert_eq!(model.entries().len(), 2);
+    assert_eq!(model.entries()[0].ts_ms, 2_000);
+    assert_eq!(
+        model.entries()[0].error.as_deref().map(str::len),
+        Some(6_000)
+    );
+    assert_eq!(model.entries()[1].ts_ms, 1_000);
+}
+
+#[test]
 fn expanded_entry_key_stays_pinned_when_newer_entries_arrive() {
     let dir = tempfile::tempdir().unwrap();
     let path = default_log_path(dir.path());

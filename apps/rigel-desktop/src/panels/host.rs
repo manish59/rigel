@@ -809,7 +809,9 @@ impl AppView {
         }
         // Prefer resolving strictly through the workspace index; only fall back to
         // canonicalized, workspace-contained item files (never `..`, absolute paths,
-        // or symlinks escaping the workspace root).
+        // or symlinks escaping the workspace root). The brief TOCTOU window between
+        // canonicalization here and `open_request` reading the file is acceptable for
+        // an explicit local user click.
         if let Some(ws) = &self.ws {
             let direct = ws
                 .index

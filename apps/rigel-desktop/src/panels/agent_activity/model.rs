@@ -22,8 +22,8 @@ pub const DEFAULT_LIMIT: usize = 250;
 /// Maximum incremental byte delta read in one poll before falling back to a full bounded tail read.
 const MAX_INCREMENTAL_BYTES: u64 = 1024 * 1024;
 
-/// Tail scan window when locating the last complete newline offset of a file.
-const NEWLINE_SCAN_BYTES: u64 = 4096;
+/// Chunk size when scanning backwards past a huge unterminated trailing line.
+const BACKSCAN_CHUNK_BYTES: u64 = 4096;
 
 /// Coarse classification of an audit entry's policy decision string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -310,8 +310,11 @@ pub enum PollUpdate {
         /// Updated cursor for subsequent incremental polls.
         cursor: LogCursor,
     },
-    /// Newly appended entries since the previous cursor (newest-first, sanitized).
+    /// Newly appended entries since `base` (newest-first, sanitized).
     Append {
+        /// Cursor this delta was computed against; stale appends are ignored if the
+        /// model's cursor moved meanwhile (e.g. a concurrent manual Refresh).
+        base: LogCursor,
         /// Newly appended entries, newest first.
         new_entries: Vec<AuditEntry>,
         /// Updated cursor for subsequent incremental polls.
@@ -327,40 +330,121 @@ fn single_stamp(path: &Path) -> Option<FileStamp> {
     })
 }
 
-/// Locate the byte offset immediately after the final `\n` in `path` (up to `len`),
-/// so an incomplete trailing line written concurrently is retried on the next poll.
-fn complete_line_end(path: &Path, len: u64) -> u64 {
-    if len == 0 {
-        return 0;
+/// Scan backwards in chunks from `end` until a `\n` byte is found or offset `0` is reached.
+/// Returns the byte offset immediately after that `\n` (or `0` if none exists).
+fn scan_back_to_newline(f: &mut std::fs::File, mut end: u64) -> u64 {
+    let mut buf = vec![0u8; BACKSCAN_CHUNK_BYTES as usize];
+    while end > 0 {
+        let chunk = end.min(BACKSCAN_CHUNK_BYTES);
+        let start = end - chunk;
+        if f.seek(SeekFrom::Start(start)).is_err() {
+            return 0;
+        }
+        let slice = &mut buf[..chunk as usize];
+        if f.read_exact(slice).is_err() {
+            return 0;
+        }
+        if let Some(pos) = slice.iter().rposition(|&b| b == b'\n') {
+            return start + pos as u64 + 1;
+        }
+        end = start;
     }
+    0
+}
+
+/// Read the bounded tail of the primary audit file in a single open+read, returning
+/// `(chronological_sanitized_entries, reached_start, primary_stamp, parsed_offset)`.
+///
+/// Computing `parsed_offset` directly from the bytes actually read guarantees that any
+/// entry appended between `metadata()` and `read_to_end()` is counted in `parsed_offset`
+/// and never duplicated on the next incremental poll, and any unterminated trailing line
+/// of arbitrary length is left unconsumed for the next poll.
+fn read_primary_snapshot(
+    path: &Path,
+    max_bytes: u64,
+) -> (Vec<AuditEntry>, bool, Option<FileStamp>, u64) {
     let Ok(mut f) = std::fs::File::open(path) else {
-        return 0;
+        return (Vec::new(), true, None, 0);
     };
-    let scan = len.min(NEWLINE_SCAN_BYTES);
-    let start = len - scan;
-    if f.seek(SeekFrom::Start(start)).is_err() {
-        return len;
+    let meta = f.metadata().ok();
+    let meta_len = meta.as_ref().map_or(0, |m| m.len());
+    let modified = meta.as_ref().and_then(|m| m.modified().ok());
+    let from = meta_len.saturating_sub(max_bytes);
+    if f.seek(SeekFrom::Start(from)).is_err() {
+        return (
+            Vec::new(),
+            false,
+            Some(FileStamp {
+                modified,
+                len: meta_len,
+            }),
+            0,
+        );
     }
-    let mut buf = Vec::with_capacity(scan as usize);
-    if f.take(scan).read_to_end(&mut buf).is_err() {
-        return len;
+    let mut raw = Vec::new();
+    if f.by_ref().take(max_bytes).read_to_end(&mut raw).is_err() {
+        return (
+            Vec::new(),
+            false,
+            Some(FileStamp {
+                modified,
+                len: meta_len,
+            }),
+            0,
+        );
     }
-    match buf.iter().rposition(|&b| b == b'\n') {
-        Some(pos) => start + pos as u64 + 1,
-        None => start,
+    let read_end = from + raw.len() as u64;
+    let stamp = Some(FileStamp {
+        modified,
+        len: meta_len.max(read_end),
+    });
+
+    let Some(last_nl) = raw.iter().rposition(|&b| b == b'\n') else {
+        // No newline in the read window: keep `parsed_offset` at the previous newline
+        // (or 0) so an arbitrarily long partial trailing line is parsed once completed.
+        let parsed_offset = if from == 0 {
+            0
+        } else {
+            scan_back_to_newline(&mut f, from)
+        };
+        return (Vec::new(), from == 0, stamp, parsed_offset);
+    };
+
+    let consumed = last_nl + 1;
+    let parsed_offset = from + consumed as u64;
+    let mut text = String::from_utf8_lossy(&raw[..consumed]).into_owned();
+    if from > 0 {
+        // Drop the partial first line when we sought into the middle of the file.
+        text = text
+            .split_once('\n')
+            .map_or_else(String::new, |(_, r)| r.to_owned());
     }
+    let entries = text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<AuditEntry>(l).ok())
+        .map(|mut e| {
+            sanitize_entry(&mut e);
+            e
+        })
+        .collect();
+    (entries, from == 0, stamp, parsed_offset)
 }
 
 /// Read newly appended complete lines starting at `offset`, returning
-/// `(sanitized_entries_newest_first, new_parsed_offset)`.
-fn read_appended_lines(path: &Path, offset: u64, max_bytes: u64) -> Option<(Vec<AuditEntry>, u64)> {
+/// `(sanitized_entries_newest_first, new_parsed_offset, bytes_read)`.
+fn read_appended_lines(
+    path: &Path,
+    offset: u64,
+    max_bytes: u64,
+) -> Option<(Vec<AuditEntry>, u64, u64)> {
     let mut f = std::fs::File::open(path).ok()?;
     f.seek(SeekFrom::Start(offset)).ok()?;
     let mut raw = Vec::new();
     f.take(max_bytes).read_to_end(&mut raw).ok()?;
+    let bytes_read = raw.len() as u64;
     let Some(last_nl) = raw.iter().rposition(|&b| b == b'\n') else {
         // Only a partial line has been written so far; wait for the newline.
-        return Some((Vec::new(), offset));
+        return Some((Vec::new(), offset, bytes_read));
     };
     let consumed = last_nl + 1;
     let text = String::from_utf8_lossy(&raw[..consumed]);
@@ -373,15 +457,15 @@ fn read_appended_lines(path: &Path, offset: u64, max_bytes: u64) -> Option<(Vec<
         })
         .collect();
     entries.reverse();
-    Some((entries, offset + consumed as u64))
+    Some((entries, offset + consumed as u64, bytes_read))
 }
 
 /// Poll `path` off-thread without touching any UI state.
 ///
 /// Returns `None` when both the primary and rotated file metadata are unchanged.
 /// When the primary file only grew by `<= 1 MiB` and did not rotate, reads and
-/// parses strictly the newly appended bytes; otherwise performs a bounded tail
-/// snapshot read.
+/// parses strictly the newly appended bytes; otherwise performs a single-open
+/// bounded tail snapshot read.
 pub fn poll_log_incremental(
     path: &Path,
     limit: usize,
@@ -399,13 +483,18 @@ pub fn poll_log_incremental(
             && p_cur.len >= p_prev.len
             && p_cur.len > prev.parsed_offset
             && (p_cur.len - prev.parsed_offset) <= MAX_INCREMENTAL_BYTES
-            && let Some((new_entries, next_offset)) =
+            && let Some((new_entries, next_offset, bytes_read)) =
                 read_appended_lines(path, prev.parsed_offset, MAX_INCREMENTAL_BYTES)
         {
+            let actual_len = p_cur.len.max(prev.parsed_offset + bytes_read);
             return Some(PollUpdate::Append {
+                base: prev,
                 new_entries,
                 cursor: LogCursor {
-                    primary: cur_primary,
+                    primary: Some(FileStamp {
+                        modified: p_cur.modified,
+                        len: actual_len,
+                    }),
                     rotated: cur_rotated,
                     parsed_offset: next_offset,
                 },
@@ -413,16 +502,31 @@ pub fn poll_log_incremental(
         }
     }
 
-    let mut loaded = read_recent_sync(path, limit);
-    for e in &mut loaded {
-        sanitize_entry(e);
+    let (mut loaded, reached_start, primary_stamp, parsed_offset) = if limit == 0 {
+        (Vec::new(), true, cur_primary, 0)
+    } else {
+        read_primary_snapshot(path, MAX_INCREMENTAL_BYTES)
+    };
+    if loaded.len() >= limit {
+        let skip = loaded.len() - limit;
+        loaded.drain(..skip);
+    } else if reached_start && limit > 0 {
+        let need = limit - loaded.len();
+        let rotated = rotated_log_path(path);
+        let mut older = read_recent_sync(&rotated, need);
+        for e in &mut older {
+            sanitize_entry(e);
+        }
+        if !older.is_empty() {
+            older.extend(loaded);
+            loaded = older;
+        }
     }
     loaded.reverse();
-    let parsed_offset = cur_primary.map_or(0, |st| complete_line_end(path, st.len));
     Some(PollUpdate::Snapshot {
         entries: loaded,
         cursor: LogCursor {
-            primary: cur_primary,
+            primary: primary_stamp,
             rotated: cur_rotated,
             parsed_offset,
         },
@@ -488,9 +592,13 @@ impl AgentActivityModel {
                 changed
             }
             PollUpdate::Append {
+                base,
                 mut new_entries,
                 cursor,
             } => {
+                if self.cursor != Some(base) {
+                    return false;
+                }
                 self.cursor = Some(cursor);
                 if new_entries.is_empty() {
                     return false;
