@@ -11,6 +11,8 @@ rust-version.workspace = true
 
 [dependencies]
 rigel-script.workspace = true
+rigel-model.workspace = true
+rigel-secretscan = { path = "../rigel-secretscan" }
 anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true
@@ -31,7 +33,7 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["net", "io-util", "sync", "time", "rt", "macros"] }
 rigel-engine.workspace = true
 rigel-script = { workspace = true, features = ["python"] }
-rigel-model.workspace = true
+rigel-workspace.workspace = true
 wiremock.workspace = true
 reqwest = { workspace = true, features = ["json", "form", "query"] }
 # Test certificates for private_key_jwt (already in the tree through rigel-engine's tests).

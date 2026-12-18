@@ -21,6 +21,7 @@ mod cmd_plugin;
 mod cmd_policy;
 mod cmd_protocol;
 mod cmd_queues;
+mod cmd_record;
 mod cmd_remote;
 mod cmd_runs;
 mod cmd_scan;
@@ -163,6 +164,8 @@ enum Command {
     Kafka(Box<cmd_kafka::KafkaArgs>),
     /// Capture mail, webhooks and SMS locally for end-to-end tests.
     Capture(cmd_capture::CaptureArgs),
+    /// Record HTTP traffic through a local proxy into a numbered Rigel flow folder.
+    Record(cmd_record::RecordArgs),
     /// Test services (mail, SMS, webhooks, fake OIDC provider, mocks): up, down, status.
     Services(cmd_services::ServicesArgs),
     /// MQTT: publish and subscribe.
@@ -1626,6 +1629,7 @@ async fn main() -> ExitCode {
         Command::Spec(a) => cmd_spec::spec(a, json),
         Command::Kafka(a) => cmd_kafka::run(*a).await,
         Command::Capture(a) => cmd_capture::run(a).await,
+        Command::Record(a) => cmd_record::run(a, json).await,
         Command::Services(a) => cmd_services::run(a, json).await,
         Command::Mqtt(a) => cmd_messaging::mqtt(*a).await.map(|()| true),
         Command::Amqp(a) => cmd_messaging::amqp(*a).await.map(|()| true),
@@ -1690,6 +1694,7 @@ fn command_name(c: &Command) -> &'static str {
         Command::Docs(_) => "docs",
         Command::Spec(_) => "spec",
         Command::Capture(_) => "capture",
+        Command::Record(_) => "record",
         Command::Services(_) => "services",
         Command::Mqtt(_) => "mqtt",
         Command::Amqp(_) => "amqp",

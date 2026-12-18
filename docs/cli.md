@@ -50,6 +50,7 @@ or are suppressed.
 - `export`: `{ "output": "<path>" | null, "bytes": <n>, "content": "<text>" | null }`.
   `content` is set only when no `--output` file was given.
 - `new`: `{ "path": "<dir>" }`.
+- `record`: `{ "out": "<dir>", "proxy": "http://127.0.0.1:<port>", "exchanges": <n>, "files": [...], "env_file": "<path>" | null, "env_vars": {...}, "secret_vars": [...] }`.
 
 ### Limitations
 
@@ -323,6 +324,48 @@ Options: `--env`, `--grep REGEX`, `-r junit|json|markdown|html`, `--parallel N`
 (files), `--shard I/N` (files), `--timeout-script MS` (per file, default 60000).
 Each file is one result (method `TEST`) whose tests are the file's tests, so
 reporters and exit codes match `rigel run`. TypeScript is not supported yet.
+
+## Recording traffic: `rigel record`
+
+```sh
+rigel record --out collections/api/checkout [--port 8888] [--host '127.0.0.1'] [--max 10] [--env local] [--force]
+```
+
+Starts a local loopback HTTP forward proxy (`127.0.0.1:<port>`, default `8888`, or `0` for an
+ephemeral port), prints `export http_proxy=http://127.0.0.1:<port> HTTP_PROXY=http://127.0.0.1:<port>`
+(plus `curl -x`), and records completed plain HTTP exchanges until Ctrl-C or `--max <N>`
+exchanges finish. `--host <glob>` (repeatable, e.g. `api.local`, `*.example.test`, `[::1]`)
+filters recorded hosts. HTTPS `CONNECT` tunnels are skipped with a warning because Rigel does
+not install a MITM CA; point your app at a local HTTP endpoint to record full request and
+response bodies.
+
+An existing non-empty `--out` directory is refused unless `--force` is passed (with `--force`,
+previous `folder.toml` and `*.req.toml` files in `--out` are cleaned before writing so stale
+steps are never left behind).
+
+On stop, `rigel record` writes `folder.toml` plus numbered `*.req.toml` files
+(`01-post-orders.req.toml`, `02-get-orders.req.toml`, …):
+
+- Strips volatile transport headers (`Host`, `Content-Length`, `Date`, `Connection`,
+  `Keep-Alive`, `Accept-Encoding`, `User-Agent`, `Proxy-Connection`, `Transfer-Encoding`).
+- Extracts the dominant `scheme://host[:port]` origin into `{{base_url}}` (preserving
+  `user:{{url_password}}@...` when URL userinfo is present).
+- Omits binary, multipart, compressed, and proxy-truncated request bodies with a warning
+  rather than writing corrupted or unredacted bytes.
+- Runs **best-effort secret redaction before chaining**: sensitive headers (`Authorization`,
+  `Cookie`, `X-Api-Key`, `Proxy-Authorization`, `Ocp-Apim-Subscription-Key`, …),
+  credential-shaped query/form/JSON keys (strings and numbers), PEM private keys, and secrets
+  detected by `rigel-secretscan` become `{{var}}` placeholders, and required `{{secret_vars}}`
+  are printed. Redaction is best-effort (not a confidentiality boundary): review the generated
+  `.req.toml` files before committing, especially when raw non-JSON bodies are present.
+- Chains common JSON response IDs/tokens (`id`, `order_id`, `user_id`, `token`,
+  `access_token`, `session_id`, and `data.<key>`) across steps using whole path segments and
+  exact values (`rigel.environment.set(...)` + `{{var}}`).
+- Adds starter `rigel.test` status and JSON assertions to each step.
+- Pass `--env <name>` (when `--out` is inside a Rigel project) to merge missing `base_url` and
+  empty `secret = true` stubs into `environments/<name>.toml` without overwriting existing
+  values. Without `--env`, declare `base_url` and the listed `{{secret_vars}}` in your
+  environment so `rigel validate` passes cleanly.
 
 ## Checking the tests themselves
 

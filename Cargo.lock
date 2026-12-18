@@ -9673,6 +9673,8 @@ dependencies = [
  "rigel-engine",
  "rigel-model",
  "rigel-script",
+ "rigel-secretscan",
+ "rigel-workspace",
  "serde",
  "serde_json",
  "tempfile",
