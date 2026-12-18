@@ -11,10 +11,20 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use rigel_model::diff_rules::DiffRules;
+use rigel_script::TestStatus;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::runner::{RequestResult, RunSummary};
+use crate::steps::Step;
+
+pub use super::packet::{DEFAULT_PACKET_CAP, FailurePacketContext, format_failure_packet};
 use super::responses::{RequestKey, StoredResponse, load_responses};
+
+/// Minimum relative latency increase (%) to flag a notable regression.
+pub const LATENCY_REGRESSION_PCT: f64 = 50.0;
+/// Minimum absolute latency increase (ms) to flag a notable regression.
+pub const LATENCY_REGRESSION_MS: i64 = 50;
 
 /// Headers that change on every response and are never compared.
 pub const VOLATILE_HEADERS: &[&str] = &[
@@ -725,6 +735,724 @@ pub fn diff_runs_with(
     })
 }
 
+// ---------------------------------------------------------------------------
+// Cross-service summary diff (assertions, status/errors, steps, published, latency)
+// ---------------------------------------------------------------------------
+
+/// Change in a request-level transport or script error message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ErrorChange {
+    /// Error in the older run A, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old: Option<String>,
+    /// Error in the newer run B, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new: Option<String>,
+}
+
+/// Request-level status code flip, error change, or presence difference.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RequestOutcomeDiff {
+    /// Request file path.
+    pub request: String,
+    /// Execution identity (`path`, `iteration`, `occurrence`).
+    pub key: RequestKey,
+    /// HTTP method.
+    pub method: String,
+    /// Whether the request ran in both runs or only one.
+    pub presence: Presence,
+    /// Old and new HTTP status codes when they differ.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status_flip: Option<(Option<u16>, Option<u16>)>,
+    /// Old and new request-level error messages when they differ.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_change: Option<ErrorChange>,
+}
+
+impl RequestOutcomeDiff {
+    /// Whether this request outcome represents a regression in run B.
+    pub fn is_regression(&self) -> bool {
+        if let Some(err) = &self.error_change
+            && err.new.is_some()
+        {
+            return true;
+        }
+        if let Some((old, new)) = self.status_flip {
+            let old_ok = old.is_some_and(|c| c < 400);
+            let new_ok = new.is_some_and(|c| c < 400);
+            if old_ok && !new_ok {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Kind of assertion outcome flip between two runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssertionFlipKind {
+    /// Passed (or skipped) in A, failed in B.
+    NewlyFailing,
+    /// Failed in A, passed in B.
+    NewlyPassing,
+    /// Failed in both A and B, with a different error message.
+    ErrorChanged,
+    /// Assertion only present in B.
+    Added,
+    /// Assertion only present in A.
+    Removed,
+}
+
+/// One assertion whose pass/fail outcome or error message changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AssertionFlip {
+    /// Request file path.
+    pub request: String,
+    /// Execution identity.
+    pub key: RequestKey,
+    /// Assertion name.
+    pub name: String,
+    /// Kind of flip.
+    pub kind: AssertionFlipKind,
+    /// Status in A (`"passed"`, `"failed"`, `"skipped"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_status: Option<String>,
+    /// Status in B (`"passed"`, `"failed"`, `"skipped"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_status: Option<String>,
+    /// Error message in A, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_error: Option<String>,
+    /// Error message in B, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_error: Option<String>,
+}
+
+impl AssertionFlip {
+    /// Whether this flip represents a regression in run B.
+    pub fn is_regression(&self) -> bool {
+        matches!(
+            self.kind,
+            AssertionFlipKind::NewlyFailing | AssertionFlipKind::ErrorChanged
+        ) || (self.kind == AssertionFlipKind::Added && self.new_status.as_deref() == Some("failed"))
+    }
+}
+
+/// Kind of cross-service step difference between two runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepChangeKind {
+    /// Step ran only in B.
+    Added,
+    /// Step ran only in A.
+    Removed,
+    /// Step succeeded in A and failed in B.
+    NewlyFailing,
+    /// Step failed in A and succeeded in B.
+    NewlyPassing,
+    /// Step outcome changed while keeping the same pass/fail status.
+    OutcomeChanged,
+    /// Step target changed for the same `(kind, name)` operation.
+    TargetChanged,
+}
+
+/// Difference of one cross-service step (DB, Kafka, Redis, logs, traces, etc.).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StepDiff {
+    /// Request file path.
+    pub request: String,
+    /// Execution identity.
+    pub key: RequestKey,
+    /// Raw step kind (`db`, `messages`, `logs`, `traces`, `mail`, ...).
+    pub step_kind: String,
+    /// Normalized service label (`db`, `kafka`, `redis`, `logs`, `traces`, ...).
+    pub service: String,
+    /// Operation name (`query`, `wait`, `exec`, `get`, ...).
+    pub name: String,
+    /// What changed.
+    pub change: StepChangeKind,
+    /// Target in A, if present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_target: Option<String>,
+    /// Target in B, if present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_target: Option<String>,
+    /// Outcome in A, if present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_outcome: Option<String>,
+    /// Outcome in B, if present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_outcome: Option<String>,
+    /// Step success flags in `(A, B)`.
+    pub ok: (Option<bool>, Option<bool>),
+    /// Step durations in `(A, B)` in milliseconds.
+    pub duration_ms: (Option<u64>, Option<u64>),
+}
+
+impl StepDiff {
+    /// Whether this step difference represents a regression in run B.
+    pub fn is_regression(&self) -> bool {
+        self.change == StepChangeKind::NewlyFailing
+            || (self.change == StepChangeKind::Added && self.ok.1 == Some(false))
+            || (self.change == StepChangeKind::TargetChanged
+                && self.ok.0 == Some(true)
+                && self.ok.1 == Some(false))
+    }
+}
+
+/// Difference in a `rigel.evidence.publish` key between two runs.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PublishedDiff {
+    /// Request file path.
+    pub request: String,
+    /// Execution identity.
+    pub key: RequestKey,
+    /// Evidence key name.
+    pub evidence_key: String,
+    /// Added, removed, or changed.
+    pub kind: ChangeKind,
+    /// Value in A.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old: Option<Value>,
+    /// Value in B.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new: Option<Value>,
+}
+
+/// Per-request latency delta and regression flag.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LatencyDiff {
+    /// Request file path.
+    pub request: String,
+    /// Execution identity.
+    pub key: RequestKey,
+    /// Duration in older run A (ms).
+    pub a_ms: u64,
+    /// Duration in newer run B (ms).
+    pub b_ms: u64,
+    /// `b_ms - a_ms` (ms).
+    pub delta_ms: i64,
+    /// Percentage change `((b - a) / a) * 100.0`; `None` when `a_ms == 0`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub percent_change: Option<f64>,
+    /// True when `delta_ms >= LATENCY_REGRESSION_MS` and
+    /// `percent_change >= LATENCY_REGRESSION_PCT` (or `a_ms == 0 && delta_ms >= LATENCY_REGRESSION_MS`).
+    pub regression: bool,
+}
+
+/// Cross-service diff between two run summaries (`a` older, `b` newer):
+/// status/error flips, assertion flips, cross-service step diffs,
+/// published evidence diffs, and per-request latency regressions.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct CrossServiceDiff {
+    /// Request-level status code flips, error message changes, and added/removed requests.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub outcomes: Vec<RequestOutcomeDiff>,
+    /// Assertion flips (newly failing, newly passing, error changed, added, removed).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub assertions: Vec<AssertionFlip>,
+    /// Cross-service step diffs (DB, Kafka, Redis, messages, logs, traces, capture, probes).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<StepDiff>,
+    /// `rigel.evidence.publish` key diffs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub published: Vec<PublishedDiff>,
+    /// Per-request latency deltas (notable regressions first, then largest delta).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub latencies: Vec<LatencyDiff>,
+    /// Overall run duration `(a_ms, b_ms)`.
+    pub duration_ms: (u64, u64),
+}
+
+impl CrossServiceDiff {
+    /// Whether any regression (assertion, outcome, step, or latency) was detected.
+    pub fn has_regressions(&self) -> bool {
+        self.outcomes.iter().any(RequestOutcomeDiff::is_regression)
+            || self.assertions.iter().any(AssertionFlip::is_regression)
+            || self.steps.iter().any(StepDiff::is_regression)
+            || self.latencies.iter().any(|l| l.regression)
+    }
+
+    /// Requests flagged as latency regressions.
+    pub fn latency_regressions(&self) -> impl Iterator<Item = &LatencyDiff> {
+        self.latencies.iter().filter(|l| l.regression)
+    }
+
+    /// Newly failing assertions.
+    pub fn newly_failing_assertions(&self) -> impl Iterator<Item = &AssertionFlip> {
+        self.assertions
+            .iter()
+            .filter(|a| a.kind == AssertionFlipKind::NewlyFailing)
+    }
+
+    /// Newly passing assertions.
+    pub fn newly_passing_assertions(&self) -> impl Iterator<Item = &AssertionFlip> {
+        self.assertions
+            .iter()
+            .filter(|a| a.kind == AssertionFlipKind::NewlyPassing)
+    }
+
+    /// Regressing cross-service steps.
+    pub fn step_regressions(&self) -> impl Iterator<Item = &StepDiff> {
+        self.steps.iter().filter(|s| s.is_regression())
+    }
+
+    /// True when no outcome, assertion, step, published, or latency regression differs.
+    pub fn is_empty(&self) -> bool {
+        self.outcomes.is_empty()
+            && self.assertions.is_empty()
+            && self.steps.is_empty()
+            && self.published.is_empty()
+            && !self.latencies.iter().any(|l| l.regression)
+    }
+}
+
+/// Classify a cross-service step into a concise service label
+/// (`kafka`, `redis`, `db`, `logs`, `traces`, `messages`, `mail`, ...).
+pub fn step_service(step: &Step) -> String {
+    let text = format!("{} {} {}", step.kind, step.name, step.target).to_ascii_lowercase();
+    if text.contains("kafka") {
+        "kafka".to_owned()
+    } else if text.contains("redis") {
+        "redis".to_owned()
+    } else {
+        let k = step.kind.trim().to_ascii_lowercase();
+        if k.is_empty() { "step".to_owned() } else { k }
+    }
+}
+
+/// Compute `(delta_ms, percent_change, is_regression)` for a pair of durations.
+///
+/// A notable regression is `delta_ms >= LATENCY_REGRESSION_MS` (+50 ms) and
+/// `percent_change >= LATENCY_REGRESSION_PCT` (+50%), or `a_ms == 0` with
+/// `delta_ms >= LATENCY_REGRESSION_MS`.
+pub fn is_latency_regression(a_ms: u64, b_ms: u64) -> (i64, Option<f64>, bool) {
+    let delta_ms = b_ms as i64 - a_ms as i64;
+    if a_ms == 0 {
+        let reg = delta_ms >= LATENCY_REGRESSION_MS;
+        return (delta_ms, None, reg);
+    }
+    let pct = (delta_ms as f64 / a_ms as f64) * 100.0;
+    let reg = delta_ms >= LATENCY_REGRESSION_MS && pct >= LATENCY_REGRESSION_PCT;
+    (delta_ms, Some(pct), reg)
+}
+
+fn test_status_str(s: TestStatus) -> &'static str {
+    match s {
+        TestStatus::Passed => "passed",
+        TestStatus::Failed => "failed",
+        TestStatus::Skipped => "skipped",
+    }
+}
+
+/// Strip volatile `call_info` timing notes like ` (connection reused, run 4 ms)`
+/// when checking whether two step outcomes meaningfully changed.
+fn normalize_step_outcome(outcome: &str) -> &str {
+    if let Some(open) = outcome.rfind(" (")
+        && outcome.ends_with(')')
+    {
+        let inside = &outcome[open + 2..outcome.len() - 1];
+        if inside.contains("run ") && inside.ends_with(" ms") {
+            return &outcome[..open];
+        }
+    }
+    outcome
+}
+
+/// Assign a stable [`RequestKey`] to each non-skipped result in execution order.
+pub(crate) fn keyed_results(results: &[RequestResult]) -> Vec<(RequestKey, &RequestResult)> {
+    let mut counts: HashMap<(u32, &str), u32> = HashMap::new();
+    let mut out = Vec::with_capacity(results.len());
+    for r in results.iter().filter(|r| !r.skipped) {
+        let occ = counts.entry((r.iteration, r.path.as_str())).or_insert(0);
+        let key = RequestKey {
+            path: r.path.clone(),
+            iteration: r.iteration,
+            occurrence: *occ,
+        };
+        *occ += 1;
+        out.push((key, r));
+    }
+    out
+}
+
+fn index_tests(
+    tests: &[rigel_script::TestResult],
+) -> Vec<((String, usize), &rigel_script::TestResult)> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    let mut map = Vec::with_capacity(tests.len());
+    for t in tests {
+        let n = counts.entry(t.name.as_str()).or_insert(0);
+        map.push(((t.name.clone(), *n), t));
+        *n += 1;
+    }
+    map
+}
+
+fn diff_request_assertions(
+    key: &RequestKey,
+    ra: &RequestResult,
+    rb: &RequestResult,
+    out: &mut Vec<AssertionFlip>,
+) {
+    let list_a = index_tests(&ra.tests);
+    let list_b = index_tests(&rb.tests);
+    let map_a: HashMap<&(String, usize), &rigel_script::TestResult> =
+        list_a.iter().map(|(k, v)| (k, *v)).collect();
+    let mut seen = std::collections::HashSet::new();
+
+    for (k, tb) in &list_b {
+        match map_a.get(k) {
+            Some(ta) => {
+                seen.insert(k.clone());
+                let kind = match (ta.status, tb.status) {
+                    (TestStatus::Passed | TestStatus::Skipped, TestStatus::Failed) => {
+                        Some(AssertionFlipKind::NewlyFailing)
+                    }
+                    (TestStatus::Failed, TestStatus::Passed) => {
+                        Some(AssertionFlipKind::NewlyPassing)
+                    }
+                    (TestStatus::Failed, TestStatus::Failed) if ta.error != tb.error => {
+                        Some(AssertionFlipKind::ErrorChanged)
+                    }
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    out.push(AssertionFlip {
+                        request: rb.path.clone(),
+                        key: key.clone(),
+                        name: tb.name.clone(),
+                        kind,
+                        old_status: Some(test_status_str(ta.status).to_owned()),
+                        new_status: Some(test_status_str(tb.status).to_owned()),
+                        old_error: ta.error.clone(),
+                        new_error: tb.error.clone(),
+                    });
+                }
+            }
+            None => {
+                out.push(AssertionFlip {
+                    request: rb.path.clone(),
+                    key: key.clone(),
+                    name: tb.name.clone(),
+                    kind: AssertionFlipKind::Added,
+                    old_status: None,
+                    new_status: Some(test_status_str(tb.status).to_owned()),
+                    old_error: None,
+                    new_error: tb.error.clone(),
+                });
+            }
+        }
+    }
+    for (k, ta) in &list_a {
+        if !seen.contains(k) {
+            out.push(AssertionFlip {
+                request: ra.path.clone(),
+                key: key.clone(),
+                name: ta.name.clone(),
+                kind: AssertionFlipKind::Removed,
+                old_status: Some(test_status_str(ta.status).to_owned()),
+                new_status: None,
+                old_error: ta.error.clone(),
+                new_error: None,
+            });
+        }
+    }
+}
+
+fn diff_request_steps(
+    request: &str,
+    key: &RequestKey,
+    steps_a: &[Step],
+    steps_b: &[Step],
+    out: &mut Vec<StepDiff>,
+) {
+    // Pass 1: exact match on (kind, name, target) in occurrence order.
+    let mut unmatched_a: Vec<bool> = vec![true; steps_a.len()];
+    let mut unmatched_b: Vec<bool> = vec![true; steps_b.len()];
+
+    for (bi, sb) in steps_b.iter().enumerate() {
+        if let Some(ai) = steps_a.iter().enumerate().find_map(|(ai, sa)| {
+            (unmatched_a[ai] && sa.kind == sb.kind && sa.name == sb.name && sa.target == sb.target)
+                .then_some(ai)
+        }) {
+            unmatched_a[ai] = false;
+            unmatched_b[bi] = false;
+            let sa = &steps_a[ai];
+            let change = match (sa.ok, sb.ok) {
+                (true, false) => Some(StepChangeKind::NewlyFailing),
+                (false, true) => Some(StepChangeKind::NewlyPassing),
+                _ if normalize_step_outcome(&sa.outcome) != normalize_step_outcome(&sb.outcome) => {
+                    Some(StepChangeKind::OutcomeChanged)
+                }
+                _ => None,
+            };
+            if let Some(change) = change {
+                out.push(StepDiff {
+                    request: request.to_owned(),
+                    key: key.clone(),
+                    step_kind: sb.kind.clone(),
+                    service: step_service(sb),
+                    name: sb.name.clone(),
+                    change,
+                    old_target: Some(sa.target.clone()),
+                    new_target: Some(sb.target.clone()),
+                    old_outcome: Some(sa.outcome.clone()),
+                    new_outcome: Some(sb.outcome.clone()),
+                    ok: (Some(sa.ok), Some(sb.ok)),
+                    duration_ms: (Some(sa.duration_ms), Some(sb.duration_ms)),
+                });
+            }
+        }
+    }
+
+    // Pass 2: remaining unmatched steps sharing (kind, name) -> target changed.
+    for (bi, sb) in steps_b.iter().enumerate() {
+        if !unmatched_b[bi] {
+            continue;
+        }
+        if let Some(ai) = steps_a.iter().enumerate().find_map(|(ai, sa)| {
+            (unmatched_a[ai] && sa.kind == sb.kind && sa.name == sb.name).then_some(ai)
+        }) {
+            unmatched_a[ai] = false;
+            unmatched_b[bi] = false;
+            let sa = &steps_a[ai];
+            out.push(StepDiff {
+                request: request.to_owned(),
+                key: key.clone(),
+                step_kind: sb.kind.clone(),
+                service: step_service(sb),
+                name: sb.name.clone(),
+                change: StepChangeKind::TargetChanged,
+                old_target: Some(sa.target.clone()),
+                new_target: Some(sb.target.clone()),
+                old_outcome: Some(sa.outcome.clone()),
+                new_outcome: Some(sb.outcome.clone()),
+                ok: (Some(sa.ok), Some(sb.ok)),
+                duration_ms: (Some(sa.duration_ms), Some(sb.duration_ms)),
+            });
+        }
+    }
+
+    // Pass 3: remaining in B are added; remaining in A are removed.
+    for (bi, sb) in steps_b.iter().enumerate() {
+        if unmatched_b[bi] {
+            out.push(StepDiff {
+                request: request.to_owned(),
+                key: key.clone(),
+                step_kind: sb.kind.clone(),
+                service: step_service(sb),
+                name: sb.name.clone(),
+                change: StepChangeKind::Added,
+                old_target: None,
+                new_target: Some(sb.target.clone()),
+                old_outcome: None,
+                new_outcome: Some(sb.outcome.clone()),
+                ok: (None, Some(sb.ok)),
+                duration_ms: (None, Some(sb.duration_ms)),
+            });
+        }
+    }
+    for (ai, sa) in steps_a.iter().enumerate() {
+        if unmatched_a[ai] {
+            out.push(StepDiff {
+                request: request.to_owned(),
+                key: key.clone(),
+                step_kind: sa.kind.clone(),
+                service: step_service(sa),
+                name: sa.name.clone(),
+                change: StepChangeKind::Removed,
+                old_target: Some(sa.target.clone()),
+                new_target: None,
+                old_outcome: Some(sa.outcome.clone()),
+                new_outcome: None,
+                ok: (Some(sa.ok), None),
+                duration_ms: (Some(sa.duration_ms), None),
+            });
+        }
+    }
+}
+
+fn diff_request_published(
+    request: &str,
+    key: &RequestKey,
+    pa: &BTreeMap<String, Value>,
+    pb: &BTreeMap<String, Value>,
+    out: &mut Vec<PublishedDiff>,
+) {
+    for (k, va) in pa {
+        match pb.get(k) {
+            Some(vb) if vb == va => {}
+            Some(vb) => out.push(PublishedDiff {
+                request: request.to_owned(),
+                key: key.clone(),
+                evidence_key: k.clone(),
+                kind: ChangeKind::Changed,
+                old: Some(va.clone()),
+                new: Some(vb.clone()),
+            }),
+            None => out.push(PublishedDiff {
+                request: request.to_owned(),
+                key: key.clone(),
+                evidence_key: k.clone(),
+                kind: ChangeKind::Removed,
+                old: Some(va.clone()),
+                new: None,
+            }),
+        }
+    }
+    for (k, vb) in pb.iter().filter(|(k, _)| !pa.contains_key(*k)) {
+        out.push(PublishedDiff {
+            request: request.to_owned(),
+            key: key.clone(),
+            evidence_key: k.clone(),
+            kind: ChangeKind::Added,
+            old: None,
+            new: Some(vb.clone()),
+        });
+    }
+}
+
+/// Pure cross-service diff between two run summaries (`a` older, `b` newer).
+///
+/// Computes status/error flips, assertion flips, cross-service step diffs
+/// (`db`, `kafka`, `redis`, `messages`, `logs`, `traces`, capture, probes),
+/// `published` evidence key diffs, and per-request latency regressions.
+pub fn diff_summaries(a: &RunSummary, b: &RunSummary) -> CrossServiceDiff {
+    let ka = keyed_results(&a.results);
+    let kb = keyed_results(&b.results);
+    let by_key_a: HashMap<RequestKey, &RequestResult> =
+        ka.iter().map(|(k, r)| (k.clone(), *r)).collect();
+    let mut seen = std::collections::HashSet::new();
+
+    let mut diff = CrossServiceDiff {
+        duration_ms: (a.duration_ms, b.duration_ms),
+        ..CrossServiceDiff::default()
+    };
+
+    for (key, rb) in &kb {
+        match by_key_a.get(key) {
+            Some(ra) => {
+                seen.insert(key.clone());
+                let status_flip = (ra.status != rb.status).then_some((ra.status, rb.status));
+                let error_change = (ra.error != rb.error).then(|| ErrorChange {
+                    old: ra.error.clone(),
+                    new: rb.error.clone(),
+                });
+                if status_flip.is_some() || error_change.is_some() {
+                    diff.outcomes.push(RequestOutcomeDiff {
+                        request: rb.path.clone(),
+                        key: key.clone(),
+                        method: rb.method.clone(),
+                        presence: Presence::Both,
+                        status_flip,
+                        error_change,
+                    });
+                }
+                diff_request_assertions(key, ra, rb, &mut diff.assertions);
+                diff_request_steps(&rb.path, key, &ra.steps, &rb.steps, &mut diff.steps);
+                diff_request_published(
+                    &rb.path,
+                    key,
+                    &ra.published,
+                    &rb.published,
+                    &mut diff.published,
+                );
+                let (delta_ms, percent_change, regression) =
+                    is_latency_regression(ra.time_ms, rb.time_ms);
+                diff.latencies.push(LatencyDiff {
+                    request: rb.path.clone(),
+                    key: key.clone(),
+                    a_ms: ra.time_ms,
+                    b_ms: rb.time_ms,
+                    delta_ms,
+                    percent_change,
+                    regression,
+                });
+            }
+            None => {
+                diff.outcomes.push(RequestOutcomeDiff {
+                    request: rb.path.clone(),
+                    key: key.clone(),
+                    method: rb.method.clone(),
+                    presence: Presence::Added,
+                    status_flip: rb.status.map(|s| (None, Some(s))),
+                    error_change: rb.error.as_ref().map(|e| ErrorChange {
+                        old: None,
+                        new: Some(e.clone()),
+                    }),
+                });
+                for tb in &rb.tests {
+                    diff.assertions.push(AssertionFlip {
+                        request: rb.path.clone(),
+                        key: key.clone(),
+                        name: tb.name.clone(),
+                        kind: AssertionFlipKind::Added,
+                        old_status: None,
+                        new_status: Some(test_status_str(tb.status).to_owned()),
+                        old_error: None,
+                        new_error: tb.error.clone(),
+                    });
+                }
+                diff_request_steps(&rb.path, key, &[], &rb.steps, &mut diff.steps);
+                diff_request_published(
+                    &rb.path,
+                    key,
+                    &BTreeMap::new(),
+                    &rb.published,
+                    &mut diff.published,
+                );
+            }
+        }
+    }
+
+    for (key, ra) in &ka {
+        if seen.contains(key) {
+            continue;
+        }
+        diff.outcomes.push(RequestOutcomeDiff {
+            request: ra.path.clone(),
+            key: key.clone(),
+            method: ra.method.clone(),
+            presence: Presence::Removed,
+            status_flip: ra.status.map(|s| (Some(s), None)),
+            error_change: ra.error.as_ref().map(|e| ErrorChange {
+                old: Some(e.clone()),
+                new: None,
+            }),
+        });
+        for ta in &ra.tests {
+            diff.assertions.push(AssertionFlip {
+                request: ra.path.clone(),
+                key: key.clone(),
+                name: ta.name.clone(),
+                kind: AssertionFlipKind::Removed,
+                old_status: Some(test_status_str(ta.status).to_owned()),
+                new_status: None,
+                old_error: ta.error.clone(),
+                new_error: None,
+            });
+        }
+        diff_request_steps(&ra.path, key, &ra.steps, &[], &mut diff.steps);
+        diff_request_published(
+            &ra.path,
+            key,
+            &ra.published,
+            &BTreeMap::new(),
+            &mut diff.published,
+        );
+    }
+
+    diff.latencies.sort_by(|x, y| {
+        y.regression
+            .cmp(&x.regression)
+            .then_with(|| y.delta_ms.cmp(&x.delta_ms))
+            .then_with(|| x.request.cmp(&y.request))
+    });
+    diff
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -910,5 +1638,254 @@ mod tests {
         b.hash = Some("bbb".into());
         let d = diff_responses(&[a], &[b], &DiffRules::default()).unwrap();
         assert_eq!(d[0].body.len(), 1);
+    }
+
+    fn req_result(path: &str, status: Option<u16>, ms: u64) -> RequestResult {
+        RequestResult {
+            iteration: 0,
+            path: path.into(),
+            name: path.into(),
+            folders: vec![],
+            method: "POST".into(),
+            url: format!("https://api.example.test/{path}"),
+            status,
+            status_text: String::new(),
+            time_ms: ms,
+            time_us: 0,
+            size: 0,
+            tests: vec![],
+            console: vec![],
+            error: None,
+            skipped: false,
+            visualizer: None,
+            published: BTreeMap::new(),
+            attempts: 1,
+            flaky: false,
+            quarantined: false,
+            steps: vec![],
+            failure: None,
+        }
+    }
+
+    fn mk_step(kind: &str, name: &str, target: &str, ok: bool, outcome: &str) -> Step {
+        Step {
+            kind: kind.into(),
+            name: name.into(),
+            target: target.into(),
+            at_ms: 10,
+            duration_ms: 15,
+            ok,
+            outcome: outcome.into(),
+            artifact: None,
+        }
+    }
+
+    fn mk_summary(results: Vec<RequestResult>, duration_ms: u64) -> RunSummary {
+        RunSummary {
+            collection: "orders-e2e".into(),
+            environment: Some("staging".into()),
+            results,
+            stats: Default::default(),
+            duration_ms,
+            seed: 42,
+            run_id: "r1".into(),
+            hooks: vec![],
+            cancelled: false,
+            variables: Default::default(),
+            project: None,
+            plain_summary: vec![],
+        }
+    }
+
+    #[test]
+    fn cross_service_assertion_and_outcome_flips() {
+        use rigel_script::TestResult;
+        let mut a1 = req_result("orders/create.req.toml", Some(201), 100);
+        a1.tests = vec![
+            TestResult {
+                name: "status 201".into(),
+                status: TestStatus::Passed,
+                error: None,
+            },
+            TestResult {
+                name: "legacy check".into(),
+                status: TestStatus::Failed,
+                error: Some("old err".into()),
+            },
+            TestResult {
+                name: "error drifts".into(),
+                status: TestStatus::Failed,
+                error: Some("expected 1, got 2".into()),
+            },
+        ];
+        let mut b1 = req_result("orders/create.req.toml", Some(500), 110);
+        b1.error = Some("upstream timeout".into());
+        b1.tests = vec![
+            TestResult {
+                name: "status 201".into(),
+                status: TestStatus::Failed,
+                error: Some("expected 201, got 500".into()),
+            },
+            TestResult {
+                name: "legacy check".into(),
+                status: TestStatus::Passed,
+                error: None,
+            },
+            TestResult {
+                name: "error drifts".into(),
+                status: TestStatus::Failed,
+                error: Some("expected 1, got 3".into()),
+            },
+        ];
+        let d = diff_summaries(&mk_summary(vec![a1], 100), &mk_summary(vec![b1], 110));
+        assert!(d.has_regressions());
+        assert_eq!(d.outcomes.len(), 1);
+        assert_eq!(d.outcomes[0].status_flip, Some((Some(201), Some(500))));
+        assert_eq!(
+            d.outcomes[0].error_change.as_ref().unwrap().new.as_deref(),
+            Some("upstream timeout")
+        );
+        assert!(d.outcomes[0].is_regression());
+        assert_eq!(d.newly_failing_assertions().count(), 1);
+        assert_eq!(d.newly_passing_assertions().count(), 1);
+        assert!(
+            d.assertions
+                .iter()
+                .any(|f| f.name == "error drifts" && f.kind == AssertionFlipKind::ErrorChanged)
+        );
+    }
+
+    #[test]
+    fn cross_service_step_and_published_diffs() {
+        let mut a1 = req_result("orders/create.req.toml", Some(201), 80);
+        a1.steps = vec![
+            mk_step(
+                "db",
+                "query",
+                "pg: SELECT status FROM orders",
+                true,
+                "1 row(s) (connection reused, run 3 ms)",
+            ),
+            mk_step("messages", "wait", "kafka:orders.created", true, "matched"),
+            mk_step("messages", "get", "redis:cart:42", true, "hit"),
+            mk_step("logs", "query", "service=orders v1", true, "2 lines"),
+            mk_step("traces", "wait", "span=checkout", true, "found"),
+        ];
+        a1.published.insert("order_id".into(), json!("ord-1"));
+        a1.published.insert("old_key".into(), json!(true));
+
+        let mut b1 = req_result("orders/create.req.toml", Some(201), 90);
+        b1.steps = vec![
+            // Only timing jitter changed -> must NOT be reported as a diff.
+            mk_step(
+                "db",
+                "query",
+                "pg: SELECT status FROM orders",
+                true,
+                "1 row(s) (connection reused, run 9 ms)",
+            ),
+            // Newly failing Kafka step.
+            mk_step(
+                "messages",
+                "wait",
+                "kafka:orders.created",
+                false,
+                "timed out",
+            ),
+            // Outcome changed while ok stayed true.
+            mk_step("messages", "get", "redis:cart:42", true, "miss"),
+            // Target changed for same (kind, name).
+            mk_step("logs", "query", "service=orders v2", true, "2 lines"),
+            // traces removed; mail added.
+            mk_step("mail", "wait", "to=buyer@test", false, "no message"),
+        ];
+        b1.published.insert("order_id".into(), json!("ord-2"));
+        b1.published.insert("new_key".into(), json!(99));
+
+        let d = diff_summaries(&mk_summary(vec![a1], 80), &mk_summary(vec![b1], 90));
+        assert!(d.has_regressions());
+        // DB step with identical normalized outcome is skipped.
+        assert!(!d.steps.iter().any(|s| s.service == "db"));
+        assert!(
+            d.steps
+                .iter()
+                .any(|s| s.service == "kafka" && s.change == StepChangeKind::NewlyFailing)
+        );
+        assert!(
+            d.steps
+                .iter()
+                .any(|s| s.service == "redis" && s.change == StepChangeKind::OutcomeChanged)
+        );
+        assert!(
+            d.steps
+                .iter()
+                .any(|s| s.service == "logs" && s.change == StepChangeKind::TargetChanged)
+        );
+        assert!(d.steps.iter().any(|s| s.service == "mail"
+            && s.change == StepChangeKind::Added
+            && s.is_regression()));
+        assert!(
+            d.steps
+                .iter()
+                .any(|s| s.service == "traces" && s.change == StepChangeKind::Removed)
+        );
+        assert_eq!(d.published.len(), 3);
+        assert!(
+            d.published
+                .iter()
+                .any(|p| p.evidence_key == "order_id" && p.kind == ChangeKind::Changed)
+        );
+        assert!(
+            d.published
+                .iter()
+                .any(|p| p.evidence_key == "old_key" && p.kind == ChangeKind::Removed)
+        );
+        assert!(
+            d.published
+                .iter()
+                .any(|p| p.evidence_key == "new_key" && p.kind == ChangeKind::Added)
+        );
+    }
+
+    #[test]
+    fn latency_regression_thresholds() {
+        // Below 50ms absolute even if +200% -> not flagged.
+        assert!(!is_latency_regression(10, 30).2);
+        // Below +50% relative even if +60ms -> not flagged.
+        assert!(!is_latency_regression(1000, 1060).2);
+        // Exactly +50% and +50ms -> flagged.
+        let (delta, pct, reg) = is_latency_regression(100, 150);
+        assert_eq!(delta, 50);
+        assert!((pct.unwrap() - 50.0).abs() < 1e-6);
+        assert!(reg);
+        // Zero baseline with >= +50ms -> flagged, pct None.
+        let (delta0, pct0, reg0) = is_latency_regression(0, 60);
+        assert_eq!(delta0, 60);
+        assert!(pct0.is_none());
+        assert!(reg0);
+        // Speedup -> not flagged.
+        assert!(!is_latency_regression(200, 80).2);
+
+        let a = mk_summary(
+            vec![
+                req_result("fast.req.toml", Some(200), 10),
+                req_result("slow.req.toml", Some(200), 100),
+                req_result("steady.req.toml", Some(200), 1000),
+            ],
+            1110,
+        );
+        let b = mk_summary(
+            vec![
+                req_result("fast.req.toml", Some(200), 30),
+                req_result("slow.req.toml", Some(200), 220),
+                req_result("steady.req.toml", Some(200), 1060),
+            ],
+            1310,
+        );
+        let d = diff_summaries(&a, &b);
+        assert_eq!(d.latency_regressions().count(), 1);
+        assert_eq!(d.latencies[0].request, "slow.req.toml");
+        assert!(d.latencies[0].regression);
+        assert_eq!(d.latencies[0].delta_ms, 120);
     }
 }

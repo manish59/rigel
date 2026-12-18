@@ -14,6 +14,7 @@
 
 pub mod baseline;
 pub mod diff;
+pub mod packet;
 pub mod responses;
 
 use std::collections::{BTreeMap, HashMap};
@@ -782,6 +783,17 @@ impl TimingDelta {
     /// `b - a` in milliseconds.
     pub fn delta(&self) -> i64 {
         self.b_ms as i64 - self.a_ms as i64
+    }
+
+    /// Relative change `((b - a) / a) * 100.0`, or `None` when `a_ms == 0`.
+    pub fn percent_change(&self) -> Option<f64> {
+        diff::is_latency_regression(self.a_ms, self.b_ms).1
+    }
+
+    /// Whether this request meets the latency regression threshold
+    /// (`>= +50%` and `>= +50 ms`).
+    pub fn is_regression(&self) -> bool {
+        diff::is_latency_regression(self.a_ms, self.b_ms).2
     }
 }
 

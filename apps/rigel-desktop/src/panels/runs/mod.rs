@@ -23,7 +23,7 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 use rigel_engine::Trust;
-use rigel_engine::run_store::diff::RunDiff;
+use rigel_engine::run_store::diff::{CrossServiceDiff, RunDiff};
 use rigel_engine::run_store::responses::StoredResponse;
 use rigel_engine::run_store::{
     self, BaselineCheck, Comparison, Retention, RunMeta, Snapshot, baseline,
@@ -125,6 +125,8 @@ pub struct Detail {
     pub responses_loading: bool,
     /// Body viewer of the inspected request: `(result index, viewer)`.
     pub body_viewer: Option<(usize, Entity<crate::panels::response::viewer::Viewer>)>,
+    /// Git branch of the collection when the run was opened, if inside a repo.
+    pub git_ref: Option<String>,
 }
 
 impl Detail {
@@ -143,14 +145,20 @@ pub struct CompareView {
     pub a: RunMeta,
     /// Newer run.
     pub b: RunMeta,
+    /// Full summary of the newer run (for failure packet generation).
+    pub summary_b: RunSummary,
     /// The differences.
     pub cmp: Comparison,
+    /// Cross-service diff (assertions, outcomes, DB/Kafka/Redis steps, published evidence, latency).
+    pub cross_service: CrossServiceDiff,
     /// Response differences, or why they cannot be shown.
     pub responses: Result<RunDiff, String>,
     /// Request expanded in the response list (index into `responses.requests`).
     pub open_req: Option<usize>,
     /// Older run is the baseline.
     pub against_baseline: bool,
+    /// Git branch of the collection when compared, if inside a repo.
+    pub git_ref: Option<String>,
 }
 
 /// A run in progress.
@@ -246,6 +254,9 @@ pub struct RunsView {
     pub(crate) retention: Retention,
     pub(crate) confirm_delete: Option<usize>,
     pub(crate) note: Option<SharedString>,
+    /// Sequence id while the "Copied failure packet" confirmation is active.
+    pub(crate) packet_copied: Option<u64>,
+    pub(crate) packet_copy_seq: u64,
     pub(crate) scroll_history: UniformListScrollHandle,
     pub(crate) scroll_rows: UniformListScrollHandle,
     pub(crate) scroll_timeline: UniformListScrollHandle,
@@ -282,6 +293,8 @@ impl RunsView {
             retention: Retention::default(),
             confirm_delete: None,
             note: None,
+            packet_copied: None,
+            packet_copy_seq: 0,
             scroll_history: UniformListScrollHandle::new(),
             scroll_rows: UniformListScrollHandle::new(),
             scroll_timeline: UniformListScrollHandle::new(),
@@ -418,6 +431,9 @@ impl RunsView {
                     run_store::read_baseline_check(&root, &id),
                     baseline::is_baseline(&root, &id),
                     run_store::responses::has_responses(&root, &id),
+                    rigel_vcs::Repo::open(&root)
+                        .ok()
+                        .and_then(|r| r.current_branch()),
                 );
                 Ok::<_, std::io::Error>((meta, summary, snapshot, extra))
             }
@@ -434,7 +450,7 @@ impl RunsView {
                         meta,
                         summary,
                         snapshot,
-                        (baseline_check, is_baseline, has_responses),
+                        (baseline_check, is_baseline, has_responses, git_ref),
                     ))) => {
                         this.toggled.clear();
                         let mut timeline = Vec::with_capacity(summary.results.len());
@@ -457,6 +473,7 @@ impl RunsView {
                             responses: None,
                             responses_loading: false,
                             body_viewer: None,
+                            git_ref,
                         });
                         if this.inspect_tab != InspectTab::Details {
                             this.load_responses(cx);
@@ -670,13 +687,16 @@ impl RunsView {
                 run_store::read_meta(&root, &a)?,
                 run_store::read_meta(&root, &b)?,
             );
-            let cmp = run_store::compare(
-                &run_store::load_summary(&root, &a)?,
-                &run_store::load_summary(&root, &b)?,
-            );
+            let summary_a = run_store::load_summary(&root, &a)?;
+            let summary_b = run_store::load_summary(&root, &b)?;
+            let cmp = run_store::compare(&summary_a, &summary_b);
+            let cross_service = run_store::diff::diff_summaries(&summary_a, &summary_b);
             let responses = run_store::diff::diff_runs(&root, &a, &b).map_err(|e| e.to_string());
             let against_baseline =
                 baseline::baseline_for(&root, mb.config.as_deref()).as_deref() == Some(a.as_str());
+            let git_ref = rigel_vcs::Repo::open(&root)
+                .ok()
+                .and_then(|r| r.current_branch());
             // Open the first changed request.
             let open_req = responses
                 .as_ref()
@@ -685,10 +705,13 @@ impl RunsView {
             Ok::<_, std::io::Error>(CompareView {
                 a: ma,
                 b: mb,
+                summary_b,
                 cmp,
+                cross_service,
                 responses,
                 open_req,
                 against_baseline,
+                git_ref,
             })
         });
         cx.spawn(async move |this, cx| {
@@ -902,6 +925,52 @@ impl RunsView {
     }
 
     // ---- exports --------------------------------------------------------------
+
+    /// Copy a compact, secret-masked Markdown failure packet for pasting into
+    /// an AI coding agent (works in both Run Detail and Run Compare views).
+    pub fn copy_failure_packet(&mut self, cx: &mut Context<Self>) -> bool {
+        let packet = match self.pane {
+            Pane::Detail => self.detail.as_ref().map(|d| {
+                model::detail_failure_packet(&d.meta, &d.summary, &d.snapshot, d.git_ref.as_deref())
+            }),
+            Pane::Compare => self.compare.as_ref().map(|c| {
+                model::compare_failure_packet(
+                    &c.a,
+                    &c.b,
+                    &c.summary_b,
+                    &c.cmp,
+                    &c.cross_service,
+                    c.responses.as_ref().ok(),
+                    c.against_baseline,
+                    c.git_ref.as_deref(),
+                )
+            }),
+            _ => None,
+        };
+        let Some(md) = packet else {
+            return false;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(md));
+        self.packet_copy_seq += 1;
+        let seq = self.packet_copy_seq;
+        self.packet_copied = Some(seq);
+        self.note = Some("Copied failure packet for agent.".into());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(2500))
+                .await;
+            this.update(cx, |this, cx| {
+                if this.packet_copied == Some(seq) {
+                    this.packet_copied = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+        true
+    }
 
     /// Copy `rigel run --config ...` for the open run or selected configuration.
     pub fn copy_cli(&mut self, cx: &mut Context<Self>) {

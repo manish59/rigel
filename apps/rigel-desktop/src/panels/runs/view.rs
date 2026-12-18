@@ -6,6 +6,7 @@ use gpui::{
     relative, uniform_list,
 };
 use gpui_component::input::Input;
+use rigel_engine::run_store::diff::{ChangeKind, StepChangeKind};
 use rigel_engine::run_store::{self, RunMeta};
 use rigel_script::TestStatus;
 
@@ -781,7 +782,8 @@ impl RunsView {
         };
         let m = d.meta.clone();
         let cfg_name = m.config.clone().unwrap_or_else(|| "Ad hoc run".into());
-        let failed_any = d.summary.results.iter().any(|r| r.failed());
+        let failed_any = model::has_detail_failures(&m, &d.summary);
+        let packet_copied = self.packet_copied.is_some();
         let (color, word) = if m.cancelled {
             (p.warn, "Cancelled")
         } else if m.success {
@@ -849,6 +851,24 @@ impl RunsView {
                             .when(!failed_any, |d| d.opacity(0.4))
                             .on_click(cx.listener(|this, _, _, cx| this.rerun(true, cx))),
                     )
+                    .children(failed_any.then(|| {
+                        btn(
+                            "run-copy-packet",
+                            if packet_copied {
+                                "Copied failure packet"
+                            } else {
+                                "Copy Failure Packet for Agent"
+                            },
+                            Kind::Normal,
+                            p,
+                        )
+                        .when(packet_copied, |d| {
+                            d.border_color(p.c(p.ok)).text_color(p.c(p.ok))
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.copy_failure_packet(cx);
+                        }))
+                    }))
                     .child(
                         btn("run-compare-prev", "Compare with previous", Kind::Normal, p)
                             .on_click(cx.listener(|this, _, _, cx| this.compare_with_previous(cx))),
@@ -1964,6 +1984,11 @@ impl RunsView {
         let Some(c) = &self.compare else {
             return div().into_any_element();
         };
+        let step_diffs_count = c.cross_service.steps.len();
+        let step_regs_count = c.cross_service.step_regressions().count();
+        let latency_regs_count = c.cross_service.latency_regressions().count();
+        let has_regressions = model::has_compare_regressions(&c.cmp, &c.cross_service, &c.b);
+        let packet_copied = self.packet_copied.is_some();
         body = body
             .child(div().px(s(14.)).pt(s(6.)).child(label("Assertions", p)))
             .child(
@@ -2006,6 +2031,28 @@ impl RunsView {
                         p,
                     ))
                     .child(stat_card(
+                        "Step diffs",
+                        step_diffs_count.to_string(),
+                        if step_regs_count > 0 {
+                            p.err
+                        } else if step_diffs_count > 0 {
+                            p.warn
+                        } else {
+                            p.muted
+                        },
+                        p,
+                    ))
+                    .child(stat_card(
+                        "Latency regressions",
+                        latency_regs_count.to_string(),
+                        if latency_regs_count > 0 {
+                            p.warn
+                        } else {
+                            p.muted
+                        },
+                        p,
+                    ))
+                    .child(stat_card(
                         "Duration",
                         model::fmt_delta(db - da),
                         if db > da { p.warn } else { p.ok },
@@ -2017,36 +2064,192 @@ impl RunsView {
             .child(section("Still failing", p.warn, &c.cmp.still_failing, p))
             .child(section("Added", p.info, &c.cmp.added, p))
             .child(section("Removed", p.muted, &c.cmp.removed, p));
-        body = body.child(
-            div()
-                .px(s(14.))
-                .py(s(6.))
-                .child(label("Timing changes (mean per request)", p)),
-        );
-        for t in c.cmp.timings.iter().filter(|t| t.delta() != 0).take(12) {
-            let d = t.delta();
+
+        // Cross-service step diffs & published evidence diffs.
+        if !c.cross_service.steps.is_empty() || !c.cross_service.published.is_empty() {
             body = body.child(
                 div()
-                    .flex()
-                    .gap(s(10.))
-                    .px(s(30.))
-                    .py(s(2.))
-                    .text_size(s(font::S))
-                    .child(
-                        div()
-                            .w(s(80.))
-                            .flex_none()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.c(if d > 0 { p.warn } else { p.ok }))
-                            .child(model::fmt_delta(d)),
-                    )
-                    .child(div().flex_1().min_w_0().truncate().child(t.request.clone()))
-                    .child(div().text_color(p.c(p.muted)).child(format!(
-                        "{} -> {}",
-                        model::fmt_duration(t.a_ms),
-                        model::fmt_duration(t.b_ms)
-                    ))),
+                    .px(s(14.))
+                    .pt(s(8.))
+                    .pb(s(4.))
+                    .child(label("Cross-service steps & evidence", p)),
             );
+            for st in c.cross_service.steps.iter().take(60) {
+                let change_color = match st.change {
+                    StepChangeKind::NewlyFailing => p.err,
+                    StepChangeKind::NewlyPassing => p.ok,
+                    StepChangeKind::Added if st.ok.1 == Some(false) => p.err,
+                    StepChangeKind::Added => p.info,
+                    StepChangeKind::Removed => p.muted,
+                    StepChangeKind::OutcomeChanged | StepChangeKind::TargetChanged => p.warn,
+                };
+                body = body.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(s(8.))
+                        .px(s(22.))
+                        .py(s(3.))
+                        .text_size(s(font::S))
+                        .child(dot(p.c(change_color)))
+                        .child(pill(st.service.clone(), p.c(p.violet)))
+                        .child(pill(model::step_change_label(st.change), p.c(change_color)))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(p.c(p.muted))
+                                .child(st.key.label()),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(st.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_family(font::MONO)
+                                .text_color(p.c(if st.is_regression() { p.err } else { p.muted }))
+                                .child(model::step_diff_detail(st)),
+                        ),
+                );
+            }
+            if c.cross_service.steps.len() > 60 {
+                body = body.child(
+                    div()
+                        .px(s(30.))
+                        .py(s(2.))
+                        .text_size(s(font::S))
+                        .text_color(p.c(p.faint))
+                        .child(format!(
+                            "and {} more step diffs",
+                            c.cross_service.steps.len() - 60
+                        )),
+                );
+            }
+            for pd in c.cross_service.published.iter().take(40) {
+                let color = match pd.kind {
+                    ChangeKind::Added => p.ok,
+                    ChangeKind::Removed => p.err,
+                    ChangeKind::Changed => p.warn,
+                };
+                body = body.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(s(8.))
+                        .px(s(22.))
+                        .py(s(3.))
+                        .text_size(s(font::S))
+                        .child(dot(p.c(color)))
+                        .child(pill("evidence", p.c(p.info)))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(p.c(p.muted))
+                                .child(pd.key.label()),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(pd.evidence_key.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_family(font::MONO)
+                                .text_color(p.c(p.muted))
+                                .child(model::published_diff_detail(pd)),
+                        ),
+                );
+            }
+        }
+
+        // Timing & latency regression section.
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(s(8.))
+                .px(s(14.))
+                .pt(s(10.))
+                .pb(s(6.))
+                .child(label("Latency & timing changes", p))
+                .children((latency_regs_count > 0).then(|| {
+                    pill(
+                        if latency_regs_count == 1 {
+                            "1 regression (>= +50% & +50 ms)".to_owned()
+                        } else {
+                            format!("{latency_regs_count} regressions (>= +50% & +50 ms)")
+                        },
+                        p.c(p.warn),
+                    )
+                })),
+        );
+        let timing_rows: Vec<_> = c
+            .cross_service
+            .latencies
+            .iter()
+            .filter(|l| l.delta_ms != 0 || l.regression)
+            .take(15)
+            .collect();
+        if timing_rows.is_empty() {
+            body = body.child(
+                div()
+                    .px(s(30.))
+                    .pb(s(10.))
+                    .text_size(s(font::S))
+                    .text_color(p.c(p.faint))
+                    .child("No request timing changes."),
+            );
+        } else {
+            for t in timing_rows {
+                let d = t.delta_ms;
+                let color = if t.regression {
+                    p.err
+                } else if d > 0 {
+                    p.warn
+                } else {
+                    p.ok
+                };
+                body = body.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(s(10.))
+                        .px(s(30.))
+                        .py(s(2.))
+                        .text_size(s(font::S))
+                        .child(
+                            div()
+                                .w(s(76.))
+                                .flex_none()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.c(color))
+                                .child(model::fmt_delta(d)),
+                        )
+                        .child(
+                            div()
+                                .w(s(64.))
+                                .flex_none()
+                                .text_color(p.c(if t.regression { p.err } else { p.muted }))
+                                .child(model::fmt_pct(t.percent_change)),
+                        )
+                        .children(t.regression.then(|| pill("regression", p.c(p.err))))
+                        .child(div().flex_1().min_w_0().truncate().child(t.key.label()))
+                        .child(div().text_color(p.c(p.muted)).child(format!(
+                            "{} -> {}",
+                            model::fmt_duration(t.a_ms),
+                            model::fmt_duration(t.b_ms)
+                        ))),
+                );
+            }
         }
         let (a_id, b_id) = (c.a.id.clone(), c.b.id.clone());
         let title = if c.against_baseline {
@@ -2061,12 +2264,14 @@ impl RunsView {
             .min_h_0()
             .child(
                 header_bar(p)
+                    .flex_wrap()
+                    .py(s(8.))
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(s(200.))
                             .child(
                                 div()
                                     .text_size(s(font::L))
@@ -2081,6 +2286,24 @@ impl RunsView {
                                     .child(format!("{}  ->  {}", when(&c.a), when(&c.b))),
                             ),
                     )
+                    .children(has_regressions.then(|| {
+                        btn(
+                            "cmp-copy-packet",
+                            if packet_copied {
+                                "Copied failure packet"
+                            } else {
+                                "Copy Failure Packet for Agent"
+                            },
+                            Kind::Normal,
+                            p,
+                        )
+                        .when(packet_copied, |d| {
+                            d.border_color(p.c(p.ok)).text_color(p.c(p.ok))
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.copy_failure_packet(cx);
+                        }))
+                    }))
                     .child(
                         btn("cmp-open-b", "Open newer run", Kind::Normal, p)
                             .on_click(cx.listener(move |this, _, _, cx| this.open_run(&b_id, cx))),
@@ -2090,6 +2313,21 @@ impl RunsView {
                             .on_click(cx.listener(move |this, _, _, cx| this.open_run(&a_id, cx))),
                     ),
             )
+            .children(self.note.clone().map(|n| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(s(8.))
+                    .px(s(14.))
+                    .py(s(6.))
+                    .border_b_1()
+                    .border_color(p.c(p.border))
+                    .bg(p.c(p.panel))
+                    .text_size(s(font::S))
+                    .text_color(p.c(p.ok))
+                    .child(dot(p.c(p.ok)))
+                    .child(n)
+            }))
             .child(
                 div()
                     .flex_1()

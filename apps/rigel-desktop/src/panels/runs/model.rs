@@ -3,9 +3,12 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use rigel_engine::run_store::diff::{ChangeKind, Presence, RequestDiff};
+use rigel_engine::run_store::diff::{
+    ChangeKind, CrossServiceDiff, FailurePacketContext, Presence, PublishedDiff, RequestDiff,
+    RunDiff, StepChangeKind, StepDiff, format_failure_packet,
+};
 use rigel_engine::run_store::responses::RequestKey;
-use rigel_engine::run_store::{self, RunMeta};
+use rigel_engine::run_store::{self, Comparison, RunMeta, Snapshot};
 use rigel_engine::runner::{RequestResult, RunSummary};
 use rigel_model::run_config::RunConfig;
 use rigel_script::TestStatus;
@@ -34,6 +37,151 @@ pub fn fmt_delta(d: i64) -> String {
     } else {
         format!("{sign}{a} ms")
     }
+}
+
+/// Signed percentage change: `+150%`, `-20%`, or `from 0 ms` when baseline was 0.
+pub fn fmt_pct(pct: Option<f64>) -> String {
+    match pct {
+        Some(p) if p >= 0.0 => format!("+{p:.0}%"),
+        Some(p) => format!("{p:.0}%"),
+        None => "from 0 ms".to_owned(),
+    }
+}
+
+/// Short label for a cross-service step difference.
+pub fn step_change_label(c: StepChangeKind) -> &'static str {
+    match c {
+        StepChangeKind::Added => "added",
+        StepChangeKind::Removed => "removed",
+        StepChangeKind::NewlyFailing => "newly failing",
+        StepChangeKind::NewlyPassing => "newly passing",
+        StepChangeKind::OutcomeChanged => "outcome changed",
+        StepChangeKind::TargetChanged => "target changed",
+    }
+}
+
+/// Compact summary of what changed on a cross-service step.
+pub fn step_diff_detail(s: &StepDiff) -> String {
+    match s.change {
+        StepChangeKind::TargetChanged => {
+            let old = s.old_target.as_deref().unwrap_or("-");
+            let new = s.new_target.as_deref().unwrap_or("-");
+            format!("{old} -> {new}")
+        }
+        StepChangeKind::Added => {
+            let target = s.new_target.as_deref().unwrap_or("");
+            let outcome = s.new_outcome.as_deref().unwrap_or("");
+            if outcome.is_empty() {
+                target.to_owned()
+            } else if target.is_empty() {
+                outcome.to_owned()
+            } else {
+                format!("{target} · {outcome}")
+            }
+        }
+        StepChangeKind::Removed => {
+            let target = s.old_target.as_deref().unwrap_or("");
+            let outcome = s.old_outcome.as_deref().unwrap_or("");
+            if outcome.is_empty() {
+                target.to_owned()
+            } else if target.is_empty() {
+                outcome.to_owned()
+            } else {
+                format!("{target} · was {outcome}")
+            }
+        }
+        StepChangeKind::NewlyFailing
+        | StepChangeKind::NewlyPassing
+        | StepChangeKind::OutcomeChanged => {
+            let target = s
+                .new_target
+                .as_deref()
+                .or(s.old_target.as_deref())
+                .unwrap_or("");
+            let old = s.old_outcome.as_deref().unwrap_or("-");
+            let new = s.new_outcome.as_deref().unwrap_or("-");
+            if target.is_empty() {
+                format!("{old} -> {new}")
+            } else {
+                format!("{target} · {old} -> {new}")
+            }
+        }
+    }
+}
+
+/// Compact summary of a published evidence key change.
+pub fn published_diff_detail(p: &PublishedDiff) -> String {
+    let val = |v: &Option<serde_json::Value>| {
+        v.as_ref()
+            .map(|x| match x {
+                serde_json::Value::String(s) => format!("{s:?}"),
+                other => other.to_string(),
+            })
+            .unwrap_or_else(|| "null".to_owned())
+    };
+    match p.kind {
+        ChangeKind::Added => format!("+ {}", val(&p.new)),
+        ChangeKind::Removed => format!("- {}", val(&p.old)),
+        ChangeKind::Changed => format!("{} -> {}", val(&p.old), val(&p.new)),
+    }
+}
+
+/// Whether the run shown in Detail view has any failures (failed requests,
+/// failed assertions, failed hooks, or failing cross-service steps).
+pub fn has_detail_failures(meta: &RunMeta, summary: &RunSummary) -> bool {
+    !meta.success
+        || summary
+            .results
+            .iter()
+            .any(|r| r.failed() || r.steps.iter().any(|s| !s.ok))
+}
+
+/// Whether a comparison shows regressions or failures worth copying as a
+/// diagnostic packet for an AI coding agent.
+pub fn has_compare_regressions(
+    cmp: &Comparison,
+    cross_service: &CrossServiceDiff,
+    b: &RunMeta,
+) -> bool {
+    !cmp.newly_failing.is_empty() || cross_service.has_regressions() || !b.success
+}
+
+/// Build the secret-masked Markdown failure packet for the Run Detail view.
+pub fn detail_failure_packet(
+    meta: &RunMeta,
+    summary: &RunSummary,
+    snapshot: &Snapshot,
+    git_ref: Option<&str>,
+) -> String {
+    let ctx = FailurePacketContext {
+        meta: Some(meta),
+        snapshot: Some(snapshot),
+        git_ref,
+        ..Default::default()
+    };
+    format_failure_packet(summary, None, None, None, &ctx)
+}
+
+/// Build the secret-masked Markdown failure packet for the Run Compare view.
+#[allow(clippy::too_many_arguments)]
+pub fn compare_failure_packet(
+    a: &RunMeta,
+    b: &RunMeta,
+    summary_b: &RunSummary,
+    cmp: &Comparison,
+    cross_service: &CrossServiceDiff,
+    responses: Option<&RunDiff>,
+    against_baseline: bool,
+    git_ref: Option<&str>,
+) -> String {
+    let ctx = FailurePacketContext {
+        meta: Some(b),
+        baseline_meta: Some(a),
+        against_baseline,
+        git_ref,
+        ..Default::default()
+    };
+    format_failure_packet(summary_b, Some(cmp), Some(cross_service), responses, &ctx)
 }
 
 /// `Today 14:03`, `Yesterday 09:12` or `2026-11-28 17:45` in local time.
@@ -488,5 +636,44 @@ mod tests {
             cli_command("runs/smoke.run.toml"),
             "rigel run --config runs/smoke.run.toml"
         );
+    }
+
+    #[test]
+    fn pct_and_step_diff_formatting() {
+        assert_eq!(fmt_pct(Some(150.4)), "+150%");
+        assert_eq!(fmt_pct(Some(-25.0)), "-25%");
+        assert_eq!(fmt_pct(None), "from 0 ms");
+        assert_eq!(
+            step_change_label(StepChangeKind::NewlyFailing),
+            "newly failing"
+        );
+        let sd = StepDiff {
+            request: "orders/create.req.toml".into(),
+            key: RequestKey {
+                path: "orders/create.req.toml".into(),
+                iteration: 0,
+                occurrence: 0,
+            },
+            step_kind: "messages".into(),
+            service: "kafka".into(),
+            name: "wait".into(),
+            change: StepChangeKind::NewlyFailing,
+            old_target: Some("kafka:orders".into()),
+            new_target: Some("kafka:orders".into()),
+            old_outcome: Some("matched".into()),
+            new_outcome: Some("timed out".into()),
+            ok: (Some(true), Some(false)),
+            duration_ms: (Some(12), Some(500)),
+        };
+        assert_eq!(step_diff_detail(&sd), "kafka:orders · matched -> timed out");
+        let pd = PublishedDiff {
+            request: "orders/create.req.toml".into(),
+            key: sd.key.clone(),
+            evidence_key: "order_id".into(),
+            kind: ChangeKind::Changed,
+            old: Some(serde_json::json!("1")),
+            new: Some(serde_json::json!("2")),
+        };
+        assert_eq!(published_diff_detail(&pd), "\"1\" -> \"2\"");
     }
 }
