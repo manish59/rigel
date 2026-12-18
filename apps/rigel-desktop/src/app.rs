@@ -1016,6 +1016,7 @@ impl AppView {
         }
         self.ws_entered(&root, cx);
         self.rebuild_rows(cx);
+        self.sync_agent_activity_requests(cx);
         self.restore_session(session, window, cx);
         self.after_open_new_collection(&root, window, cx);
         self.revalidate_with(true, cx);
@@ -1103,6 +1104,7 @@ impl AppView {
                         delta.changed.iter().map(|r| r.path.clone()).collect();
                     let removed: Vec<String> = delta.removed;
                     this.rebuild_rows(cx);
+                    this.sync_agent_activity_requests(cx);
                     this.folder_files_changed(&root, &changed, &removed, cx);
                     this.sync_tab_titles(&root, &index);
                     cx.notify();

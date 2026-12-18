@@ -107,6 +107,11 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.toggle_tool(Tool::History, w, cx),
     },
     Cmd {
+        title: "Agent Activity: live MCP tool calls",
+        keys: "",
+        run: |a, w, cx| a.toggle_tool(Tool::AgentActivity, w, cx),
+    },
+    Cmd {
         title: "Console: show",
         keys: "secondary-alt-C",
         run: |a, w, cx| a.toggle_tool(Tool::Console, w, cx),
@@ -855,6 +860,8 @@ fn cmd_icon(title: &str) -> &'static str {
         "panel-top"
     } else if has("request") {
         "file-plus"
+    } else if has("agent") {
+        "bot"
     } else if has("history") {
         "history"
     } else if has("database") || has("sql") {
