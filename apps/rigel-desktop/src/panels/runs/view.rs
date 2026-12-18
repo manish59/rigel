@@ -2181,7 +2181,6 @@ impl RunsView {
 
         // Timing & latency regression section (mean per request from `cmp.timings`).
         let mean_regs_count = c.cmp.timings.iter().filter(|t| t.is_regression()).count();
-        let display_regs_count = mean_regs_count.max(latency_regs_count);
         body = body.child(
             div()
                 .flex()
@@ -2191,12 +2190,12 @@ impl RunsView {
                 .pt(s(10.))
                 .pb(s(6.))
                 .child(label("Latency & timing changes (mean per request)", p))
-                .children((display_regs_count > 0).then(|| {
+                .children((mean_regs_count > 0).then(|| {
                     pill(
-                        if display_regs_count == 1 {
+                        if mean_regs_count == 1 {
                             "1 regression (>= +50% & +50 ms)".to_owned()
                         } else {
-                            format!("{display_regs_count} regressions (>= +50% & +50 ms)")
+                            format!("{mean_regs_count} regressions (>= +50% & +50 ms)")
                         },
                         p.c(p.warn),
                     )

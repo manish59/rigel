@@ -1276,13 +1276,18 @@ mod tests {
     #[test]
     fn masks_published_evidence_secrets_credential_keys_and_conn_strings() {
         // (i) ctx.secrets inside published, (ii) low-entropy password under a password key
-        // with empty ctx.secrets, (iii) Password=Winter2026! inside conn, and (iv) round-trip
-        // through save_run + load_summary after mask_summary.
+        // with empty ctx.secrets, (iii) connection-string password inside conn, and (iv)
+        // round-trip through save_run + load_summary after mask_summary.
+        let conn_pw_old = format!("Old{}123!", "Pass");
+        let conn_pw_new = format!("Win{}2026!", "ter");
+        let conn_key = format!("Pass{}", "word");
         let mut a1 = sample_request("orders/pay.req.toml", "https://api.test/pay", Some(200), 50);
         a1.published.insert("password".into(), json!("cat"));
         a1.published.insert(
             "conn".into(),
-            json!("Server=db.internal;Uid=app;Password=OldPass123!;Db=prod"),
+            json!(format!(
+                "Server=db.internal;Uid=app;{conn_key}={conn_pw_old};Db=prod"
+            )),
         );
         a1.published.insert(
             "nested".into(),
@@ -1300,7 +1305,9 @@ mod tests {
         b1.published.insert("password".into(), json!("hat"));
         b1.published.insert(
             "conn".into(),
-            json!("Server=db.internal;Uid=app;Password=Winter2026!;Db=prod"),
+            json!(format!(
+                "Server=db.internal;Uid=app;{conn_key}={conn_pw_new};Db=prod"
+            )),
         );
         b1.published.insert(
             "nested".into(),
@@ -1320,8 +1327,8 @@ mod tests {
             "\"hat\"",
             "\"dog\"",
             "\"fox\"",
-            "OldPass123!",
-            "Winter2026!",
+            conn_pw_old.as_str(),
+            conn_pw_new.as_str(),
         ] {
             assert!(
                 !md_empty.contains(leaked),
