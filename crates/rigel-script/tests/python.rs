@@ -681,12 +681,16 @@ fn standard_module_escape_attempts() {
             "import sys, datetime\nif hasattr(sys.modules['time'], 'sleep'):\n    raise RuntimeError('ESCAPED time.sleep')\n",
         ),
         (
+            "std_streams",
+            "import sys\nfor n in ('stdin', 'stdout', 'stderr', '__stdin__', '__stdout__', '__stderr__'):\n    s = getattr(sys, n, None)\n    if s is not None and type(s).__name__ != '_NullStream':\n        raise RuntimeError('ESCAPED sys.' + n)\n",
+        ),
+        (
             "io_stand_in",
             "import io\nif sorted(k for k in vars(io) if not k.startswith('_')) != ['BytesIO', 'StringIO']:\n    raise RuntimeError('ESCAPED ' + repr(vars(io)))\n",
         ),
         (
             "io_subclasses",
-            "import io\nseen = set()\ntodo = list(io.StringIO.__mro__) + list(io.BytesIO.__mro__)\nwhile todo:\n    c = todo.pop()\n    if c in seen or c is object:\n        continue\n    seen.add(c)\n    if c.__name__ in ('FileIO',):\n        try:\n            c('/etc/hosts')\n        except Exception:\n            continue\n        raise RuntimeError('ESCAPED FileIO')\n    todo.extend(c.__subclasses__())\n",
+            "import io\nseen = set()\ntodo = list(object.__subclasses__())\nwhile todo:\n    c = todo.pop()\n    if c in seen:\n        continue\n    seen.add(c)\n    if c.__name__ in ('FileIO', 'Popen', 'socket', '_SocketType'):\n        raise RuntimeError('ESCAPED ' + c.__name__)\n    if c.__name__ in ('TextIOWrapper', 'BufferedReader', 'BufferedWriter', 'BufferedRandom'):\n        try:\n            c('/etc/hosts')\n        except Exception:\n            pass\n        else:\n            raise RuntimeError('ESCAPED ' + c.__name__ + ' opened a path')\n    try:\n        todo.extend(c.__subclasses__())\n    except TypeError:\n        pass\n",
         ),
         (
             "module_loaders",

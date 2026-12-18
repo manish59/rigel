@@ -2705,7 +2705,7 @@ class _NullStream:
         return False
 
 
-for _n in ("stdin", "stdout", "stderr", "__stdin__"):
+for _n in ("stdin", "stdout", "stderr", "__stdin__", "__stdout__", "__stderr__"):
     try:
         setattr(sys, _n, _NullStream())
     except Exception:

@@ -56,6 +56,16 @@ All notable changes to this project are documented here. The format follows
 - Python sandbox: every module the sandbox loads is audited (real `sys` replaced by the
   stub, unaudited modules closed, loaders cleared); tests walk everything reachable from each
   module for an escape. The threat model in `SECURITY.md` is updated.
+- Reads over POST: a JSON body that repeats a key is never a read (a server may act on the
+  other copy); a GraphQL body counts as a read only as `application/json` (when a Content-Type
+  is sent) and without `extensions.persistedQuery`.
+- OAuth 2.0 assertions: a PEM or PKCS#12 bundle whose certificate is not the private key's is
+  refused, so `x5t` and the evidence thumbprint always name the signing key.
+- Reports: the MCP tool `render_report` accepts only `.typ` templates under `reports/`; a
+  render is limited to 120 seconds.
+- Dependencies: wasmtime 51.0.2 (RUSTSEC-2026-0691, -0692, -0693). quick-xml 0.38 via typst's
+  bibliography support (RUSTSEC-2026-0194, -0195) has no fixed release upstream; it parses only
+  CSL styles that reviewed report templates name (documented exception in `deny.toml`).
 
 ## [0.9.0-beta.4] - 2026-12-16
 

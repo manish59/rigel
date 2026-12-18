@@ -26,6 +26,10 @@ pub const DEFAULT_TEMPLATE_NAME: &str = "builtin:default";
 /// Largest template or template-folder file read, in bytes.
 pub const TEMPLATE_FILE_CAP: u64 = 20 * 1024 * 1024;
 
+/// Longest a render may take. Typst stops endless loops and deep recursion itself; this bounds
+/// everything else. A render past it is reported as an error and its thread is left to finish.
+pub const RENDER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// A rendered report.
 #[derive(Debug, Clone)]
 pub struct Rendered {
@@ -109,7 +113,7 @@ pub fn render(dir: &Path, template: Option<&Path>, pdfa: bool) -> Result<Rendere
         }
     };
     let template_sha256 = hex(&Sha256::digest(source.as_bytes()));
-    imp::render(&Job {
+    let job = Job {
         dir: dir.to_path_buf(),
         evidence_json: json,
         ev,
@@ -122,14 +126,29 @@ pub fn render(dir: &Path, template: Option<&Path>, pdfa: bool) -> Result<Rendere
         label,
         folder,
         pdfa,
-    })
-    .map(|(pdf, assets, warnings)| Rendered {
-        pdf,
-        template: template.map_or(DEFAULT_TEMPLATE_NAME.to_owned(), template_label),
-        template_sha256,
-        assets,
-        warnings,
-    })
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("rigel-report".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            let _ = tx.send(imp::render(&job));
+        })
+        .map_err(|e| format!("could not start the report renderer: {e}"))?;
+    rx.recv_timeout(RENDER_TIMEOUT)
+        .map_err(|_| {
+            format!(
+                "the report did not finish within {} seconds: simplify the template",
+                RENDER_TIMEOUT.as_secs()
+            )
+        })?
+        .map(|(pdf, assets, warnings)| Rendered {
+            pdf,
+            template: template.map_or(DEFAULT_TEMPLATE_NAME.to_owned(), template_label),
+            template_sha256,
+            assets,
+            warnings,
+        })
 }
 
 /// One render: the evidence, the template and where its other files may come from.

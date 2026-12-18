@@ -615,8 +615,8 @@ pub struct RenderReportArgs {
     /// Evidence folder, relative to the project root (as returned by run_protocol) or absolute
     /// inside the project.
     pub evidence: String,
-    /// A Typst template inside the project, normally `reports/<name>.typ`; omit for the
-    /// built-in report.
+    /// A Typst template under the project's `reports/` folder (`reports/<name>.typ`); omit
+    /// for the built-in report.
     pub template: Option<String>,
     /// Write PDF/A-2b (archival).
     #[serde(default)]

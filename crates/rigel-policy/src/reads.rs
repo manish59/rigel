@@ -5,13 +5,14 @@
 //! queries, and SQL `SELECT`s sent to a data platform's statement API. The classifiers here
 //! look at the request's content, as a standard or a documented API defines it, and say
 //! [`ContentRead::Read`] with a reason (`graphql:query`, `sql:select:<api>`) only when they
-//! understand it completely. Anything they cannot parse is not a read (fail closed).
+//! understand it completely. Anything they cannot parse is not a read (fail closed), and so is
+//! a JSON body that repeats a key (servers differ on which copy wins).
 //!
 //! Recognized shapes (each names the API version it parses):
 //!
 //! | Reason | Request | Statement |
 //! |---|---|---|
-//! | `graphql:query` | POST, JSON body `{query, operationName?, variables?, extensions?}` (GraphQL over HTTP, October 2021 spec) | every operation is a `query` |
+//! | `graphql:query` | POST, JSON body `{query, operationName?, variables?, extensions?}` (GraphQL over HTTP, October 2021 spec), Content-Type `application/json` when present, no `extensions.persistedQuery` | every operation is a `query` |
 //! | `sql:select:databricks` | POST `/api/2.0/sql/statements` (Databricks SQL Statement Execution API 2.0) | `statement` |
 //! | `sql:select:snowflake` | POST `/api/v2/statements` (Snowflake SQL API v2) | `statement`, no `SYSTEM$` call |
 //! | `sql:select:athena` | POST, `X-Amz-Target: AmazonAthena.StartQueryExecution` (Athena API 2017-05-18) | `QueryString` |
@@ -122,6 +123,64 @@ enum Payload<'a> {
     Graphql(&'a str),
 }
 
+/// Whether any JSON object in `bytes` repeats a key; `Err` when `bytes` is not JSON.
+fn has_duplicate_keys(bytes: &[u8]) -> Result<bool, ()> {
+    use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
+
+    struct Check;
+    impl<'de> Visitor<'de> for Check {
+        type Value = bool;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("JSON")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<bool, A::Error> {
+            let mut seen = std::collections::BTreeSet::new();
+            let mut dup = false;
+            while let Some(k) = m.next_key::<String>()? {
+                dup |= !seen.insert(k);
+                dup |= m.next_value_seed(Seed)?;
+            }
+            Ok(dup)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut s: A) -> Result<bool, A::Error> {
+            let mut dup = false;
+            while let Some(d) = s.next_element_seed(Seed)? {
+                dup |= d;
+            }
+            Ok(dup)
+        }
+        fn visit_bool<E: de::Error>(self, _: bool) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_i64<E: de::Error>(self, _: i64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_u64<E: de::Error>(self, _: u64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_f64<E: de::Error>(self, _: f64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_str<E: de::Error>(self, _: &str) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_unit<E: de::Error>(self) -> Result<bool, E> {
+            Ok(false)
+        }
+    }
+    struct Seed;
+    impl<'de> de::DeserializeSeed<'de> for Seed {
+        type Value = bool;
+        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<bool, D::Error> {
+            d.deserialize_any(Check)
+        }
+    }
+    let mut de = serde_json::Deserializer::from_slice(bytes);
+    let dup = de.deserialize_any(Check).map_err(|_| ())?;
+    de.end().map_err(|_| ())?;
+    Ok(dup)
+}
+
 fn header<'a>(headers: &[(&'a str, &'a str)], name: &str) -> Result<Option<&'a str>, ()> {
     let mut it = headers
         .iter()
@@ -142,10 +201,14 @@ fn has_override(url: &str, headers: &[(&str, &str)]) -> bool {
         return true;
     }
     match url::Url::parse(url) {
-        Ok(u) => u.query_pairs().any(|(k, _)| k == "_method"),
-        Err(_) => url
-            .split_once('?')
-            .is_some_and(|(_, q)| q.split('&').any(|p| p.starts_with("_method"))),
+        // Frameworks differ on case; any spelling counts.
+        Ok(u) => u
+            .query_pairs()
+            .any(|(k, _)| k.trim().eq_ignore_ascii_case("_method")),
+        Err(_) => url.split_once('?').is_some_and(|(_, q)| {
+            q.split('&')
+                .any(|p| p.to_ascii_lowercase().trim_start().starts_with("_method"))
+        }),
     }
 }
 
@@ -191,6 +254,13 @@ fn classify(
     let Ok(target) = header(headers, "x-amz-target") else {
         return ContentRead::NotRead("several X-Amz-Target headers".into());
     };
+    // serde_json keeps the last of two equal keys; a server may keep the first. A body with
+    // a repeated key can therefore mean one statement here and another there: not a read.
+    match has_duplicate_keys(bytes) {
+        Ok(false) => {}
+        Ok(true) => return ContentRead::NotRead("the JSON body repeats a key".into()),
+        Err(()) => return ContentRead::NotRead("the body is not a JSON object".into()),
+    }
     let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(bytes) else {
         return ContentRead::NotRead("the body is not a JSON object".into());
     };
@@ -222,8 +292,25 @@ fn classify(
         }
         return sql_verdict(api, stmt, dialect);
     }
-    // GraphQL over HTTP: only the keys the spec defines, a string `query`.
+    // GraphQL over HTTP: only the keys the spec defines, a string `query`, sent as JSON.
     if body.contains_key("query") {
+        let Ok(ct) = header(headers, "content-type") else {
+            return ContentRead::NotRead("several Content-Type headers".into());
+        };
+        if let Some(ct) = ct {
+            let media = ct.split(';').next().unwrap_or_default().trim();
+            if !media.eq_ignore_ascii_case("application/json") {
+                return ContentRead::NotRead(format!(
+                    "Content-Type {media} is not application/json"
+                ));
+            }
+        }
+        // A persisted-query hash may make the server run a stored document instead of `query`.
+        if let Some(Value::Object(ext)) = body.get("extensions")
+            && ext.contains_key("persistedQuery")
+        {
+            return ContentRead::NotRead("`extensions.persistedQuery` is set".into());
+        }
         if let Some(k) = body.keys().find(|k| {
             !matches!(
                 k.as_str(),
@@ -550,6 +637,35 @@ mod tests {
     }
 
     #[test]
+    fn repeated_keys_wrong_content_type_and_persisted_queries_are_not_reads() {
+        let url = "https://x.cloud.databricks.com/api/2.0/sql/statements";
+        let dup = br#"{"statement": "DROP TABLE t", "warehouse_id": "w", "statement": "SELECT 1"}"#;
+        assert!(!is_read(&classify_http("POST", url, &[], Some(dup))));
+        let nested = br#"{"query": "{ a }", "variables": {"x": 1, "x": 2}}"#;
+        assert!(!is_read(&gql(std::str::from_utf8(nested).unwrap())));
+        assert!(is_read(&gql(
+            r#"{"query": "{ a }", "variables": {"x": [1, {"y": 2}]}}"#
+        )));
+        let body = q("{ a }");
+        let at = |ct: &str| {
+            classify_http(
+                "POST",
+                "https://api.example/graphql",
+                &[("Content-Type", ct)],
+                Some(body.as_bytes()),
+            )
+        };
+        assert!(is_read(&at("application/json; charset=utf-8")));
+        assert!(!is_read(&at("application/x-www-form-urlencoded")));
+        assert!(!is_read(&at("text/plain")));
+        let apq = r#"{"query": "{ a }", "extensions": {"persistedQuery": {"version": 1, "sha256Hash": "ab"}}}"#;
+        assert!(!is_read(&gql(apq)));
+        assert!(is_read(&gql(
+            r#"{"query": "{ a }", "extensions": {"tracing": true}}"#
+        )));
+    }
+
+    #[test]
     fn graphql_queries_are_reads() {
         for doc in [
             "{ viewer { id } }",
@@ -649,6 +765,16 @@ mod tests {
             ),
             ContentRead::MethodOverride
         );
+        for url in [
+            "https://h/graphql?_METHOD=DELETE",
+            "https://h/graphql?a=1&_Method=PUT",
+        ] {
+            assert_eq!(
+                classify_http("POST", url, &[], Some(b.as_bytes())),
+                ContentRead::MethodOverride,
+                "{url}"
+            );
+        }
     }
 
     fn sql(url: &str, target: Option<&str>, body: Value) -> ContentRead {

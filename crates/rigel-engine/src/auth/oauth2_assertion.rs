@@ -181,6 +181,21 @@ fn load_pem(name: &str, text: &str) -> Result<LoadedKey, AuthError> {
     finish(name, key, cert_der)
 }
 
+/// Whether the certificate `cert` (DER) carries the public key `spki` (DER).
+fn certificate_matches(cert: &[u8], spki: &[u8]) -> bool {
+    use x509_parser::prelude::{FromDer, SubjectPublicKeyInfo, X509Certificate};
+    let (Ok((_, c)), Ok((_, k))) = (
+        X509Certificate::from_der(cert),
+        SubjectPublicKeyInfo::from_der(spki),
+    ) else {
+        return false;
+    };
+    let ours = &c.tbs_certificate.subject_pki;
+    ours.algorithm.algorithm == k.algorithm.algorithm
+        && ours.algorithm.parameters == k.algorithm.parameters
+        && ours.subject_public_key.data == k.subject_public_key.data
+}
+
 fn pkcs8_key(name: &str, der: &[u8]) -> Result<Key, AuthError> {
     if let Ok(k) = rsa::PrivateKey::from_pkcs8_der(der) {
         return Ok(Key::Rsa(Box::new(k)));
@@ -212,6 +227,16 @@ fn finish(name: &str, key: Key, cert_der: Option<Vec<u8>>) -> Result<LoadedKey, 
         Key::P256(k) => k.public_key().to_public_key_der().map(|d| d.into_vec()),
     }
     .map_err(|_| key_err(name, "has no encodable public key"))?;
+    // The headers (x5t) and the evidence name the certificate: it must be this key's.
+    if let Some(cert) = &cert_der
+        && !certificate_matches(cert, &spki)
+    {
+        return Err(key_err(
+            name,
+            "has a certificate whose public key is not the private key's: bundle the \
+             certificate issued for this key",
+        ));
+    }
     Ok(LoadedKey {
         key,
         cert_der,
@@ -528,6 +553,20 @@ mod tests {
             key.thumbprint(),
             format!("x5t#S256:{}", b64(&Sha256::digest(der)))
         );
+    }
+
+    #[test]
+    fn a_certificate_for_another_key_is_refused() {
+        let kp = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let other = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["app-1".into()])
+            .unwrap()
+            .self_signed(&other)
+            .unwrap();
+        let pem = format!("{}{}", kp.serialize_pem(), cert.pem());
+        let e = load(&cfg_with(&pem)).unwrap_err().to_string();
+        assert!(e.contains("not the private key's"), "{e}");
+        assert!(!e.contains("BEGIN"), "no key material in the error: {e}");
     }
 
     #[test]

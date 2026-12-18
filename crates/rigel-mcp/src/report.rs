@@ -23,6 +23,22 @@ fn inside(project: &Path, given: &str, what: &str) -> Result<PathBuf, String> {
     Ok(p)
 }
 
+/// An agent's template: a `.typ` file under the project's `reports/` folder, the folder a
+/// person reviews and the freeze digest covers. Its folder is where the template may read
+/// files from, so a template elsewhere could put any project file into the PDF.
+fn template_in_reports(project: &Path, given: &str) -> Result<PathBuf, String> {
+    let p = inside(project, given, "template")?;
+    let reports = std::fs::canonicalize(project.join("reports")).map_err(|_| {
+        "templates live in the project's `reports/` folder; it does not exist".to_owned()
+    })?;
+    if !p.starts_with(&reports) || p.extension().and_then(|e| e.to_str()) != Some("typ") {
+        return Err(format!(
+            "the template must be a `.typ` file under `reports/` (got `{given}`)"
+        ));
+    }
+    Ok(p)
+}
+
 /// Render the report of the evidence folder `evidence` with `template` (a `.typ` file inside
 /// the project, normally `reports/<name>.typ`; `None` for the built-in report) and add it to
 /// the folder. Blocking.
@@ -36,7 +52,7 @@ pub fn render_report(
     let template = template
         .map(str::trim)
         .filter(|t| !t.is_empty())
-        .map(|t| inside(project, t, "template"))
+        .map(|t| template_in_reports(project, t))
         .transpose()?;
     let out = add_report(&dir, ReportOptions { template, pdfa })?;
     Ok(json!({
@@ -101,6 +117,13 @@ mod tests {
         let outside = other.path().join("x.typ");
         let e = render_report(root, &ev, Some(outside.to_str().unwrap()), false).unwrap_err();
         assert!(e.contains("inside the project"), "{e}");
+
+        write(root, "notes.typ", "= notes\n");
+        write(root, "reports/data.toml", "x = 1\n");
+        for t in ["notes.typ", "requirements.toml", "reports/data.toml"] {
+            let e = render_report(root, &ev, Some(t), false).unwrap_err();
+            assert!(e.contains("under `reports/`"), "{t}: {e}");
+        }
 
         let v = render_report(root, &ev, None, false).unwrap();
         assert_eq!(v["output"], "report.pdf");
