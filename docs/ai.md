@@ -261,7 +261,7 @@ refused and the file is not touched. `generic` prints the plain command.
 
 ```sh
 rigel mcp status [--client X] [--project <dir>] [--porcelain]
-rigel mcp install --client all --scope user --write
+rigel mcp install --client all --scope user --write [--profile core|validation|all]
 rigel mcp uninstall --client X|all [--scope user|project] [--project <dir>] [--write]
 ```
 

@@ -15,13 +15,13 @@ none):
 
 | Client | Command | File written (`--write`) | Applies to |
 |---|---|---|---|
-| Claude Code | `rigel mcp install --client claude` | `.mcp.json` in the project | this project |
-| GitHub Copilot in VS Code | `rigel mcp install --client vscode` | `.vscode/mcp.json` | this project |
-| Gemini CLI | `rigel mcp install --client gemini` | `.gemini/settings.json` | this project |
-| Cursor | `rigel mcp install --client cursor` | `.cursor/mcp.json` (`--scope user`: `~/.cursor/mcp.json`) | this project |
-| Codex CLI | `rigel mcp install --client codex` | `~/.codex/config.toml` (`--scope project`: `.codex/config.toml`) | every project |
-| GitHub Copilot CLI | `rigel mcp install --client copilot` | `~/.copilot/mcp-config.json` | every project |
-| Antigravity (not part of `--client all`; check the path its MCP Servers screen shows) | `rigel mcp install --client antigravity` | `~/.gemini/config/mcp_config.json` (`--scope project`: `.agents/mcp_config.json`) | every project |
+| Claude Code | `rigel mcp install --client claude --profile validation` | `.mcp.json` in the project | this project |
+| GitHub Copilot in VS Code | `rigel mcp install --client vscode --profile validation` | `.vscode/mcp.json` | this project |
+| Gemini CLI | `rigel mcp install --client gemini --profile validation` | `.gemini/settings.json` | this project |
+| Cursor | `rigel mcp install --client cursor --profile validation` | `.cursor/mcp.json` (`--scope user`: `~/.cursor/mcp.json`) | this project |
+| Codex CLI | `rigel mcp install --client codex --profile validation` | `~/.codex/config.toml` (`--scope project`: `.codex/config.toml`) | every project |
+| GitHub Copilot CLI | `rigel mcp install --client copilot --profile validation` | `~/.copilot/mcp-config.json` | every project |
+| Antigravity (not part of `--client all`; check the path its MCP Servers screen shows) | `rigel mcp install --client antigravity --profile validation` | `~/.gemini/config/mcp_config.json` (`--scope project`: `.agents/mcp_config.json`) | every project |
 | Any other client | `rigel mcp install --client generic` | nothing: prints the command | - |
 
 Without `--write` the command only prints the snippet. With `--write` it prints the full path

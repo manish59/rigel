@@ -189,6 +189,11 @@ function Connect-Mcp([string]$Dir) {
     $cmd = "rigel mcp install --client all --scope user --write"
     try { $found = @(& $exe mcp status --porcelain 2>$null) } catch { return }
     if ($LASTEXITCODE -ne 0) { return }
+    # Every tool, validation included (`rigel mcp` alone serves only `core`, ADR 0049); a
+    # release without profiles does not know the flag.
+    $profileArgs = @()
+    try { if (@(& $exe mcp install --help 2>$null) -match '--profile') { $profileArgs = @('--profile', 'all') } } catch { }
+    if ($profileArgs.Count -gt 0) { $cmd = "$cmd --profile all" }
     $names = @($found | ForEach-Object { $p = $_ -split "`t"; if ($p.Count -ge 3 -and $p[2] -eq "not-connected") { $p[1] } })
     if ($names.Count -eq 0) { return }
     $list = $names -join ", "
@@ -209,7 +214,7 @@ function Connect-Mcp([string]$Dir) {
         }
     }
     try {
-        & $exe mcp install --client all --scope user --write
+        & $exe mcp install --client all --scope user --write @profileArgs
         if ($LASTEXITCODE -ne 0) { Write-Host "==> Could not connect every assistant. Run `"$cmd`" to see why." }
     } catch { Write-Host "==> Could not connect the AI assistants ($($_.Exception.Message)). Run `"$cmd`" to see why." }
 }

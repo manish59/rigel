@@ -150,20 +150,39 @@ impl Row {
         Self::terminal_command_for(self.client, "install")
     }
 
-    /// `rigel mcp install|uninstall --client <name> --scope user --write`.
+    /// `rigel mcp install|uninstall --client <name> --scope user --write`; install adds
+    /// `--profile all`, like Connect.
     pub fn terminal_command_for(client: Client, verb: &str) -> String {
+        let profile = if verb == "install" {
+            format!(" --profile {CONNECT_PROFILE}")
+        } else {
+            String::new()
+        };
         format!(
-            "rigel mcp {verb} --client {} --scope user --write",
+            "rigel mcp {verb} --client {} --scope user --write{profile}",
             client.name()
         )
     }
 }
+
+/// The tool profile Connect registers: everything the app can do, validation included
+/// (`rigel mcp` alone serves only `core`, ADR 0049).
+const CONNECT_PROFILE: &str = "all";
 
 fn conn_of(st: Status) -> Conn {
     match st {
         Status::NotConfigured => Conn::NotConnected,
         Status::Configured { args, .. } => {
             let mut extra = Vec::new();
+            // `rigel mcp` without a profile serves `core`: no validation tools (ADR 0049).
+            let profile = args
+                .iter()
+                .position(|a| a == "--profile")
+                .and_then(|i| args.get(i + 1))
+                .map(String::as_str);
+            if !matches!(profile, Some("validation" | "all")) {
+                extra.push("core tools only");
+            }
             if args.iter().any(|a| a == "--allow-agent-writes") {
                 extra.push("agent writes on");
             }
@@ -248,7 +267,7 @@ pub fn connect(env: &Env, client: Client) -> Result<Done, String> {
             client, "install",
         )));
     }
-    // Agent writes and project trust stay off: only `mcp`.
+    // Every tool the app has (validation included); agent writes and project trust stay off.
     let out = connect_env(
         client,
         Scope::User,
@@ -256,7 +275,11 @@ pub fn connect(env: &Env, client: Client) -> Result<Done, String> {
         &env.lib,
         claude_bin.as_deref(),
         &cli.display().to_string(),
-        &["mcp".to_owned()],
+        &[
+            "mcp".to_owned(),
+            "--profile".to_owned(),
+            CONNECT_PROFILE.to_owned(),
+        ],
     )?;
     if !out.changed {
         return Ok(Done {
@@ -834,6 +857,10 @@ mod tests {
         assert!(r.can_disconnect(false) && !r.can_connect(true, false));
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains("/opt/rigel") && text.contains("\"mcp\""));
+        assert!(
+            text.contains("\"--profile\"") && text.contains("\"all\""),
+            "Connect registers every tool, validation included: {text}"
+        );
         assert!(!text.contains("trust") && !text.contains("allow-agent-writes"));
 
         assert!(
@@ -934,7 +961,7 @@ mod tests {
         };
         assert_eq!(
             r.terminal_command(),
-            "rigel mcp install --client claude --scope user --write"
+            "rigel mcp install --client claude --scope user --write --profile all"
         );
         assert_eq!(r.found_label(), "Not found");
     }
@@ -962,6 +989,7 @@ mod tests {
             args.contains("mcp add") && args.contains("--scope user"),
             "{r:?} {args}"
         );
+        assert!(args.contains("mcp --profile all"), "{args}");
     }
 
     #[test]
@@ -977,9 +1005,34 @@ mod tests {
         let r = row(&e, Client::Cursor);
         assert_eq!(
             r.state_label(),
-            "Connected (agent writes on, trusts project)"
+            "Connected (core tools only, agent writes on, trusts project)"
         );
         assert!(r.can_disconnect(false));
+    }
+
+    /// An entry without `--profile validation|all` (beta.5 and older, or `--profile core`)
+    /// serves no validation tools, and the state says so.
+    #[test]
+    fn the_core_profile_shows_in_the_state() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join(".cursor")).unwrap();
+        let e = env(home.path(), Some(PathBuf::from("/opt/rigel")));
+        for (args, label) in [
+            (r#"["mcp"]"#, "Connected (core tools only)"),
+            (
+                r#"["mcp","--profile","core"]"#,
+                "Connected (core tools only)",
+            ),
+            (r#"["mcp","--profile","validation"]"#, "Connected"),
+            (r#"["mcp","--profile","all"]"#, "Connected"),
+        ] {
+            std::fs::write(
+                home.path().join(".cursor/mcp.json"),
+                format!(r#"{{"mcpServers":{{"rigel":{{"command":"/x/rigel","args":{args}}}}}}}"#),
+            )
+            .unwrap();
+            assert_eq!(row(&e, Client::Cursor).state_label(), label, "{args}");
+        }
     }
 
     #[test]
@@ -988,7 +1041,7 @@ mod tests {
         let e = env(home.path(), Some(PathBuf::from("/opt/rigel")));
         let c = connect(&e, Client::Claude).unwrap_err();
         assert!(c.contains("`claude` command wasn't found"), "{c}");
-        assert!(c.contains("rigel mcp install --client claude --scope user --write"));
+        assert!(c.contains("rigel mcp install --client claude --scope user --write --profile all"));
         let d = disconnect(&e, Client::Claude).unwrap_err();
         assert!(d.contains("rigel mcp uninstall --client claude --scope user --write"));
         assert!(!home.path().join(".claude.json").exists());

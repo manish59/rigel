@@ -49,6 +49,13 @@ Three related gaps surfaced in practice:
    - **Migration:** Existing CLI configs that invoke bare `rigel mcp` now receive `core`;
      validation and agent-parity setups pass `--profile validation` (or `--profile all`, or set
      `RIGEL_MCP_PROFILE=validation`).
+   - **Guided setups register `all`:** the desktop app's Connect button and the install
+     scripts' "Connect Rigel?" step write `rigel mcp --profile all`, so an assistant connected
+     the easy way can run everything the app can (validation included). The scripts pass the
+     flag only when the installed release knows it. An entry without `validation` or `all`
+     shows as "Connected (core tools only)" in the app. The validation guide's install
+     commands pass `--profile validation`. `core` stays the default of bare `rigel mcp` for
+     hand-written configs.
 
 2. **`verify_change` (in `core`):**
    - Maps changed file paths or endpoint/table/topic keywords (`paths`) against saved request
