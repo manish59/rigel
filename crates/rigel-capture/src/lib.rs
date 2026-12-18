@@ -30,7 +30,8 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 pub use flow_export::{
-    ExportOptions, ExportedFlow, ExportedStep, RecordedExchange, exchanges_to_flow, write_flow,
+    ExportOptions, ExportedFlow, ExportedStep, RecordedExchange, WriteOptions, exchanges_to_flow,
+    sync_environment_vars, write_flow, write_flow_with_options,
 };
 pub use http::{HttpConfig, WebhookRoute, serve_http};
 pub use model::{Attachment, Channel, Item, Mail, Mailbox, Payload, Sms, Webhook};

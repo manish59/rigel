@@ -1,14 +1,16 @@
 //! `rigel record`: record local HTTP traffic through a loopback proxy and export a
-//! clean, secret-redacted, chained Rigel flow folder (`folder.toml` + numbered `*.req.toml`).
+//! clean, best-effort secret-redacted, chained Rigel flow folder (`folder.toml` + numbered
+//! `*.req.toml`).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use rigel_capture::flow_export::{
-    ExportOptions, ExportedFlow, RecordedExchange, exchanges_to_flow, write_flow,
+    ExportOptions, ExportedFlow, RecordedExchange, WriteOptions, exchanges_to_flow,
+    sync_environment_vars, write_flow_with_options,
 };
 use rigel_capture::proxy::{Entry, Kind, Proxy};
 use serde::Serialize;
@@ -25,12 +27,20 @@ pub struct RecordArgs {
     #[arg(long, value_name = "PORT", default_value_t = 8888)]
     pub port: u16,
     /// Only record requests whose host matches this glob (e.g. `api.example.com`,
-    /// `*.example.com`, `127.0.0.1`). Repeatable.
+    /// `*.example.com`, `127.0.0.1`, `[::1]`). Repeatable.
     #[arg(long = "host", value_name = "GLOB")]
     pub hosts: Vec<String>,
     /// Stop recording automatically once this many HTTP exchanges complete.
     #[arg(long, value_name = "N")]
     pub max: Option<usize>,
+    /// Overwrite an existing non-empty `--out` directory (cleaning stale `*.req.toml` files).
+    #[arg(long)]
+    pub force: bool,
+    /// Merge `base_url` and empty `secret = true` variable stubs into this environment
+    /// (`environments/<NAME>.toml` in the enclosing Rigel project) without overwriting
+    /// existing values.
+    #[arg(long, value_name = "NAME")]
+    pub env: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -39,17 +49,46 @@ struct RecordOutput {
     proxy: String,
     exchanges: usize,
     files: Vec<String>,
-    env_vars: std::collections::BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    env_file: Option<String>,
+    env_vars: BTreeMap<String, String>,
     secret_vars: Vec<String>,
 }
 
 struct CaptureOutcome {
     exchanges: Vec<RecordedExchange>,
     skipped_tunnels: usize,
+    ring_evicted: bool,
+}
+
+/// Validate `--out` before starting the proxy so we never fail only after recording.
+fn check_out_dir(out: &Path, force: bool) -> Result<()> {
+    if !out.exists() {
+        return Ok(());
+    }
+    if !out.is_dir() {
+        bail!(
+            "output path {} exists and is not a directory",
+            out.display()
+        );
+    }
+    let non_empty = std::fs::read_dir(out)
+        .with_context(|| format!("reading {}", out.display()))?
+        .next()
+        .is_some();
+    if non_empty && !force {
+        bail!(
+            "output directory {} already exists and is not empty; pass --force to overwrite",
+            out.display()
+        );
+    }
+    Ok(())
 }
 
 /// Run `rigel record`.
 pub async fn run(args: RecordArgs, json: bool) -> Result<bool> {
+    check_out_dir(&args.out, args.force)?;
+
     let bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), args.port);
     let proxy = Proxy::start(bind, vec![], false)
         .await
@@ -58,7 +97,8 @@ pub async fn run(args: RecordArgs, json: bool) -> Result<bool> {
 
     if !json {
         eprintln!("Recording HTTP traffic on {proxy_url}");
-        eprintln!("  export HTTP_PROXY={proxy_url}");
+        eprintln!("  export http_proxy={proxy_url} HTTP_PROXY={proxy_url}");
+        eprintln!("  # or: curl -x {proxy_url} http://...");
         if !args.hosts.is_empty() {
             eprintln!("  host filter: {}", args.hosts.join(", "));
         }
@@ -79,6 +119,13 @@ pub async fn run(args: RecordArgs, json: bool) -> Result<bool> {
     let outcome = collect_exchanges(&proxy, &args.hosts, args.max, stop, !json).await;
 
     let mut warnings = Vec::new();
+    if outcome.ring_evicted {
+        let msg = "some exchanges may have been evicted from the proxy's 2,000-entry ring buffer before they completed";
+        if !json {
+            eprintln!("warning: {msg}");
+        }
+        warnings.push(msg.to_owned());
+    }
     if outcome.skipped_tunnels > 0 {
         let msg = format!(
             "skipped {} HTTPS CONNECT tunnel(s): `rigel record` inspects plain HTTP only (no MITM CA); point your app at a local HTTP endpoint to record bodies",
@@ -100,7 +147,8 @@ pub async fn run(args: RecordArgs, json: bool) -> Result<bool> {
                     proxy: proxy_url,
                     exchanges: 0,
                     files: Vec::new(),
-                    env_vars: Default::default(),
+                    env_file: None,
+                    env_vars: BTreeMap::new(),
                     secret_vars: Vec::new(),
                 },
                 &warnings,
@@ -111,7 +159,21 @@ pub async fn run(args: RecordArgs, json: bool) -> Result<bool> {
         return Ok(true);
     }
 
-    let (flow, written) = export_and_write(&args.out, &outcome.exchanges)?;
+    let (flow, written) = export_and_write(&args.out, &outcome.exchanges, args.force)?;
+    for w in &flow.warnings {
+        if !json {
+            eprintln!("warning: {w}");
+        }
+        warnings.push(w.clone());
+    }
+
+    let env_file = match args.env.as_deref() {
+        Some(env_name) => {
+            let path = sync_environment_vars(&args.out, env_name, &flow)?;
+            Some(path)
+        }
+        None => None,
+    };
 
     if json {
         json_out::emit(
@@ -122,6 +184,7 @@ pub async fn run(args: RecordArgs, json: bool) -> Result<bool> {
                 proxy: proxy_url,
                 exchanges: outcome.exchanges.len(),
                 files: written.iter().map(|p| p.display().to_string()).collect(),
+                env_file: env_file.as_ref().map(|p| p.display().to_string()),
                 env_vars: flow.env_vars,
                 secret_vars: flow.secret_vars.into_iter().collect(),
             },
@@ -136,6 +199,9 @@ pub async fn run(args: RecordArgs, json: bool) -> Result<bool> {
         for path in &written {
             println!("  wrote {}", path.display());
         }
+        if let Some(ref p) = env_file {
+            println!("  updated environment {}", p.display());
+        }
         if !flow.env_vars.is_empty() {
             println!("\nEnvironment variables:");
             for (k, v) in &flow.env_vars {
@@ -148,14 +214,23 @@ pub async fn run(args: RecordArgs, json: bool) -> Result<bool> {
                 println!("  {{{{{var}}}}}");
             }
         }
+        if env_file.is_none() && (!flow.env_vars.is_empty() || !flow.secret_vars.is_empty()) {
+            println!(
+                "\nTip: declare the variables above in your environment (or pass `--env local`) before running `rigel validate`."
+            );
+        }
+        println!(
+            "Note: secret redaction is best-effort; review generated `.req.toml` files before committing."
+        );
     }
 
     Ok(true)
 }
 
 fn export_and_write(
-    out: &std::path::Path,
+    out: &Path,
     exchanges: &[RecordedExchange],
+    force: bool,
 ) -> Result<(ExportedFlow, Vec<PathBuf>)> {
     let folder_name = out
         .file_name()
@@ -167,7 +242,7 @@ fn export_and_write(
         ..ExportOptions::default()
     };
     let flow = exchanges_to_flow(exchanges, &opts);
-    let written = write_flow(out, &flow)
+    let written = write_flow_with_options(out, &flow, &WriteOptions { force })
         .with_context(|| format!("writing recorded flow to {}", out.display()))?;
     Ok((flow, written))
 }
@@ -186,25 +261,37 @@ where
         return CaptureOutcome {
             exchanges: Vec::new(),
             skipped_tunnels: 0,
+            ring_evicted: false,
         };
     }
 
     let mut rx = proxy.state.subscribe();
-    let mut seen_http: HashSet<u64> = HashSet::new();
+    let mut captured: BTreeMap<u64, RecordedExchange> = BTreeMap::new();
     let mut seen_tunnels: HashSet<u64> = HashSet::new();
-    let mut count = 0usize;
+    let mut max_seen_id: u64 = 0;
+    let mut ring_evicted = false;
 
     tokio::pin!(stop);
 
     loop {
+        let snapshot = proxy.state.entries();
+        if let Some(first) = snapshot.first()
+            && first.id > 1
+            && first.id > max_seen_id + 1
+        {
+            ring_evicted = true;
+        }
+        if let Some(last) = snapshot.last() {
+            max_seen_id = max_seen_id.max(last.id);
+        }
+
         let reached = scan_entries(
-            &proxy.state.entries(),
+            &snapshot,
             hosts,
             max,
             progress,
-            &mut seen_http,
+            &mut captured,
             &mut seen_tunnels,
-            &mut count,
         );
         if reached {
             break;
@@ -218,34 +305,32 @@ where
         }
     }
 
-    // Final snapshot in start order, filtered and capped to `max`.
-    let entries = proxy.state.entries();
-    let mut exchanges = Vec::new();
-    let mut skipped_tunnels = 0usize;
-    for entry in &entries {
-        if entry.pending {
-            continue;
-        }
-        if entry.kind == Kind::Tunnel {
-            if host_allowed(hosts, &entry.host) {
-                skipped_tunnels += 1;
-            }
-            continue;
-        }
-        if !host_allowed(hosts, &entry.host) {
-            continue;
-        }
-        if let Some(ex) = RecordedExchange::from_proxy_entry(entry) {
-            exchanges.push(ex);
-            if max.is_some_and(|limit| exchanges.len() >= limit) {
-                break;
-            }
-        }
+    // Final drain to pick up any exchanges that completed right as stop fired.
+    let final_snapshot = proxy.state.entries();
+    if let Some(first) = final_snapshot.first()
+        && first.id > 1
+        && first.id > max_seen_id + 1
+    {
+        ring_evicted = true;
+    }
+    let _ = scan_entries(
+        &final_snapshot,
+        hosts,
+        max,
+        progress,
+        &mut captured,
+        &mut seen_tunnels,
+    );
+
+    let mut exchanges: Vec<RecordedExchange> = captured.into_values().collect();
+    if let Some(limit) = max {
+        exchanges.truncate(limit);
     }
 
     CaptureOutcome {
         exchanges,
-        skipped_tunnels,
+        skipped_tunnels: seen_tunnels.len(),
+        ring_evicted,
     }
 }
 
@@ -254,9 +339,8 @@ fn scan_entries(
     hosts: &[String],
     max: Option<usize>,
     progress: bool,
-    seen_http: &mut HashSet<u64>,
+    captured: &mut BTreeMap<u64, RecordedExchange>,
     seen_tunnels: &mut HashSet<u64>,
-    count: &mut usize,
 ) -> bool {
     for entry in entries {
         if entry.pending {
@@ -274,15 +358,19 @@ fn scan_entries(
         if !host_allowed(hosts, &entry.host) {
             continue;
         }
-        if seen_http.insert(entry.id) {
-            *count += 1;
+        if captured.contains_key(&entry.id) {
+            continue;
+        }
+        if let Some(ex) = RecordedExchange::from_proxy_entry(entry) {
+            captured.insert(entry.id, ex);
+            let count = captured.len();
             if progress {
                 eprintln!(
                     "  [{count}] {} {} -> {}",
                     entry.method, entry.url, entry.status
                 );
             }
-            if max.is_some_and(|limit| *count >= limit) {
+            if max.is_some_and(|limit| count >= limit) {
                 return true;
             }
         }
@@ -297,16 +385,32 @@ fn host_allowed(patterns: &[String], host: &str) -> bool {
     patterns.iter().any(|p| host_matches_glob(p, host))
 }
 
+/// Strip an optional `:port` suffix from a hostname, handling bracketed IPv6 literals
+/// (`[::1]:8080` -> `::1`, `[::1]` -> `::1`, `::1` -> `::1`, `example.com:8080` -> `example.com`).
+fn normalize_host(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some((inside, _)) = rest.split_once(']') {
+            return inside.to_ascii_lowercase();
+        }
+        return trimmed.to_ascii_lowercase();
+    }
+    // Single colon followed by numeric port means `host:port`; keep IPv6 globs like `fe80:*` intact.
+    if trimmed.matches(':').count() == 1
+        && let Some((host, port)) = trimmed.split_once(':')
+        && !port.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
+    {
+        return host.to_ascii_lowercase();
+    }
+    trimmed.to_ascii_lowercase()
+}
+
 /// Case-insensitive glob match (`*` = any sequence, `?` = single char) on a hostname.
 pub fn host_matches_glob(pattern: &str, host: &str) -> bool {
-    let pat = pattern.trim().to_ascii_lowercase();
-    let host_no_port = host
-        .split(':')
-        .next()
-        .unwrap_or(host)
-        .trim()
-        .to_ascii_lowercase();
-    glob_match(pat.as_bytes(), host_no_port.as_bytes())
+    let pat = normalize_host(pattern);
+    let h = normalize_host(host);
+    glob_match(pat.as_bytes(), h.as_bytes())
 }
 
 fn glob_match(pat: &[u8], text: &[u8]) -> bool {
@@ -353,6 +457,24 @@ mod tests {
         assert!(host_matches_glob("api-?.local", "api-1.local"));
         assert!(!host_matches_glob("api-?.local", "api-12.local"));
         assert!(host_matches_glob("*", "anything.test"));
+        // IPv6 literals with and without brackets/port.
+        assert!(host_matches_glob("[::1]", "[::1]:8080"));
+        assert!(host_matches_glob("::1", "[::1]:8080"));
+        assert!(host_matches_glob("[::1]", "::1"));
+        assert!(host_matches_glob("fe80:*", "[FE80::1]:9000"));
+        assert!(!host_matches_glob("::1", "[::2]:8080"));
+    }
+
+    #[test]
+    fn check_out_dir_refuses_non_empty_without_force() {
+        let dir = tempfile::tempdir().unwrap();
+        let flow = dir.path().join("existing");
+        std::fs::create_dir_all(&flow).unwrap();
+        std::fs::write(flow.join("01-get-a.req.toml"), "name = \"a\"\n").unwrap();
+
+        assert!(check_out_dir(&flow, false).is_err());
+        assert!(check_out_dir(&flow, true).is_ok());
+        assert!(check_out_dir(&dir.path().join("fresh"), false).is_ok());
     }
 
     async fn send_via_proxy(proxy_addr: SocketAddr, raw_req: &str) -> String {
@@ -436,7 +558,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let out_dir = dir.path().join("checkout-flow");
-        let (flow, written) = export_and_write(&out_dir, &exchanges).unwrap();
+        let (flow, written) = export_and_write(&out_dir, &exchanges, false).unwrap();
 
         assert_eq!(written.len(), 3);
         assert!(out_dir.join("folder.toml").is_file());

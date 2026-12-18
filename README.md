@@ -3,8 +3,8 @@
 **AI agents ship features in 10 minutes. Rigel verifies the whole stack.** One native,
 open-source desktop app and CLI to test an application the way it really runs—HTTP, GraphQL,
 gRPC, WebSocket, databases, Kafka, Redis, message brokers, storage, logs, and traces—in a
-single end-to-end flow. Record live traffic into chained, secret-redacted flows with
-`rigel record`, and prove your tests can actually fail with `rigel prove`. Git-native TOML
+single end-to-end flow. Record live HTTP traffic into chained, best-effort secret-redacted
+flows with `rigel record`, and prove your tests can actually fail with `rigel prove`. Git-native TOML
 collections, Postman-compatible scripts, every auth scheme. No forced login, no telemetry (the
 desktop app's only automatic network call is a daily update check, which you can turn off), no
 Electron, no paid edition.
@@ -183,7 +183,7 @@ Reference: [testing guide](docs/testing-guide.md), [CLI](docs/cli.md),
 ```sh
 rigel run <dir> [-e env] [--env-var K=V] [-d data.csv] [-n 3] [--folder Users] [--bail]
                 [-r cli -r junit --report-junit out.xml] [-r json]
-rigel record --out <folder> [--port 8888] [--host <glob>] [--max N]  # proxy traffic -> flow
+rigel record --out <folder> [--port 8888] [--host <glob>] [--max N] [--env local] [--force]
 rigel validate [path]              # static check: TOML, variables, connections, literal secrets
 rigel prove <folder>               # mutation-check that every test in a folder can fail
 rigel import <file> <dir>          # Postman, OpenAPI, HAR, Insomnia, Bruno, cURL
