@@ -10,7 +10,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, FontWeight, Subscription, Window, div};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::layer::deferred;
-use rigel_assure::author::{CrossTestSpec, Expect, MatchSpec, Save, Step};
+use rigel_assure::author::{CrossTestSpec, Expect, MatchSpec, Save, Step, StepParams};
 use serde_json::Value;
 
 use crate::app::AppView;
@@ -306,7 +306,7 @@ pub fn to_step(f: &StepFields) -> Result<Step, String> {
                 .filter(|p| !p.is_empty())
                 .map(str::to_owned)
                 .collect();
-            s.params = (!params.is_empty()).then_some(params);
+            s.params = (!params.is_empty()).then_some(StepParams::Sql(params));
             s.expect_rows = number(f, Field::Rows)?;
         }
         StepKind::Message => {

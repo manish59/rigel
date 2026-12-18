@@ -236,6 +236,7 @@ mod tests {
             actual: String::new(),
             captures: vec![],
             manual: None,
+            published: Default::default(),
         }
     }
 

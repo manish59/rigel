@@ -635,7 +635,6 @@ fn fixtures_are_validated() {
     }
 }
 
-
 /// ADR 0046: a Python script that imports a module the sandbox does not provide, or calls
 /// `open(`, is reported with its file line before anything runs; JavaScript is not scanned.
 #[test]
