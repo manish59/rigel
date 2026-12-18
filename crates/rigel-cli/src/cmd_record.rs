@@ -85,9 +85,36 @@ fn check_out_dir(out: &Path, force: bool) -> Result<()> {
     Ok(())
 }
 
+/// Validate `--env` before starting the proxy so we fail fast if `--out` is outside a project.
+fn check_env_target(out: &Path, env: Option<&str>) -> Result<()> {
+    let Some(env_name) = env else {
+        return Ok(());
+    };
+    if env_name.trim().is_empty() {
+        bail!("--env cannot be empty");
+    }
+    let abs = std::path::absolute(out).unwrap_or_else(|_| out.to_path_buf());
+    let mut probe = abs.as_path();
+    while !probe.exists() {
+        match probe.parent() {
+            Some(p) if !p.as_os_str().is_empty() => probe = p,
+            _ => break,
+        }
+    }
+    if rigel_model::project::find_project(probe).is_none() {
+        bail!(
+            "{} is not inside a Rigel project (no {} above it); run `rigel new project` first or omit `--env`",
+            out.display(),
+            rigel_model::project::PROJECT_FILE
+        );
+    }
+    Ok(())
+}
+
 /// Run `rigel record`.
 pub async fn run(args: RecordArgs, json: bool) -> Result<bool> {
     check_out_dir(&args.out, args.force)?;
+    check_env_target(&args.out, args.env.as_deref())?;
 
     let bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), args.port);
     let proxy = Proxy::start(bind, vec![], false)
@@ -97,6 +124,12 @@ pub async fn run(args: RecordArgs, json: bool) -> Result<bool> {
 
     if !json {
         eprintln!("Recording HTTP traffic on {proxy_url}");
+        #[cfg(windows)]
+        {
+            eprintln!("  PowerShell: $env:HTTP_PROXY=\"{proxy_url}\"");
+            eprintln!("  cmd:        set HTTP_PROXY={proxy_url}");
+        }
+        #[cfg(not(windows))]
         eprintln!("  export http_proxy={proxy_url} HTTP_PROXY={proxy_url}");
         eprintln!("  # or: curl -x {proxy_url} http://...");
         if !args.hosts.is_empty() {
