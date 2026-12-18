@@ -8,7 +8,9 @@
 //!
 //! * Authorization code flow with PKCE (`S256`, `plain`); implicit only when enabled.
 //! * Token grants: `authorization_code`, `refresh_token`, `client_credentials`,
-//!   and `password` only when enabled.
+//!   the JWT bearer grant (RFC 7523), and `password` only when enabled.
+//! * Client authentication: `client_secret_basic`, `client_secret_post`, and
+//!   `private_key_jwt` for clients that register a certificate or public key.
 //! * Discovery, JWKS (RS256, one key per project kept outside the project),
 //!   UserInfo, revocation, introspection and RP-initiated logout.
 //! * A local login page that lists the project's test users and a "deny consent" button.
@@ -18,6 +20,7 @@
 //! Test users and clients come from `services/oidc.toml` in the project. That file
 //! holds no secret of a real provider; the fixed dev client secret is labelled as such.
 
+pub mod assertion;
 pub mod keys;
 mod page;
 pub mod presets;
@@ -39,6 +42,10 @@ pub use server::serve_oidc;
 /// Default address of the fake identity provider.
 pub const DEFAULT_OIDC: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 4030);
+/// `client_assertion_type` of a signed client assertion (RFC 7523 §2.2).
+pub const CLIENT_ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
+/// `grant_type` of the JWT bearer grant (RFC 7523 §2.1).
+pub const JWT_BEARER_GRANT: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 /// The fixed client secret of the default dev client. Not a real credential.
 pub const DEV_CLIENT_SECRET: &str = "rigel-dev-secret";
 /// The default dev client id.
@@ -74,6 +81,13 @@ redirect_uris = []
 post_logout_redirect_uris = []
 # public = true for SPAs and mobile apps (no secret; PKCE required).
 public = false
+# private_key_jwt / JWT bearer grant (RFC 7523): the client's certificate or public
+# key (PEM, never the private key). A client with a public_key needs no secret.
+# public_key = """
+# -----BEGIN CERTIFICATE-----
+# ...
+# -----END CERTIFICATE-----
+# """
 
 [[users]]
 id = "alice"
@@ -148,6 +162,10 @@ pub struct ClientCfg {
     /// A public client (no secret; PKCE required).
     #[serde(default)]
     pub public: bool,
+    /// PEM certificate or public key (never a private key) for `private_key_jwt` client
+    /// authentication and the JWT bearer grant (ADR 0044).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_key: Option<String>,
 }
 
 /// A test user.
@@ -253,9 +271,14 @@ impl OidcConfig {
             if c.id.trim().is_empty() {
                 return Err("a client has an empty id".into());
             }
-            if !c.public && c.secret.as_deref().is_none_or(str::is_empty) {
+            if let Some(pem) = &c.public_key {
+                assertion::ClientKey::from_pem(pem)
+                    .map_err(|e| format!("client {:?}: {e}", c.id))?;
+            }
+            if !c.public && c.secret.as_deref().is_none_or(str::is_empty) && c.public_key.is_none()
+            {
                 return Err(format!(
-                    "client {:?} needs a dev secret, or `public = true`",
+                    "client {:?} needs a dev secret, a public_key, or `public = true`",
                     c.id
                 ));
             }
@@ -513,6 +536,8 @@ struct State {
     refresh: HashMap<String, Grant>,
     faults: Vec<Fault>,
     logins: u64,
+    /// `jti` of accepted assertions (single use), with their `exp`.
+    jtis: HashMap<String, u64>,
 }
 
 /// What to start: address, users and the signing key.
@@ -687,7 +712,12 @@ impl Idp {
             return None;
         }
         let ep = preset.endpoints();
-        let mut grants = vec!["authorization_code", "refresh_token", "client_credentials"];
+        let mut grants = vec![
+            "authorization_code",
+            "refresh_token",
+            "client_credentials",
+            JWT_BEARER_GRANT,
+        ];
         if self.cfg.settings.allow_password_grant {
             grants.push("password");
         }
@@ -707,7 +737,8 @@ impl Idp {
             "subject_types_supported": ["public"],
             "id_token_signing_alg_values_supported": ["RS256"],
             "scopes_supported": ["openid", "email", "profile", "offline_access"],
-            "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post", "none"],
+            "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post", "private_key_jwt", "none"],
+            "token_endpoint_auth_signing_alg_values_supported": ["RS256", "PS256", "ES256"],
             "code_challenge_methods_supported": ["S256", "plain"],
             "claims_supported": ["sub", "iss", "aud", "exp", "iat", "nonce", "email", "email_verified", "name", "given_name", "family_name", "picture", "locale"],
         });
@@ -790,6 +821,56 @@ impl Idp {
                 "client authentication failed (wrong or missing client_secret)",
             )),
         }
+    }
+
+    /// Verify a signed assertion (client authentication when `client_auth`, else the JWT
+    /// bearer grant): its issuer is a registered client with a `public_key`, the signature,
+    /// audience (token endpoint or issuer), lifetime and a single-use `jti`.
+    fn check_assertion(
+        &self,
+        preset: Preset,
+        jwt: &str,
+        client_auth: bool,
+    ) -> Result<(ClientCfg, Value), OAuthError> {
+        let (status, code) = if client_auth {
+            (401, "invalid_client")
+        } else {
+            (400, "invalid_grant")
+        };
+        let err = |d: String| OAuthError::new(status, code, d);
+        let (_, claims) = assertion::peek(jwt).ok_or_else(|| err("unreadable assertion".into()))?;
+        let iss = claims
+            .get("iss")
+            .and_then(Value::as_str)
+            .ok_or_else(|| err("the assertion has no iss".into()))?;
+        let client = self
+            .cfg
+            .client(iss)
+            .ok_or_else(|| err(format!("unknown client {iss:?} (assertion iss)")))?;
+        let pem = client.public_key.as_deref().ok_or_else(|| {
+            err(format!(
+                "client {iss:?} has no public_key in services/oidc.toml"
+            ))
+        })?;
+        let key = assertion::ClientKey::from_pem(pem).map_err(err)?;
+        let accepted = [self.url(&preset.endpoints().token), self.issuer(preset)];
+        let claims = assertion::verify(jwt, &key, &accepted, now()).map_err(err)?;
+        if client_auth && claims.get("sub").and_then(Value::as_str) != Some(iss) {
+            return Err(err("a client assertion needs sub = iss = client_id".into()));
+        }
+        let jti = claims
+            .get("jti")
+            .and_then(Value::as_str)
+            .ok_or_else(|| err("the assertion has no jti".into()))?
+            .to_owned();
+        let exp = claims.get("exp").and_then(Value::as_u64).unwrap_or(0);
+        let mut st = self.st();
+        bound(&mut st.jtis, |e| *e);
+        if st.jtis.contains_key(&jti) {
+            return Err(err("the assertion was already used (jti replay)".into()));
+        }
+        st.jtis.insert(jti, exp);
+        Ok((client.clone(), claims))
     }
 
     /// Create an authorization code for `user`.
@@ -1058,7 +1139,38 @@ impl Idp {
         let grant_type = f("grant_type")
             .or((preset == Preset::Github).then_some("authorization_code"))
             .ok_or_else(|| OAuthError::new(400, "invalid_request", "grant_type is missing"))?;
-        let client = self.authenticate(cid, secret)?;
+        // RFC 7523: a signed client assertion, or (JWT bearer grant without other client
+        // credentials) the grant's own assertion, identifies the client.
+        let mut grant_claims: Option<Value> = None;
+        let client = if let Some(t) = f("client_assertion_type") {
+            if t != CLIENT_ASSERTION_TYPE {
+                return Err(OAuthError::new(
+                    401,
+                    "invalid_client",
+                    format!("client_assertion_type {t:?} is not supported"),
+                ));
+            }
+            let a = f("client_assertion").ok_or_else(|| {
+                OAuthError::new(401, "invalid_client", "client_assertion is missing")
+            })?;
+            let (c, _) = self.check_assertion(preset, a, true)?;
+            if cid.is_some_and(|id| id != c.id) {
+                return Err(OAuthError::new(
+                    401,
+                    "invalid_client",
+                    "client_id does not match the client assertion",
+                ));
+            }
+            c
+        } else if grant_type == JWT_BEARER_GRANT && cid.is_none() {
+            let a = f("assertion")
+                .ok_or_else(|| OAuthError::new(400, "invalid_request", "assertion is missing"))?;
+            let (c, claims) = self.check_assertion(preset, a, false)?;
+            grant_claims = Some(claims);
+            c
+        } else {
+            self.authenticate(cid, secret)?
+        };
         if !self.take(Stage::TokenEndpoint, &client.id).is_empty() {
             return Err(OAuthError::new(
                 503,
@@ -1207,6 +1319,62 @@ impl Idp {
                         client: client.id,
                         user: Some(u.id.clone()),
                         scope: f("scope").unwrap_or("openid").to_owned(),
+                        nonce: None,
+                        exp: 0,
+                        missing_email: false,
+                    },
+                    f("audience"),
+                    None,
+                )
+            }
+            JWT_BEARER_GRANT => {
+                let claims = match grant_claims {
+                    Some(c) => c,
+                    None => {
+                        let a = f("assertion").ok_or_else(|| {
+                            OAuthError::new(400, "invalid_request", "assertion is missing")
+                        })?;
+                        let (c, claims) = self.check_assertion(preset, a, false)?;
+                        if c.id != client.id {
+                            return Err(OAuthError::new(
+                                400,
+                                "invalid_grant",
+                                "the assertion was issued by another client",
+                            ));
+                        }
+                        claims
+                    }
+                };
+                let sub = claims
+                    .get("sub")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&client.id);
+                // `sub` is the client (a service account) or a test user to act as.
+                let user = if sub == client.id {
+                    None
+                } else {
+                    Some(
+                        self.cfg
+                            .user(sub)
+                            .ok_or_else(|| {
+                                OAuthError::new(400, "invalid_grant", "unknown assertion sub")
+                            })?
+                            .id
+                            .clone(),
+                    )
+                };
+                let scope = claims
+                    .get("scope")
+                    .and_then(Value::as_str)
+                    .or(f("scope"))
+                    .unwrap_or_default()
+                    .to_owned();
+                self.issue(
+                    Grant {
+                        preset,
+                        client: client.id,
+                        user,
+                        scope,
                         nonce: None,
                         exp: 0,
                         missing_email: false,

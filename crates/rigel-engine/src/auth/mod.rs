@@ -62,6 +62,8 @@ pub struct TokenCache {
     inner: Mutex<HashMap<String, (String, Option<Instant>)>>,
     /// One lock per identity, so only one fetch or refresh runs at a time.
     flights: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Who a key-signed token was obtained as (client id, key thumbprint, scope), by key.
+    identities: Mutex<HashMap<String, oauth2::TokenIdentity>>,
 }
 
 /// The token-cache scope of a collection root: tokens fetched for one
@@ -140,6 +142,27 @@ impl TokenCache {
     /// Drop every cached token.
     pub fn clear(&self) {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.identities
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    /// Remember the identity a token under `key` was obtained with (no secrets in it).
+    pub fn put_identity(&self, key: &str, identity: oauth2::TokenIdentity) {
+        self.identities
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.to_owned(), identity);
+    }
+
+    /// The identity recorded for `key`, if any.
+    pub fn identity(&self, key: &str) -> Option<oauth2::TokenIdentity> {
+        self.identities
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .cloned()
     }
 
     /// Drop the access tokens of one identity (`TokenInfo::base`) but keep its
@@ -219,7 +242,12 @@ pub fn resolve(auth: &Auth, vars: &VariableScopes) -> Auth {
         return auth.clone();
     };
     walk(&mut v, vars);
-    serde_json::from_value(v).unwrap_or_else(|_| auth.clone())
+    let mut out: Auth = serde_json::from_value(v).unwrap_or_else(|_| auth.clone());
+    // A signing key named by `client_key_var` is read from its secret (ADR 0044).
+    if let Auth::OAuth2(c) = &mut out {
+        oauth2::oauth2_assertion::resolve_key(c, vars);
+    }
+    out
 }
 
 /// Called on every prepared request just before it is sent.

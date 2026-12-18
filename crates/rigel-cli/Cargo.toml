@@ -15,9 +15,11 @@ path = "src/main.rs"
 
 [features]
 # Python is on by default (user decision 2026-12-02); `--no-default-features` gives a lean build.
-default = ["python"]
+default = ["python", "pdf"]
 # Sandboxed Python scripts and `*_test.py` files (adds ~15.7 MB to the release binary).
 python = ["rigel-script/python"]
+# PDF evidence reports with Typst and the bundled fonts (`rigel protocol report`, ADR 0045).
+pdf = ["rigel-assure/pdf"]
 
 [dependencies]
 rigel-model.workspace = true

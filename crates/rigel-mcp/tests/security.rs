@@ -122,12 +122,12 @@ async fn h2_oauth_token_url_cannot_be_steered_by_vars() {
         .mount(&evil)
         .await;
     let mut r = Request::new("OAuth", "GET", "{{base_url}}/small");
-    r.auth = Auth::OAuth2(OAuth2Auth {
+    r.auth = Auth::OAuth2(Box::new(OAuth2Auth {
         token_url: "{{auth_base}}/token".into(),
         client_id: "cid".into(),
         client_secret: "CLIENT-SECRET-literal-777".into(),
         ..Default::default()
-    });
+    }));
     save_request(&f.root.join("oauth.req.toml"), &r).unwrap();
     f.write_policy("allowed_hosts = [\"127.0.0.1\"]\n");
     let mut s = f.connect(no()).await;
@@ -552,12 +552,12 @@ async fn l4_describe_masks_literal_secrets_in_params_url_and_body() {
     r.body = rigel_model::Body::Json {
         text: "{\"client_secret\": \"BODYSECRET3\", \"name\": \"ok\"}".into(),
     };
-    r.auth = Auth::OAuth2(OAuth2Auth {
+    r.auth = Auth::OAuth2(Box::new(OAuth2Auth {
         token_url: "https://t.example/token".into(),
         client_id: "cid".into(),
         extra_params: vec![KeyValue::new("client_assertion", "ASSERTSECRET4")],
         ..Default::default()
-    });
+    }));
     save_request(&f.root.join("lit.req.toml"), &r).unwrap();
     let mut s = f.connect(no()).await;
     let (t, _) = s
@@ -644,12 +644,12 @@ fn add_dev_var(f: &Fixture, key: &str, value: &str) {
 /// A saved OAuth 2.0 request whose token endpoint comes from `{{idp_url}}`.
 fn save_oauth(f: &Fixture, idp: &MockServer) {
     let mut r = Request::new("OAuth", "GET", "{{base_url}}/small");
-    r.auth = Auth::OAuth2(OAuth2Auth {
+    r.auth = Auth::OAuth2(Box::new(OAuth2Auth {
         token_url: "{{idp_url}}/token".into(),
         client_id: "cid".into(),
         client_secret: "CLIENT-SECRET-literal-777".into(),
         ..Default::default()
-    });
+    }));
     std::fs::create_dir_all(f.root.join("sso")).unwrap();
     save_request(&f.root.join("sso/oauth.req.toml"), &r).unwrap();
     add_dev_var(f, "idp_url", &idp.uri());

@@ -12,13 +12,15 @@ rust-version.workspace = true
 [dependencies]
 rigel-model.workspace = true
 rigel-engine.workspace = true
+rigel-db.workspace = true
+rigel-script.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 toml.workspace = true
 url.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-rigel-script.workspace = true
 wiremock.workspace = true
 tokio.workspace = true
 tempfile.workspace = true

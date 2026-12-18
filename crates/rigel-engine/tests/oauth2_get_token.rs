@@ -73,7 +73,7 @@ fn collection(root: &Path, grant: OAuth2Grant) -> (Collection, Request) {
             name: "OAuth".into(),
             format: 1,
             description: None,
-            auth: Auth::OAuth2(OAuth2Auth {
+            auth: Auth::OAuth2(Box::new(OAuth2Auth {
                 grant,
                 token_url: "{{base}}/token".into(),
                 auth_url: Some("{{base}}/authorize".into()),
@@ -81,7 +81,7 @@ fn collection(root: &Path, grant: OAuth2Grant) -> (Collection, Request) {
                 client_secret: "secret".into(),
                 scope: Some("read".into()),
                 ..Default::default()
-            }),
+            })),
             scripts: Scripts::default(),
         },
     )

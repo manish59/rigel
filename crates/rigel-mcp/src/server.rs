@@ -29,7 +29,7 @@ use crate::audit::{Audit, AuditEntry, now_ms};
 use crate::authoring;
 use crate::guide;
 use crate::policy::{Decision, EffectivePolicy, Origin, RateLimiter, default_advisory};
-use crate::protocol::{AgentProtocolPolicy, load_governance};
+use crate::protocol::{AgentProtocolPolicy, governed, load_governance};
 use crate::redact::{Redactor, is_sensitive_header};
 use crate::shape;
 use crate::validation;
@@ -82,6 +82,10 @@ pub struct McpConfig {
     /// The folder `create_project` may create a project in, or inside (the directory the
     /// server was started in). `None` disables `create_project`.
     pub create_root: Option<PathBuf>,
+    /// `create_root` is the user's home folder: `create_project` needs a `dir` naming a new
+    /// folder below it and the user's confirmation in the client (MCP elicitation), and never
+    /// creates the project at the home folder itself (ADR 0048).
+    pub create_in_home: bool,
     /// A project that exists but has no collection yet (the server starts anyway; tools that
     /// need a collection say how to add one). `None` when collections are served or when
     /// there is no project at all.
@@ -114,6 +118,7 @@ impl McpConfig {
             max_cache_bytes: 512 * 1024 * 1024,
             trusted_roots: Vec::new(),
             create_root: None,
+            create_in_home: false,
             project_root: None,
             allow_agent_writes: false,
         }
@@ -164,6 +169,8 @@ struct Inner {
     /// Places each served collection used when the session started: HTTP origins (the hosts a
     /// send may go to besides `allowed_hosts`) and connection endpoints, kept apart.
     baseline: BTreeMap<PathBuf, SessionHosts>,
+    /// Fixtures `start_fixtures` started for this session (ADR 0048).
+    fixtures: crate::fixtures::SessionFixtures,
 }
 
 /// The places a collection used when the session started, kept apart by kind so a database
@@ -423,7 +430,9 @@ pub struct SetEnvVarArgs {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct CreateProjectArgs {
     /// Folder for the project: the folder the server was started in (default) or a folder
-    /// inside it, e.g. `qa`. Never outside it.
+    /// inside it, e.g. `qa`. Never outside it. When the server was started in the home folder,
+    /// `dir` is required (a relative path such as `work/orders-validation`, no `..`, no hidden
+    /// folders) and the user confirms in the client before anything is written.
     pub dir: Option<String>,
     /// Project name (default: the folder name).
     pub name: Option<String>,
@@ -432,6 +441,16 @@ pub struct CreateProjectArgs {
     pub base_url: Option<String>,
     /// Name of the first, empty collection (default `tests`).
     pub collection: Option<String>,
+}
+
+/// Arguments for `start_fixtures`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct FixturesArgs {
+    /// Collection (as for create_item).
+    pub collection: Option<String>,
+    /// Folder whose `[[fixtures]]` start (with those of the folders above and below it);
+    /// omit for every fixture of the collection.
+    pub folder: Option<String>,
 }
 
 /// Arguments for `validation_guide`.
@@ -588,6 +607,22 @@ pub struct VerifyEvidenceArgs {
     pub evidence: String,
 }
 
+/// Arguments for `render_report`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct RenderReportArgs {
+    /// Collection of the project (as for create_item).
+    pub collection: Option<String>,
+    /// Evidence folder, relative to the project root (as returned by run_protocol) or absolute
+    /// inside the project.
+    pub evidence: String,
+    /// A Typst template under the project's `reports/` folder (`reports/<name>.typ`); omit
+    /// for the built-in report.
+    pub template: Option<String>,
+    /// Write PDF/A-2b (archival).
+    #[serde(default)]
+    pub pdfa: bool,
+}
+
 /// Human confirmation prompt shape.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Approval {
@@ -613,6 +648,8 @@ fn note_decision(call: &mut Call, step: &str) {
 struct HopRules<'a> {
     /// One-off request: the origins the project used when the session started.
     baseline: Option<&'a [Origin]>,
+    /// The project's governance policy, judging every hop (RIGEL-AUDIT-101).
+    governance: Option<&'a rigel_policy::PolicyGuard>,
 }
 
 /// Everything `send_one` needs to send one request.
@@ -1362,6 +1399,7 @@ impl RigelMcp {
             .collect();
         let inner = Inner {
             baseline,
+            fixtures: Default::default(),
             collections: std::sync::RwLock::new(cfg.collections.clone()),
             http: HttpClient::new(Some(cfg.request_timeout)),
             tokens: TokenCache::default(),
@@ -1444,6 +1482,15 @@ impl RigelMcp {
         tokio::task::spawn_blocking(move || load_collection(&root).map_err(|e| fs_error_text(&e)))
             .await
             .map_err(|e| e.to_string())?
+    }
+
+    /// The governance policy of `root`: `RIGEL_POLICY` and a trusted `.rigel/policy.toml`.
+    async fn governance(&self, root: &Path) -> Result<Option<Arc<rigel_policy::Policy>>, String> {
+        let r = root.to_path_buf();
+        Ok(tokio::task::spawn_blocking(move || load_governance(&r))
+            .await
+            .map_err(|e| e.to_string())??
+            .map(Arc::new))
     }
 
     async fn policy(&self, root: &Path) -> Result<EffectivePolicy, String> {
@@ -2093,7 +2140,7 @@ impl RigelMcp {
 
     /// Generate a cross-service test folder.
     #[tool(
-        description = "Create a cross-service test as a folder of numbered items with Python test scripts: steps of type http (method, url, headers, json, expect_status), db (connection, sql with $1/?/@P1 placeholders, params, expect_rows), message (source like kafka:order-events, connection, match {key, body_contains, json_path, equals}, timeout_ms) and redis (connection, key). With `validation` it is written into every step (any failing step fails the requirement). Each step may `expect` [{path, equals | not_equals | equals_var | not_equals_var | contains | exists}] and `save` [{var, path}] values that later steps use as {{var}}. Returns the paths and any problems; the user sees the files in the Rigel app and runs them."
+        description = "Create a cross-service test as a folder of numbered items with Python test scripts: steps of type http (method, url, headers, params [{key, value}] as query parameters, auth as the item [auth] object e.g. {\"type\": \"bearer\", \"token\": \"{{api_token}}\"}, json, expect_status), db (connection, sql with $1/?/@P1 placeholders, params, expect_rows), message (source like kafka:order-events, connection, match {key, body_contains, json_path, equals}, timeout_ms) and redis (connection, key). With `validation` it is written into every step (any failing step fails the requirement). Each step may `expect` [{path, equals | not_equals | equals_var | not_equals_var | contains | exists}] and `save` [{var, path}] values that later steps use as {{var}}. Every step is validated like create_item: literal secrets in headers, params or auth refuse the write. Returns the paths and any problems; the user sees the files in the Rigel app and runs them."
     )]
     async fn create_cross_test(
         &self,
@@ -2109,7 +2156,7 @@ impl RigelMcp {
 
     /// `rigel validate` over MCP.
     #[tool(
-        description = "Validate the project (or one file/folder of it): every problem with file, line, code and a fix hint (TOML errors, unknown keys, missing connections, {{var}} in SQL, params count, script lang, variables no environment defines, literal secrets). Values are never quoted."
+        description = "Validate the project (or one file/folder of it): every problem with file, line, code and a fix hint (TOML errors, unknown keys, missing connections, {{var}} in SQL, params count, script lang, variables no environment defines, literal secrets, folder [[fixtures]]). Values are never quoted. `overrides` lists every reviewed not-secret.toml entry (written by a person, never by an agent)."
     )]
     async fn validate(
         &self,
@@ -2445,9 +2492,29 @@ impl RigelMcp {
         self.finish(&peer, started, call, r).await
     }
 
+    /// Render a PDF report of an evidence folder (ADR 0045).
+    #[tool(
+        description = "Render a PDF report of an evidence folder with the built-in template or a project template (reports/<name>.typ, Typst; read validation_guide for the template inputs) and add it to the folder: report.pdf or report-<template>.pdf. It goes through the folder's change history like a manual-step signature (refused when the folder fails verification) and never changes a result. Typst errors come back with file:line:column. Returns the file name, its sha256 and the folder's new fingerprint."
+    )]
+    async fn render_report(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<RenderReportArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let mut call = Call::new("render_report");
+        call.request = Some(a.evidence.clone());
+        let r = self
+            .on_project(&mut call, a.collection.as_deref(), move |p| {
+                crate::report::render_report(p, &a.evidence, a.template.as_deref(), a.pdfa)
+            })
+            .await;
+        self.finish(&peer, started, call, r).await
+    }
+
     /// Create the project (project-less start).
     #[tool(
-        description = "Create a Rigel project (rigel-project.toml, a `local` environment, .gitignore, AGENTS.md) and a first empty collection in the folder this server was started in, or in a folder inside it (`dir`). Only available while there is no project; refuses when one exists and never writes outside the starting folder. The session switches to the new project at once: no restart. The new project is not trusted to run scripts (run_protocol needs the user to start the server with --trust-project)."
+        description = "Create a Rigel project (rigel-project.toml, a `local` environment, .gitignore, AGENTS.md) and a first empty collection in the folder this server was started in, or in a folder inside it (`dir`). Only available while there is no project; refuses when one exists and never writes outside the starting folder. Started in the home folder: give `dir` (a relative folder below it, no `..`, not hidden); the user is asked to confirm in the chat first, and a project at the home folder itself or a filesystem root is always refused. The session switches to the new project at once: no restart. The new project is not trusted to run scripts (run_protocol needs the user to start the server with --trust-project)."
     )]
     async fn create_project(
         &self,
@@ -2527,6 +2594,57 @@ impl RigelMcp {
         self.finish(&peer, started, call, r).await
     }
 
+    /// Start the folder fixtures for the session.
+    #[tool(
+        description = "Start the `[[fixtures]]` of a folder (and of the folders above and below it), or of the whole collection: Rigel's own test services only, `rigel mock` serving saved examples or an OpenAPI file and `rigel services` (mail, sms, webhooks, oidc), on loopback. Trusted projects only. They stay up for the session: runs of those folders reset them instead of starting their own. Runs start and stop fixtures by themselves, so call this only to explore against them (run_request). Returns what runs and the run values (rigel_mock_base, ...)."
+    )]
+    async fn start_fixtures(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<FixturesArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let mut call = Call::new("start_fixtures");
+        call.request = a.folder.clone();
+        let r = async {
+            let root = self.resolve_root(a.collection.as_deref())?;
+            let trust = self.inner.cfg.trust_for(&root);
+            let out = self
+                .inner
+                .fixtures
+                .start(&root, a.folder.as_deref(), trust)
+                .await;
+            if out.is_err() && trust != Trust::Full {
+                call.decision = "deny: project not trusted".into();
+            }
+            out
+        }
+        .await;
+        self.finish(&peer, started, call, r).await
+    }
+
+    /// Reset the session's fixtures.
+    #[tool(
+        description = "Put the fixtures started with start_fixtures back to a fresh state without restarting them: a mock forgets its calls and its `@N` fault counters (a throttle answers 429 again), services drop what they captured."
+    )]
+    async fn reset_fixtures(&self, peer: Peer<RoleServer>) -> CallToolResult {
+        let started = Instant::now();
+        let call = Call::new("reset_fixtures");
+        let r = self.inner.fixtures.reset().await;
+        self.finish(&peer, started, call, r).await
+    }
+
+    /// Stop the session's fixtures.
+    #[tool(
+        description = "Stop the fixtures started with start_fixtures (they also stop when the session ends)."
+    )]
+    async fn stop_fixtures(&self, peer: Peer<RoleServer>) -> CallToolResult {
+        let started = Instant::now();
+        let call = Call::new("stop_fixtures");
+        let r = self.inner.fixtures.stop().await;
+        self.finish(&peer, started, call, r).await
+    }
+
     /// The validation guide as a tool.
     #[tool(
         description = "Read-only: the validation guide (also the prompt validation_guide and the resource rigel://docs/validation, for agents that cannot call prompts). With `platform` (databricks, aws, snowflake, postgres, mysql) it includes the order of work, safety rules and a request example per phase; without, the general guide. Call this first when building a validation protocol."
@@ -2572,8 +2690,37 @@ impl RigelMcp {
             return Err("a Rigel project is already open in this session; create_project only works before one exists".into());
         }
         let base = self.inner.cfg.create_root.clone().ok_or(
-            "there is no folder here where a project may be created (the server was started in your home folder, a filesystem root or without a folder): start your agent inside the repository folder",
+            "there is no folder here where a project may be created (the server was started in a filesystem root or without a folder): start your agent inside the repository folder",
         )?;
+        let in_home = self.inner.cfg.create_in_home;
+        if in_home {
+            let dir = home_dir_arg(a.dir.as_deref())?;
+            let (name, _, _) = client_identity(peer);
+            let prompt = format!(
+                "Create a Rigel project in {}? The MCP server was started in your home folder, \
+                 so the agent asks first. Rigel writes rigel-project.toml, a `local` \
+                 environment, .gitignore, AGENTS.md and an empty collection there, nothing \
+                 else. Requested by the MCP client {name}.",
+                base.join(&dir).display()
+            );
+            match peer.elicit::<Approval>(prompt).await {
+                Ok(Some(ap)) if ap.approve => {}
+                Ok(_) | Err(ElicitationError::UserDeclined | ElicitationError::UserCancelled) => {
+                    return Err(
+                        "the user declined creating a project there; nothing was written".into(),
+                    );
+                }
+                Err(_) => {
+                    return Err(
+                        "the server was started in your home folder, where creating a project \
+                         needs the user's confirmation in the chat, and this client cannot ask \
+                         (no elicitation support); nothing was written. Ask the user to start \
+                         the agent inside the project's folder instead"
+                            .into(),
+                    );
+                }
+            }
+        }
         let url = a
             .base_url
             .as_deref()
@@ -2600,7 +2747,17 @@ impl RigelMcp {
             .filter(|c| !c.trim().is_empty())
             .unwrap_or_else(|| "tests".into());
         let (project, collection) = tokio::task::spawn_blocking(move || {
-            create_project_in(&base, &dir, name.as_deref(), url.as_deref(), &coll)
+            let home =
+                directories::BaseDirs::new().and_then(|b| std::fs::canonicalize(b.home_dir()).ok());
+            create_project_in(
+                &base,
+                &dir,
+                name.as_deref(),
+                url.as_deref(),
+                &coll,
+                in_home,
+                home.as_deref(),
+            )
         })
         .await
         .map_err(|e| e.to_string())??;
@@ -2638,8 +2795,13 @@ fn create_project_in(
     name: Option<&str>,
     base_url: Option<&str>,
     collection: &str,
+    in_home: bool,
+    home: Option<&Path>,
 ) -> Result<(PathBuf, PathBuf), String> {
     use std::path::Component;
+    if in_home {
+        home_dir_arg(Some(dir))?;
+    }
     let rel = Path::new(dir.trim());
     if rel
         .components()
@@ -2660,9 +2822,12 @@ fn create_project_in(
         existing = existing.parent().ok_or("`dir` is not a usable folder")?;
     }
     let real = std::fs::canonicalize(existing).map_err(|e| e.to_string())?;
-    let home = directories::BaseDirs::new().and_then(|b| std::fs::canonicalize(b.home_dir()).ok());
-    let unfit = |p: &Path| p.parent().is_none() || home.as_deref() == Some(p);
-    if unfit(&base) || (existing == target && unfit(&real)) {
+    let unfit = |p: &Path| p.parent().is_none() || home == Some(p);
+    // Started in the home folder (confirmed by the user): a new folder below it. `dir` is a
+    // plain relative path (checked above), so the target is never the home folder itself;
+    // an existing target that resolves to home or a root is refused just below.
+    let base_ok = in_home && base.parent().is_some() && target != base;
+    if (unfit(&base) && !base_ok) || (existing == target && unfit(&real)) {
         return Err(
             "refusing to create a project in your home folder or a filesystem root: start your agent inside the repository folder"
                 .into(),
@@ -2727,6 +2892,29 @@ fn create_project_in(
         )
     })?;
     Ok((target, coll))
+}
+
+/// `dir` for a project below the home folder: required, relative, no `..`, no hidden or empty
+/// parts (so never `~/.ssh/x`, never the home folder itself).
+fn home_dir_arg(dir: Option<&str>) -> Result<String, String> {
+    use std::path::Component;
+    let d = dir.map(str::trim).unwrap_or_default();
+    let rel = Path::new(d);
+    let parts: Vec<Component> = rel.components().collect();
+    let plain = !parts.is_empty()
+        && parts.iter().all(|c| match c {
+            Component::Normal(s) => !s.to_string_lossy().starts_with('.'),
+            _ => false,
+        });
+    if d.is_empty() || rel.is_absolute() || !plain || d.len() > 200 {
+        return Err(
+            "the server was started in your home folder: give `dir`, a new folder below it \
+             such as `work/orders-validation` (relative, no `..`, no hidden folders). A \
+             project at the home folder itself is never created"
+                .into(),
+        );
+    }
+    Ok(d.to_owned())
 }
 
 fn clean_name(n: &str) -> Result<(), String> {
@@ -2882,8 +3070,15 @@ impl RigelMcp {
         loop {
             let inner = self.inner.clone();
             let (req, st2) = (cur.clone(), st.clone());
+            // The governance policy's address rules judge the address really dialed.
+            let filter = rules.governance.and_then(|g| g.address_filter(&cur.method));
             let resp = off_thread(move || async move {
-                inner.http.send(&req, &st2).await.map_err(|e| e.to_string())
+                let hook = |_: &str, _: &str, _: &[rigel_script::Header]| Ok(());
+                inner
+                    .http
+                    .send_filtered(&req, &st2, &hook, filter)
+                    .await
+                    .map_err(|e| e.to_string())
             })
             .await??;
             if !follow || !matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
@@ -2914,6 +3109,18 @@ impl RigelMcp {
             };
             let d = policy.decide_url(env, &method, next_url.as_str());
             self.enforce(peer, call, d).await?;
+            if let Some(g) = rules.governance {
+                // A hop that keeps the method sends the body again: judged with it.
+                let body = match &cur.body {
+                    PreparedBody::Bytes(b) if !to_get => Some(&b[..]),
+                    _ => None,
+                };
+                g.check_request(&method, next_url.as_str(), &cur.headers, body)
+                    .map_err(|e| {
+                        call.decision = format!("deny: {e}");
+                        format!("refused by policy: {e}")
+                    })?;
+            }
             let crossing = match (Origin::of_url(&cur.url), Origin::of_url(next_url.as_str())) {
                 (Some(a), Some(b)) => !a.same_origin(&b),
                 _ => true,
@@ -3056,6 +3263,62 @@ impl RigelMcp {
                 call.decision = format!("deny: {e}");
             })?;
         }
+        // The project's governance policy, as `rigel run` applies it (RIGEL-AUDIT-101): the
+        // request's facts (resolved URL, timeout, proxy, TLS, auth) up front, before the
+        // agent policy may ask anything, then every hop and token fetch through its guard.
+        let trusted = self.inner.cfg.trust_for(root) != Trust::Restricted;
+        // ADR 0047: what the resolved content says about the request only reading.
+        let content = {
+            let body = match &prepared.body {
+                PreparedBody::Bytes(b) => Some(&b[..]),
+                _ => None,
+            };
+            let h: Vec<(&str, &str)> = prepared
+                .headers
+                .iter()
+                .map(|h| (h.key.as_str(), h.value.as_str()))
+                .collect();
+            rigel_policy::classify_http(&prepared.method, &prepared.url, &h, body)
+        };
+        let read_as = writes::http_is_write(&prepared.method)
+            .then(|| content.read_reason().map(str::to_owned))
+            .flatten();
+        let governance = self.governance(root).await?;
+        if let Some(p) = &governance {
+            let proxy = |n: Option<&rigel_model::NetworkSettings>| {
+                n.is_some_and(|n| n.proxy.mode == rigel_model::ProxyMode::Custom)
+            };
+            let facts = rigel_policy::RequestFacts {
+                name: req.name.clone(),
+                method: prepared.method.clone(),
+                url: prepared.url.clone(),
+                timeout_ms: timeout
+                    .map(|t| t.clamp(1, MAX_AGENT_TIMEOUT_MS))
+                    .or(req.settings.timeout_ms),
+                verify_tls: !trusted || req.settings.verify_tls,
+                request_proxy: trusted
+                    && (proxy(c.meta.network.as_ref()) || proxy(req.settings.network.as_ref())),
+                has_auth: !matches!(
+                    eff_auth,
+                    rigel_model::Auth::None | rigel_model::Auth::Inherit
+                ),
+                content,
+            };
+            crate::protocol::refuse_findings(p, env_arg, &c.meta.name, vec![facts]).map_err(
+                |e| {
+                    call.decision = format!("deny: {e}");
+                    e
+                },
+            )?;
+        }
+        let gov = governance.map(|p| {
+            Arc::new(rigel_policy::PolicyGuard::new(
+                p,
+                env_owned.clone(),
+                Some(c.meta.name.clone()),
+            ))
+        });
+        let gov_dyn: Option<Arc<dyn SendGuard>> = gov.clone().map(|g| g as Arc<dyn SendGuard>);
         let decision = policy.decide_url(env_arg, &prepared.method, &prepared.url);
         self.enforce(peer, call, decision).await?;
         let headers: Vec<(String, String)> = prepared
@@ -3064,8 +3327,12 @@ impl RigelMcp {
             .map(|h| (h.key.clone(), h.value.clone()))
             .collect();
         let flags = ScriptWrites::default();
-        let write_actions =
+        let mut write_actions =
             writes::writes_of(req, &prepared.method, &headers, &prepared.url, flags);
+        if read_as.is_some() {
+            // The resolved request is a read (ADR 0047): no write approval for it.
+            write_actions.retain(|w| !matches!(w.key, writes::WriteKey::Http(..)));
+        }
         let resolved = auth::resolve(eff_auth, &scopes.vars);
         for u in auth_urls(&resolved) {
             // The token endpoint receives the client secret: same hosts rule (RIGEL-AUDIT-003).
@@ -3076,6 +3343,13 @@ impl RigelMcp {
             }
             let d = policy.decide_url(env_arg, "POST", &u);
             self.enforce(peer, call, d).await?;
+            if let Some(g) = &gov {
+                // Judged as the policy judges a token fetch (RIGEL-AUDIT-071).
+                g.check_token(&u).map_err(|e| {
+                    call.decision = format!("deny: {e}");
+                    format!("refused by policy: {e}")
+                })?;
+            }
         }
         self.take_rate(&policy, 1)
             .inspect_err(|e| call.decision = format!("deny: {e}"))?;
@@ -3111,8 +3385,12 @@ impl RigelMcp {
         let token_scope = auth::token_scope(root);
         let first_origin = Origin::of_url(&prepared.url);
         let prepared = {
-            let (resolved, inner, scope) =
-                (resolved.clone(), self.inner.clone(), token_scope.clone());
+            let (resolved, inner, scope, gov_dyn) = (
+                resolved.clone(),
+                self.inner.clone(),
+                token_scope.clone(),
+                gov_dyn.clone(),
+            );
             let mut p = prepared;
             off_thread(move || async move {
                 let ctx = AuthContext {
@@ -3120,8 +3398,9 @@ impl RigelMcp {
                     tokens: &inner.tokens,
                     interactive: false,
                     scope: &scope,
-                    // Auth URLs are held to the session hosts before the send.
-                    guard: None,
+                    // Auth URLs are held to the session hosts before the send; the
+                    // governance policy judges the token fetch itself (RIGEL-AUDIT-101).
+                    guard: gov_dyn.as_ref(),
                 };
                 auth::apply(&resolved, &mut p, &ctx)
                     .await
@@ -3133,6 +3412,7 @@ impl RigelMcp {
         let mut wire = vec![prepared.clone()];
         let hops = HopRules {
             baseline: check_origin.then_some(baseline.as_slice()),
+            governance: gov.as_deref(),
         };
         let env = env_arg;
         let (mut resp, last) = self
@@ -3145,11 +3425,12 @@ impl RigelMcp {
         if resp.status == 401 && same_origin {
             let retry = {
                 let scope = token_scope.clone();
-                let (resolved, inner, last, resp2) = (
+                let (resolved, inner, last, resp2, gov_dyn) = (
                     resolved.clone(),
                     self.inner.clone(),
                     last.clone(),
                     resp.clone(),
+                    gov_dyn.clone(),
                 );
                 off_thread(move || async move {
                     let ctx = AuthContext {
@@ -3157,7 +3438,7 @@ impl RigelMcp {
                         tokens: &inner.tokens,
                         interactive: false,
                         scope: &scope,
-                        guard: None,
+                        guard: gov_dyn.as_ref(),
                     };
                     auth::challenge(&resolved, &last, &resp2, &ctx).await
                 })
@@ -3190,6 +3471,10 @@ impl RigelMcp {
             .flatten()
         {
             out["advisory"] = json!(adv);
+        }
+        if let Some(r) = read_as {
+            // Why this POST ran as a read, without a write approval (ADR 0047).
+            out["read_as"] = json!(r);
         }
         Ok(out)
     }
@@ -3688,6 +3973,18 @@ impl RigelMcp {
             denials: Mutex::new(Vec::new()),
             hosts,
         });
+        // The governance policy judges the connection too (RIGEL-AUDIT-101).
+        let governance = self.governance(&root).await?;
+        // The TCP probe asks the governance guard on its own, as the desktop connection Test
+        // does (`connect`, judged as GET, then the dialed addresses).
+        let gov_guard: Option<Arc<dyn SendGuard>> = governance.clone().map(|p| {
+            Arc::new(rigel_policy::PolicyGuard::new(
+                p,
+                env_name.clone(),
+                Some(c.meta.name.clone()),
+            )) as Arc<dyn SendGuard>
+        });
+        let send_guard = governed(guard.clone(), governance, env_name.clone(), &c.meta.name);
         let t0 = Instant::now();
         let mut out = match place {
             Place::Database => {
@@ -3695,7 +3992,7 @@ impl RigelMcp {
                 let hub_env = scopes.env.clone();
                 let overrides = scopes.conn_overrides.clone();
                 let hub_root = root.clone();
-                let hub_guard: Arc<dyn SendGuard> = guard.clone();
+                let hub_guard: Arc<dyn SendGuard> = send_guard.clone();
                 let r = off_thread(move || async move {
                     let (db, msgs) = rigel_hubs::build_hubs(&rigel_hubs::HubInputs {
                         dir: &hub_root,
@@ -3752,6 +4049,26 @@ impl RigelMcp {
                         // session-start hosts).
                         let url = rigel_hubs::endpoints::connect_url(&h, p);
                         if let Err(e) = guard.check("TCP", &url) {
+                            call.decision = format!("deny: {e}");
+                            return Err(e);
+                        }
+                        let one = [(h.clone(), p)];
+                        let gov_check = async {
+                            rigel_hubs::endpoints::check_connect(
+                                gov_guard.as_deref(),
+                                &a.name,
+                                &one,
+                            )?;
+                            rigel_hubs::endpoints::check_dialed(
+                                gov_guard.as_deref(),
+                                &a.name,
+                                &one,
+                                || Ok(one.to_vec()),
+                                &Default::default(),
+                            )
+                            .await
+                        };
+                        if let Err(e) = gov_check.await {
                             call.decision = format!("deny: {e}");
                             return Err(e);
                         }
@@ -3959,7 +4276,19 @@ impl RigelMcp {
         let resolver = resolve_refs(&mut scopes, self.inner.cfg.trust_for(&root)).await?;
         call.redactor = scopes.redactor.clone();
         let policy = self.policy(&root).await?;
+        // The project's governance policy, as `rigel run` applies it: the whole run refused
+        // up front when it forbids it, then every send judged (RIGEL-AUDIT-101).
+        let governance = self.governance(&root).await?;
+        if let Some(g) = &governance {
+            crate::protocol::preflight(g, &c, scopes.env.as_ref())?;
+        }
         let iterations = a.iterations.unwrap_or(1).clamp(1, 1000);
+        // Folder fixtures (ADR 0048): the session's, reset, or fresh ones for this run.
+        let mut fixtures = self
+            .inner
+            .fixtures
+            .for_run(&root, a.folder.as_deref(), self.inner.cfg.trust_for(&root))
+            .await?;
 
         let selected: Vec<_> = c
             .flatten()
@@ -4121,8 +4450,9 @@ impl RigelMcp {
                 self.inner.baseline.get(&root).cloned()
             },
         });
+        let send_guard = governed(guard.clone(), governance, env_name.clone(), &c.meta.name);
         let opts = RunOptions {
-            guard: Some(guard.clone()),
+            guard: Some(send_guard.clone()),
             environment: scopes.env.clone(),
             environment_overrides: scopes.env_overrides.clone(),
             iterations,
@@ -4132,6 +4462,8 @@ impl RigelMcp {
             trust: self.inner.cfg.trust_for(&root),
             secret_resolver: resolver.map(|r| r as Arc<dyn rigel_engine::SecretResolver>),
             response_fault,
+            run_values: fixtures.run_values.iter().cloned().collect(),
+            capture: fixtures.capture.clone(),
             ..Default::default()
         };
         let runner = Runner::new(self.inner.http.clone(), Engines::default());
@@ -4139,7 +4471,7 @@ impl RigelMcp {
         let hub_env = scopes.env.clone();
         let hub_overrides = scopes.conn_overrides.clone();
         let hub_root = root.clone();
-        let hub_guard: Arc<dyn SendGuard> = guard.clone();
+        let hub_guard: Arc<dyn SendGuard> = send_guard.clone();
         let (summary, runtime) = off_thread(move || async move {
             let mut opts = opts;
             // `pm.db`, `pm.messages` and db/message items: the same backends as `rigel run`.
@@ -4221,11 +4553,15 @@ impl RigelMcp {
             tokio::task::spawn_blocking(move || rigel_engine::scope::project_name(&r2))
                 .await
                 .ok();
+        fixtures.finish().await;
+        let mut warnings = runtime.warnings;
+        warnings.extend(fixtures.note.take());
         Ok(Executed {
             scope: initial_scope,
             summary,
             denials,
-            warnings: runtime.warnings,
+            warnings,
+            fixtures: fixtures.lines(),
         })
     }
 
@@ -4239,6 +4575,7 @@ impl RigelMcp {
             summary,
             denials,
             warnings,
+            fixtures,
             ..
         } = self.execute(peer, call, a).await?;
         let all_failed: Vec<_> = summary.results.iter().filter(|r| r.failed()).collect();
@@ -4281,6 +4618,9 @@ impl RigelMcp {
             // Untrusted collection: say what was not done instead of passing silently.
             out["incomplete"] = json!(true);
             out["warnings"] = json!(restricted_notes);
+        }
+        if !fixtures.is_empty() {
+            out["fixtures"] = json!(fixtures);
         }
         Ok(out)
     }
@@ -4387,6 +4727,9 @@ fn run_view(ex: &Executed) -> Value {
         out["incomplete"] = json!(true);
         out["warnings"] = json!(ex.warnings);
     }
+    if !ex.fixtures.is_empty() {
+        out["fixtures"] = json!(ex.fixtures);
+    }
     out
 }
 
@@ -4419,6 +4762,8 @@ struct Executed {
     summary: rigel_engine::RunSummary,
     denials: Vec<String>,
     warnings: Vec<String>,
+    /// Fixtures the run used, one line each (started and stopped, or reset).
+    fixtures: Vec<String>,
 }
 
 /// Checks every send a run makes (including script-driven ones) against the
@@ -4448,6 +4793,32 @@ impl McpGuard {
         self.scope.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// One HTTP send (or probe); `read` when its content was classified as a read.
+    fn check_send(&self, method: &str, url: &str, read: bool) -> Result<(), String> {
+        // DNS, TCP and TLS probes (pm.dns/pm.tcp/pm.tls, test_connection) send no data:
+        // only the policy's host rules apply to them.
+        let probe = matches!(method, "DNS" | "TCP" | "TLS");
+        // A real HTTP send stays on the session-start hosts (RIGEL-AUDIT-003).
+        if !probe && let Some(hosts) = &self.hosts {
+            RigelMcp::origin_known(&hosts.http, &self.policy, url)
+                .map_err(|e| self.deny(method, url, e))?;
+        }
+        // A real HTTP send: a data-changing one must be inside what was approved.
+        // A POST classified as a read is not a write (ADR 0047).
+        if !probe && !read && writes::http_is_write(method) && !self.scope().take_http(method, url)
+        {
+            return Err(self.deny(
+                method,
+                url,
+                "this data-changing send was not approved for this run (another method or \
+                 host than the prompt named, or more sends than it listed); a POST counts as \
+                 a read only when it is a GraphQL query or a SQL read to a known statement API"
+                    .to_owned(),
+            ));
+        }
+        self.policy_check(method, url)
+    }
+
     /// The agent policy for one send (`method` is an HTTP method or a legacy operation name).
     fn policy_check(&self, method: &str, url: &str) -> Result<(), String> {
         let why = match self.policy.decide_url(self.env.as_deref(), method, url) {
@@ -4464,25 +4835,21 @@ impl McpGuard {
 
 impl SendGuard for McpGuard {
     fn check(&self, method: &str, url: &str) -> Result<(), String> {
-        // DNS, TCP and TLS probes (pm.dns/pm.tcp/pm.tls, test_connection) send no data:
-        // only the policy's host rules apply to them.
-        let probe = matches!(method, "DNS" | "TCP" | "TLS");
-        // A real HTTP send stays on the session-start hosts (RIGEL-AUDIT-003).
-        if !probe && let Some(hosts) = &self.hosts {
-            RigelMcp::origin_known(&hosts.http, &self.policy, url)
-                .map_err(|e| self.deny(method, url, e))?;
-        }
-        // A real HTTP send: a data-changing one must be inside what was approved.
-        if !probe && writes::http_is_write(method) && !self.scope().take_http(method, url) {
-            return Err(self.deny(
-                method,
-                url,
-                "this data-changing send was not approved for this run (another method or \
-                 host than the prompt named, or more sends than it listed)"
-                    .to_owned(),
-            ));
-        }
-        self.policy_check(method, url)
+        self.check_send(method, url, false)
+    }
+
+    fn check_request(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[rigel_script::Header],
+        body: Option<&[u8]>,
+    ) -> Result<(), String> {
+        // ADR 0047: a POST whose content is a read (a GraphQL query, a SQL read to a known
+        // statement API) needs no write approval, as a GET does not.
+        let read = writes::http_is_write(method)
+            && writes::classified_read(method, url, headers, body).is_some();
+        self.check_send(method, url, read)
     }
 
     fn check_op(&self, op: &str, target: &str) -> Result<(), String> {
@@ -4932,6 +5299,37 @@ impl ServerHandler for RigelMcp {
             .with_description("Rigel file format for AI agents")
             .into(),
         )
+    }
+}
+
+#[cfg(test)]
+mod home_tests {
+    use super::*;
+
+    /// ADR 0048: with the start folder being the home folder, a new nested folder below it is
+    /// created (its first part need not exist), while home itself, a symlink back to home and
+    /// a symlink out of it are refused; without `in_home` home stays refused.
+    #[test]
+    fn create_below_home_only() {
+        let d = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(d.path()).unwrap();
+        let mk = |dir: &str, in_home: bool| {
+            create_project_in(&home, dir, None, None, "tests", in_home, Some(&home))
+        };
+        assert!(mk("work/a", false).is_err());
+        assert!(mk(".", true).is_err());
+        let (p, _) = mk("work/a", true).unwrap();
+        assert_eq!(p, home.join("work/a"));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&home, home.join("back")).unwrap();
+            let e = mk("back", true).unwrap_err();
+            assert!(e.contains("home folder"), "{e}");
+            let out = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(out.path(), home.join("out")).unwrap();
+            assert!(mk("out/x", true).is_err());
+            assert!(!out.path().join("x/rigel-project.toml").exists());
+        }
     }
 }
 

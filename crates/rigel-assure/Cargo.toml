@@ -20,15 +20,26 @@ rigel-grpc.workspace = true
 rigel-realtime.workspace = true
 rigel-policy.workspace = true
 rigel-hubs = { path = "../rigel-hubs" }
+# Folder fixtures (ADR 0048): Rigel's own mock and test services, started for a run.
+rigel-mock = { path = "../rigel-mock" }
+rigel-capture = { path = "../rigel-capture" }
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 regex.workspace = true
 # Already in the lockfile (rigel-engine): evidence hashes and `git` runs off the async threads.
 sha2.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 # Already in the lockfile (rigel-mcp): the cross-test spec is also an MCP tool argument.
 schemars = "1.2.3"
+# PDF evidence reports (ADR 0045), on by default; the CLI's `pdf` feature turns it on there.
+typst = { workspace = true, optional = true }
+typst-pdf = { workspace = true, optional = true }
+typst-layout = { workspace = true, optional = true }
+
+[features]
+default = ["pdf"]
+pdf = ["dep:typst", "dep:typst-pdf", "dep:typst-layout"]
 
 [dev-dependencies]
 tempfile.workspace = true

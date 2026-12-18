@@ -7,8 +7,9 @@ use rigel_model::{Collection, Environment, Folder, Item, ProxyMode, RequestItem}
 
 use crate::eval::RequestFacts;
 use crate::model::{Level, Policy, PolicyError};
+use crate::reads::ContentRead;
 
-fn substitute(text: &str, vars: &BTreeMap<String, String>) -> String {
+pub(crate) fn substitute(text: &str, vars: &BTreeMap<String, String>) -> String {
     let mut out = text.to_owned();
     for _ in 0..5 {
         if !out.contains("{{") {
@@ -62,6 +63,27 @@ fn collect<'a>(
     stack.pop();
 }
 
+/// What a saved request's content says about it only reading, with `vars` substituted
+/// (preflight; see [`crate::classify_model_with`]).
+pub fn content_of(r: &rigel_model::Request, vars: &BTreeMap<String, String>) -> ContentRead {
+    if r.kind != rigel_model::RequestKind::Http && r.kind != rigel_model::RequestKind::Graphql {
+        return ContentRead::NotInspected;
+    }
+    let method = substitute(&r.method, vars);
+    let url = substitute(&r.url, vars);
+    let headers: Vec<(String, String)> = r
+        .headers
+        .iter()
+        .filter(|h| h.enabled)
+        .map(|h| (substitute(&h.key, vars), substitute(&h.value, vars)))
+        .collect();
+    let refs: Vec<(&str, &str)> = headers
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    crate::reads::classify_model_with(&method, &url, &refs, &r.body, vars)
+}
+
 /// What a run of `collection` would send, with `{{variables}}` resolved where the
 /// environment and `overrides` define them.
 pub fn run_facts(
@@ -100,6 +122,7 @@ pub fn run_facts(
                         .as_ref()
                         .is_some_and(|n| n.proxy.mode == ProxyMode::Custom),
                 has_auth: !matches!(auth, rigel_model::Auth::None | rigel_model::Auth::Inherit),
+                content: content_of(r, &vars),
             }
         })
         .collect()

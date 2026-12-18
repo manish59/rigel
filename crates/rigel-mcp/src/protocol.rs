@@ -29,8 +29,11 @@ pub fn load_governance(project: &Path) -> Result<Option<Policy>, String> {
     }
     let explicit = Policy::merge(parts.clone());
     let own = project.join(".rigel").join("policy.toml");
+    // As `rigel run` decides (cmd_policy::load): the flag, or an explicit policy that asks
+    // for project policy files; an explicit policy that forbids them wins.
     let trusted = std::env::var("RIGEL_TRUST_POLICY_FILES")
-        .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"));
+        .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"))
+        || explicit.collection_policy() == Some(true);
     if own.is_file() && explicit.collection_policy() != Some(false) && trusted {
         parts.push(rigel_policy::load_file(&own, Level::Local).map_err(|e| e.to_string())?);
     }
@@ -87,40 +90,66 @@ impl AgentProtocolPolicy {
     }
 }
 
+/// Refuse a run the governance policy refuses up front, as `rigel run` does: a deny, or a
+/// confirm rule an agent cannot answer (RIGEL-AUDIT-101).
+pub(crate) fn preflight(
+    policy: &Policy,
+    c: &Collection,
+    env: Option<&Environment>,
+) -> Result<(), String> {
+    refuse_findings(
+        policy,
+        env.map(|e| e.name.as_str()),
+        &c.meta.name,
+        rigel_policy::run_facts(c, env, &Default::default()),
+    )
+}
+
+/// [`preflight`] for the requests `requests` (one request sent on its own, with its real
+/// facts: resolved URL, timeout, proxy, auth).
+pub(crate) fn refuse_findings(
+    policy: &Policy,
+    env: Option<&str>,
+    collection: &str,
+    requests: Vec<rigel_policy::RequestFacts>,
+) -> Result<(), String> {
+    let ctx = RunContext {
+        environment: env,
+        collection: Some(collection),
+        location: Location::Local,
+        requests,
+    };
+    let findings = policy.run_findings(&ctx);
+    if findings.is_empty() {
+        return Ok(());
+    }
+    let mut msg = String::from("policy refused this run");
+    for f in &findings {
+        msg.push_str("\n  ");
+        if let Some(r) = &f.request {
+            msg.push_str(r);
+            msg.push_str(": ");
+        }
+        msg.push_str(match f.severity {
+            Severity::Deny => "blocked: ",
+            Severity::Confirm => "needs confirmation: ",
+        });
+        msg.push_str(&f.reason.to_string());
+    }
+    if findings.iter().all(|f| f.severity == Severity::Confirm) {
+        msg.push_str(
+            "\n  (an agent cannot confirm this: run `rigel protocol run --policy-approve` yourself)",
+        );
+    }
+    Err(msg)
+}
+
 impl PolicyHook for AgentProtocolPolicy {
     fn preflight(&self, c: &Collection, env: Option<&Environment>) -> Result<(), String> {
-        let Some(policy) = &self.governance else {
-            return Ok(());
-        };
-        let ctx = RunContext {
-            environment: env.map(|e| e.name.as_str()),
-            collection: Some(&c.meta.name),
-            location: Location::Local,
-            requests: rigel_policy::run_facts(c, env, &Default::default()),
-        };
-        let findings = policy.run_findings(&ctx);
-        if findings.is_empty() {
-            return Ok(());
+        match &self.governance {
+            Some(policy) => preflight(policy, c, env),
+            None => Ok(()),
         }
-        let mut msg = String::from("policy refused this run");
-        for f in &findings {
-            msg.push_str("\n  ");
-            if let Some(r) = &f.request {
-                msg.push_str(r);
-                msg.push_str(": ");
-            }
-            msg.push_str(match f.severity {
-                Severity::Deny => "blocked: ",
-                Severity::Confirm => "needs confirmation: ",
-            });
-            msg.push_str(&f.reason.to_string());
-        }
-        if findings.iter().all(|f| f.severity == Severity::Confirm) {
-            msg.push_str(
-                "\n  (an agent cannot confirm this: run `rigel protocol run --policy-approve` yourself)",
-            );
-        }
-        Err(msg)
     }
 
     fn guard(&self, c: &Collection, env: Option<&Environment>) -> Arc<dyn SendGuard> {
@@ -153,6 +182,18 @@ impl PolicyHook for AgentProtocolPolicy {
     }
 }
 
+/// `mcp`, then the governance policy when one applies, as one guard: what every agent run and
+/// connection uses (RIGEL-AUDIT-101).
+pub(crate) fn governed(
+    mcp: Arc<McpGuard>,
+    governance: Option<Arc<Policy>>,
+    env: Option<String>,
+    collection: &str,
+) -> Arc<dyn SendGuard> {
+    let gov = governance.map(|p| Arc::new(PolicyGuard::new(p, env, Some(collection.to_owned()))));
+    Arc::new(Both { mcp, gov })
+}
+
 /// The agent guard, then the governance guard.
 #[derive(Debug)]
 struct Both {
@@ -165,6 +206,20 @@ impl SendGuard for Both {
         self.mcp.check(method, url)?;
         match &self.gov {
             Some(g) => g.check(method, url),
+            None => Ok(()),
+        }
+    }
+
+    fn check_request(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[rigel_script::Header],
+        body: Option<&[u8]>,
+    ) -> Result<(), String> {
+        self.mcp.check_request(method, url, headers, body)?;
+        match &self.gov {
+            Some(g) => g.check_request(method, url, headers, body),
             None => Ok(()),
         }
     }

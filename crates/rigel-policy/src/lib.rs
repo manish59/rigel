@@ -14,12 +14,13 @@ mod facts;
 mod guard;
 mod matching;
 mod model;
+mod reads;
 
 pub use eval::{
     Decision, ExportContext, ExportKind, Finding, Limits, Location, Obligations, PluginContext,
     Reason, RequestFacts, RunContext, SendContext, Severity, decide,
 };
-pub use facts::{Loaded, PolicySource, load_effective, run_facts};
+pub use facts::{Loaded, PolicySource, content_of, load_effective, run_facts};
 pub use guard::{AuditEntry, PolicyGuard, redact_url};
 pub use matching::{
     Cidr, HostEntry, Target, TargetHost, glob_match, is_private_ip, is_private_name, normalize_ip,
@@ -27,7 +28,10 @@ pub use matching::{
 };
 pub use model::{
     DiscoverySpec, ExecutionSpec, Level, POLICY_VERSION, PluginsSpec, Policy, PolicyError,
-    PolicyFile, Rule, RuleSpec, UpdateValue,
+    PolicyFile, ReadRequest, ReadRequestSpec, Rule, RuleSpec, UpdateValue,
+};
+pub use reads::{
+    ContentRead, MAX_CLASSIFIED_BODY, classify_http, classify_model, classify_model_with,
 };
 
 use std::path::Path;

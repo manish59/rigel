@@ -1,0 +1,9 @@
+name = "Get run"
+method = "GET"
+url = "{{base_url}}/runs/:id"
+
+[[examples]]
+name = "one run"
+status = 200
+content_type = "application/json"
+body = '{"id": "r-1", "status": "passed", "checks": 12, "failed_checks": 0}'

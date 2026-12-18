@@ -161,7 +161,23 @@ lang = "python"
 code = '''
 rigel.environment.set("order_ref", "it-" + rigel.faker.uuid())
 '''
+
+# Rigel's own test services, started for a run of this folder and stopped after it, so a
+# stateful mock starts fresh every run (ADR 0048). Only these two kinds; nothing else starts.
+[[fixtures]]
+kind = "mock"                          # rigel mock: a collection folder of examples or an OpenAPI file
+source = "mocks/orders-api"            # relative to the project root
+port = 4010                            # loopback; point the environment's base_url at it
+faults = ["POST /orders=status:429@1"] # optional: rigel mock --fault rules (@1: first call only)
+
+[[fixtures]]
+kind = "service"
+name = "mail"                          # mail, sms, webhooks or oidc (services/services.toml)
 ```
+
+Fixtures start only in trusted projects; unknown keys, kinds or values are errors. The
+validation guide's "Fixtures" part has the details and the MCP tools (`start_fixtures`,
+`reset_fixtures`, `stop_fixtures`).
 
 ## Items: `*.req.toml`
 
@@ -203,6 +219,40 @@ path = "id"                # data.items[0].id style
 
 Other auth shapes: `type = "basic"` with `username`, `password = "{{password}}"`;
 `type = "api_key"` with `key = "X-Api-Key"`, `value = "{{api_key}}"`, `location = "header"`.
+
+OAuth 2.0 with a certificate or private key instead of a client secret (`private_key_jwt`,
+RFC 7523). Rigel signs a fresh, 5-minute assertion for every token request. The file
+names the secret that holds the key and never contains the key itself:
+
+```toml
+[auth]
+type = "oauth2"
+grant = "client_credentials"
+token_url = "https://login.microsoftonline.com/{{tenant_id}}/oauth2/v2.0/token"
+client_id = "{{client_id}}"
+client_auth = "private_key_jwt"
+client_key_var = "ENTRA_APP_CERT"            # PKCS#12 (base64) or PEM key + certificate
+client_key_password_var = "ENTRA_APP_CERT_PASSWORD"
+scope = "https://graph.microsoft.com/.default"
+# assertion_alg = "RS256"                    # RS256 (RSA default) | PS256 | ES256 (EC default)
+# assertion_audience = "..."                 # default: token_url
+```
+
+- `client_key_var` and `client_key_password_var` are bare variable names, with no
+  `{{ }}`. Each must be a variable with `secret = true` and an empty value in every
+  environment. The value comes from the OS keychain, a vault reference, or
+  `RIGEL_SECRET_<NAME>` in CI. `validate` refuses a name that is not secret, and the
+  secret scanner refuses a PEM or base64 key written in any file.
+- **Entra ID**: register the certificate on the app. Rigel sends `x5t` (SHA-1) and
+  `x5t#S256` from the certificate in the PEM or PKCS#12. One key can serve several
+  scopes (for example Graph and Power BI). Each scope gets its own cached token.
+- **Google service accounts and Salesforce**: use `grant = "jwt_bearer"` (the assertion
+  is the grant). `client_id` is the service-account e-mail (Salesforce: the consumer key),
+  `subject = "user@example.com"` impersonates a user where the provider allows it, and
+  `scope` also goes into the assertion. Leave `client_secret` empty.
+- **Okta, Auth0, Keycloak**: `private_key_jwt` with the token URL as audience (the default).
+- Run results record which identity read the system (client id, key thumbprint and scope),
+  never the key or the token.
 
 ### Database query: `kind = "db"`
 
@@ -377,7 +427,25 @@ one script may use both. Write `rigel.` in new tests. Exporting to Postman rewri
 itself (`rigel.send("users/get")`); in a `rigel test` file `rigel.request(...)` also sends an
 ad-hoc request.
 
-Scripts are not ES modules: never write `import` (`import random` fails). In JavaScript use `require()` with lodash, moment, crypto-js, uuid, chai, ajv, tv4, xml2js, csv-parse or cheerio. For random data use `Math.random()` or `rigel.faker`, or `{{$randomInt}}` / `{{$guid}}` in request fields.
+JavaScript scripts are not ES modules: never write `import` (`import random` fails). In JavaScript use `require()` with lodash, moment, crypto-js, uuid, chai, ajv, tv4, xml2js, csv-parse or cheerio. For random data use `Math.random()` or `rigel.faker`, or `{{$randomInt}}` / `{{$guid}}` in request fields.
+
+Python scripts may import only these modules (ADR 0046):
+
+- Rigel's own: `json`, `rigel`, `sys` (a stub), `builtins`, and the collection's
+  `scripts/lib/<name>.py` as `lib.<name>`.
+- Standard modules that only compute: `re`, `string`, `textwrap`, `difflib`, `unicodedata`,
+  `hashlib`, `hmac`, `base64`, `binascii`, `datetime`, `math`, `statistics`, `decimal`,
+  `fractions`, `itertools`, `functools`, `collections` (and `collections.abc`), `operator`,
+  `csv`, `urllib.parse` (and `urllib` for it), `io` (only `StringIO` and `BytesIO`) and
+  `time` (only `time()`, `localtime()`, `gmtime()`, `strftime()` and `struct_time`; no
+  `sleep`).
+
+Anything else (`os`, `random`, `requests`, `pathlib`, ...) raises an `ImportError` that lists
+the allowed modules, and `open()` does not exist; `rigel validate` reports both before a run
+(`script-import`, `script-open`). For random data use `rigel.faker`. `datetime.strptime` is not
+available: use `datetime.fromisoformat` or `re`. The modules come from
+[RustPython](https://github.com/RustPython/RustPython) and behave like CPython's except where
+RustPython differs.
 
 Python API (JavaScript has the same in camelCase, with `await` for `rigel.db` and `rigel.messages`):
 
@@ -606,7 +674,8 @@ never values; without `--trust`, `run` executes no scripts and reaches no databa
 | `project_overview` | Environments (variable names), connections (name, kind, family), collections, folders and items. Start here. |
 | `create_item` | Write one item from TOML text (`toml`) or a JSON object (`item`) into `folder`. Validated first. |
 | `update_item` | Replace an existing item by its `path`. |
-| `create_cross_test` | Write a folder of numbered steps (`http`, `db`, `message`, `redis`) with Python scripts; `save: [{var, path}]` passes values to later steps, `expect: [{path, equals}]` checks them. |
+| `create_cross_test` | Write a folder of numbered steps (`http`, `db`, `message`, `redis`) with Python scripts; `save: [{var, path}]` passes values to later steps, `expect: [{path, equals}]` checks them. `http` steps take `params` (`[{"key", "value"}]` query parameters) and `auth` (the item `[auth]` object), validated like items. |
+| `start_fixtures` / `reset_fixtures` / `stop_fixtures` | Start a folder's `[[fixtures]]` for the session, put them back to a fresh state, stop them. Runs start and stop fixtures themselves; trusted projects only. |
 | `create_connection` | Write `connections/<family>/<name>.toml` from `kind` and a `settings` object. Credentials only as `*_var` names; literal secrets, passwords in URLs and `allow_writes` are refused. Returns the secret names the user must set. |
 | `test_connection` | Check a connection in an environment: databases are opened (connect, log in, ping); brokers, storage and log backends get a TCP reachability check. Trusted projects only. |
 | `validate` | The `rigel validate` report. |
@@ -648,12 +717,14 @@ row, `message` into the JSON payload (`$key` and `$body` for the key and raw bod
 | `schema` | A value of the wrong type or an unknown variant (`kind`, `type`, `from`). |
 | `unknown-key` | A key Rigel does not read, usually a typo (`query` for `sql`). |
 | `script-lang` | `lang` other than `python` or `js`. |
+| `script-import` | A Python script (in `[scripts.*]` or `scripts/lib/*.py`) imports a module the sandbox does not provide (error, with line and the allowed list). |
+| `script-open` | A Python script calls `open(`: scripts have no file access (error, with line). |
 | `kind` | A kind without its section or a required field (`[db]` without `sql`). |
 | `missing-connection` | An item names a connection with no file in `connections/`. |
 | `sql-variable` | `{{variable}}` inside SQL text. |
 | `params-count` | Placeholders and `params` disagree, or the wrong placeholder style for the driver. |
 | `missing-variable` | A `{{name}}` no environment defines and no earlier step sets (error), or one some environments lack (warning). |
-| `secret` | A literal credential in a file. |
+| `secret` | A literal credential in a file. A short paging cursor (`continuationToken = "2026-12-03%7C1"`) is not one. A person (never an agent) may mark a field as not secret in `not-secret.toml` (`[[not_secret]] path, key, reason`); `validate` lists every such override. |
 | `requirements` | `requirements.toml` does not load: bad `risk`, missing `id`/`text`/`risk`, duplicate id (error, with line). |
 | `unknown-requirement` | A `[validation] verifies` id that is not in `requirements.toml` (error). |
 | `untested-requirement` | A requirement no test verifies (warning). |

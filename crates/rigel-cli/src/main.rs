@@ -905,6 +905,28 @@ async fn run_collection_once(
         }
         notices.push(n);
     }
+    // Folder fixtures (ADR 0048): Rigel's own mock/services for the folders this run
+    // touches, started fresh now and stopped when the run ends (dropped at return).
+    let (run_fixtures, fixture_note) =
+        rigel_assure::fixtures::start_for_run(dir, args.folder.as_deref(), trust)
+            .await
+            .map_err(anyhow::Error::msg)?;
+    if let Some(n) = fixture_note {
+        if !json {
+            eprintln!("warning: {n}");
+        }
+        notices.push(n);
+    }
+    if !json {
+        for f in run_fixtures.describe() {
+            eprintln!("{}", f.line());
+        }
+    }
+    for (k, v) in run_fixtures.run_values() {
+        globals.entry(k).or_insert(v);
+    }
+    let script_capture =
+        script_capture.or_else(|| run_fixtures.capture_service(Some(run_id.clone())));
     // Governance: refuse the whole run up front when a policy forbids it, then
     // enforce the policy on every send (redirect hops included).
     let collection_name = collection.meta.name.clone();
@@ -1371,6 +1393,21 @@ async fn run_collection_once(
     }
     let mut ok = summary.success() && baseline_ok && !incomplete && !summary.cancelled;
     if let Some(g) = &policy_guard {
+        // ADR 0047: sends a read_only rule let through as reads despite their method.
+        let mut reads: std::collections::BTreeMap<String, usize> = Default::default();
+        for e in g.audit() {
+            if let Some(r) = e.read_as {
+                *reads.entry(r).or_default() += 1;
+            }
+        }
+        if !reads.is_empty() {
+            let list: Vec<String> = reads.iter().map(|(r, n)| format!("{r} x{n}")).collect();
+            eprintln!(
+                "policy: {} send(s) allowed as reads ({})",
+                reads.values().sum::<usize>(),
+                list.join(", ")
+            );
+        }
         let denied = g.denials();
         if !denied.is_empty() {
             ok = false;

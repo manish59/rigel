@@ -2,8 +2,9 @@
 //!
 //! A *freeze* is an annotated git tag on the commit of a reviewed and approved protocol.
 //! The tag message carries a marker line, the requirement and test counts and a digest of
-//! `requirements.toml`, the collection files and the test files (their git blob ids), so the
-//! tag says what was approved. Rigel uses the user's own `git` command and only ever creates
+//! `requirements.toml`, the collection files, the test files and the report templates under
+//! `reports/` (their git blob ids), so the tag says what was approved, report layout included
+//! (ADR 0045). Rigel uses the user's own `git` command and only ever creates
 //! tags: it never commits, pushes or changes the tree. A protocol run records the freeze tag
 //! of its commit in the evidence.
 //!
@@ -74,8 +75,8 @@ pub struct FreezeStatus {
     pub frozen_sha256: Option<String>,
     /// The protocol on disk no longer matches the digest stored in the tag at `HEAD`.
     pub digest_mismatch: bool,
-    /// Requirement and test files changed since the base tag, committed or not (relative to
-    /// the project root). Empty when never frozen.
+    /// Requirement, test and report-template files changed since the base tag, committed or
+    /// not (relative to the project root). Empty when never frozen.
     pub changed: Vec<String>,
 }
 
@@ -198,7 +199,8 @@ fn tree_blobs(root: &Path, rev: &str) -> Result<BTreeMap<String, String>, String
 }
 
 /// Hash the protocol of the project at `root`: the git blob ids at `HEAD` of
-/// `requirements.toml`, every collection and folder file and every test file. Blob ids make
+/// `requirements.toml`, every collection and folder file, every test file and every file under
+/// `reports/` (report templates and what they include, ADR 0045). Blob ids make
 /// the digest the same on every checkout, whatever the line-ending settings.
 pub fn digest(root: &Path) -> Result<ProtocolDigest, String> {
     let requirements =
@@ -220,7 +222,9 @@ pub fn digest(root: &Path) -> Result<ProtocolDigest, String> {
     files.insert(REQUIREMENTS_FILE.to_owned());
     for p in blobs.keys() {
         let name = p.rsplit('/').next().unwrap_or(p);
-        if (name == COLLECTION_FILE || name == FOLDER_FILE) && prefixes.iter().any(|x| under(p, x))
+        if ((name == COLLECTION_FILE || name == FOLDER_FILE)
+            && prefixes.iter().any(|x| under(p, x)))
+            || under(p, REPORTS_DIR)
         {
             files.insert(p.clone());
         }
@@ -358,12 +362,18 @@ fn parse_tag(name: &str, object: &str, commit: &str, date: &str, body: &str) -> 
     Some(tag)
 }
 
-/// Files of the protocol (requirements and everything inside a collection) among `paths`.
+/// Folder of the project's report templates (ADR 0045), part of the protocol.
+pub const REPORTS_DIR: &str = "reports";
+
+/// Files of the protocol (requirements, everything inside a collection, report templates)
+/// among `paths`.
 fn protocol_files(prefixes: &[String], paths: Vec<String>) -> Vec<String> {
     let mut out: Vec<String> = paths
         .into_iter()
         .filter(|p| !p.is_empty() && p != ".rigel" && !p.starts_with(".rigel/"))
-        .filter(|p| p == REQUIREMENTS_FILE || prefixes.iter().any(|x| under(p, x)))
+        .filter(|p| {
+            p == REQUIREMENTS_FILE || under(p, REPORTS_DIR) || prefixes.iter().any(|x| under(p, x))
+        })
         .collect();
     out.sort();
     out.dedup();

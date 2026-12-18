@@ -332,6 +332,16 @@ impl Cx {
                 p.nz("password", &d.password);
                 "digest"
             }
+            Auth::OAuth2(o)
+                if o.grant == OAuth2Grant::JwtBearer
+                    || o.client_auth == OAuth2ClientAuth::PrivateKeyJwt =>
+            {
+                self.warnings.push(format!(
+                    "{label}: OAuth 2.0 with a signed client assertion (private_key_jwt / \
+                     jwt_bearer) is not supported by Postman; auth dropped"
+                ));
+                return json!({"type": "noauth"});
+            }
             Auth::OAuth2(o) => {
                 let grant = match (o.grant, o.disable_pkce) {
                     (OAuth2Grant::ClientCredentials, _) => "client_credentials",
@@ -340,6 +350,7 @@ impl Cx {
                     (OAuth2Grant::AuthorizationCode, false) => "authorization_code_with_pkce",
                     (OAuth2Grant::Implicit, _) => "implicit",
                     (OAuth2Grant::DeviceCode, _) => "device_code",
+                    (OAuth2Grant::JwtBearer, _) => "client_credentials",
                 };
                 p.nz("grant_type", grant);
                 p.nz("accessTokenUrl", &o.token_url);
@@ -355,7 +366,7 @@ impl Cx {
                     "client_authentication",
                     match o.client_auth {
                         OAuth2ClientAuth::BasicHeader => "header",
-                        OAuth2ClientAuth::Body => "body",
+                        OAuth2ClientAuth::Body | OAuth2ClientAuth::PrivateKeyJwt => "body",
                     },
                 );
                 let url = match o.grant {

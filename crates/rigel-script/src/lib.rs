@@ -11,6 +11,7 @@ pub mod call_info;
 pub mod codefirst;
 pub mod js;
 pub mod otp;
+pub mod publish;
 #[cfg(feature = "python")]
 pub mod python;
 
@@ -167,6 +168,10 @@ pub struct ScriptOutput {
     /// Template and data from `pm.visualizer.set`, for the GUI to render.
     #[serde(default)]
     pub visualizer: Option<Visualizer>,
+    /// Values from `rigel.evidence.publish(key, value)`, for the step's evidence record
+    /// (ADR 0045); see [`publish`].
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub published: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 /// A `pm.visualizer.set(template, data)` call: an HTML template and its data.
@@ -188,6 +193,7 @@ impl ScriptOutput {
             skip_request: false,
             next_request: None,
             visualizer: None,
+            published: std::collections::BTreeMap::new(),
         }
     }
 }

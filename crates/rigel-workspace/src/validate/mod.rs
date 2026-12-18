@@ -5,14 +5,18 @@
 //! Checked: TOML syntax and types, unknown keys, script languages, items naming connections
 //! that do not exist, `{{variables}}` pasted into SQL text, SQL placeholders against
 //! `params`, variables a request uses that no environment defines (and no earlier step sets),
-//! the selected environment, and literal secrets (credential fields, credential headers and
-//! key names, known provider formats via `rigel-secretscan`).
+//! the selected environment, literal secrets (credential fields, credential headers and
+//! key names, known provider formats via `rigel-secretscan`), and Python scripts (in
+//! `[scripts.*]` and `scripts/lib/*.py`) that import a module the sandbox does not provide or
+//! call `open(` (ADR 0046).
 //!
 //! Problems never quote a value: they name the file, line, key or variable only, so a report
 //! is safe to print, log and hand to an AI agent.
 
 mod checks;
 mod keys;
+mod overrides;
+mod python;
 #[cfg(test)]
 mod tests;
 
@@ -24,6 +28,8 @@ use rigel_model::project::{self, CONNECTIONS_DIR, PROJECT_FILE, ProjectMeta};
 use rigel_model::{CollectionMeta, Environment, FolderMeta, Request, RequestKind};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+
+pub use overrides::{NOT_SECRET_FILE, SecretOverride};
 
 use keys::{Seg, line_at, line_of, line_of_key, path_text, unknown_key_hint, unknown_keys};
 
@@ -37,6 +43,10 @@ pub mod code {
     pub const UNKNOWN_KEY: &str = "unknown-key";
     /// A script `lang` other than `python` or `js`.
     pub const SCRIPT_LANG: &str = "script-lang";
+    /// A Python script imports a module the sandbox does not provide (ADR 0046).
+    pub const SCRIPT_IMPORT: &str = "script-import";
+    /// A Python script calls `open(`: scripts have no file access.
+    pub const SCRIPT_OPEN: &str = "script-open";
     /// An item's kind lacks its section or a required field.
     pub const KIND: &str = "kind";
     /// An item names a connection with no file in `connections/`.
@@ -115,6 +125,10 @@ pub struct Report {
     pub warnings: usize,
     /// Every problem, by file and line.
     pub problems: Vec<Problem>,
+    /// Reviewed "not a secret" overrides in force (`not-secret.toml`, ADR 0048), each listed
+    /// so none hides silently.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub overrides: Vec<SecretOverride>,
 }
 
 impl Report {
@@ -240,6 +254,8 @@ fn validate_file(file: &Path) -> Report {
                 v.check_env_file(file, &text);
             } else if is_connection_file(file) {
                 v.check_connection_file(file, &text);
+            } else if name.ends_with(".py") {
+                v.check_python_lib(file, &text);
             } else {
                 v.toml_only(file, &text);
             }
@@ -310,6 +326,129 @@ fn collection_root_of(dir: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Line of the `i`-th `[[fixtures]]` header.
+fn fixture_line(text: &str, i: usize) -> Option<usize> {
+    text.lines()
+        .enumerate()
+        .filter(|(_, l)| l.trim_start().starts_with("[[fixtures]]"))
+        .nth(i)
+        .map(|(n, _)| n + 1)
+}
+
+/// Service names a `kind = "service"` fixture may start.
+pub const FIXTURE_SERVICES: [&str; 4] = ["mail", "sms", "webhooks", "oidc"];
+
+/// Problems of one fixture (message, hint); `project` resolves a mock `source`. Shared with
+/// the runner, which refuses a fixture with any problem before starting anything.
+pub fn fixture_problems(project: &Path, f: &rigel_model::FixtureSpec) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut not_for = |key: &str, set: bool, kind: &str| {
+        if set {
+            out.push((
+                format!("`{key}` does not apply to a `{kind}` fixture"),
+                "remove it".to_owned(),
+            ));
+        }
+    };
+    match f.kind.as_str() {
+        "mock" => {
+            not_for("name", f.name.is_some(), "mock");
+        }
+        "service" => {
+            not_for("source", f.source.is_some(), "service");
+            not_for("port", f.port.is_some(), "service");
+            not_for("faults", !f.faults.is_empty(), "service");
+        }
+        _ => {}
+    }
+    match f.kind.as_str() {
+        "mock" => {
+            match f.source.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                None => out.push((
+                    "a mock fixture needs `source`".into(),
+                    "a collection folder or OpenAPI file, relative to the project root, e.g. \
+                     `source = \"mocks/orders\"`"
+                        .into(),
+                )),
+                Some(src) => {
+                    let rel = Path::new(src);
+                    let outside = rel.is_absolute()
+                        || rel
+                            .components()
+                            .any(|c| !matches!(c, std::path::Component::Normal(_)));
+                    if outside {
+                        out.push((
+                            "the mock `source` must be a path inside the project (no `..`, \
+                             not absolute)"
+                                .into(),
+                            String::new(),
+                        ));
+                    } else {
+                        let full = project.join(rel);
+                        let inside = std::fs::canonicalize(&full)
+                            .ok()
+                            .zip(std::fs::canonicalize(project).ok());
+                        match inside {
+                            None => out.push((
+                                format!("the mock `source` {src} does not exist"),
+                                "save the mock's examples there (a collection folder) or put \
+                                 the OpenAPI file there"
+                                    .into(),
+                            )),
+                            Some((real, root)) if !real.starts_with(&root) => out.push((
+                                "the mock `source` leads outside the project (symlink)".into(),
+                                String::new(),
+                            )),
+                            Some(_) => {}
+                        }
+                    }
+                }
+            }
+            match f.port {
+                None => out.push((
+                    "a mock fixture needs `port`".into(),
+                    "a fixed loopback port the environment's base URL points at, e.g. \
+                     `port = 4010`"
+                        .into(),
+                )),
+                Some(p) if p < 1024 => out.push((
+                    format!("port {p} is below 1024"),
+                    "use a port from 1024 to 65535".into(),
+                )),
+                Some(_) => {}
+            }
+            for rule in &f.faults {
+                let shaped = rule
+                    .rsplit_once('=')
+                    .is_some_and(|(l, r)| !l.trim().is_empty() && !r.trim().is_empty());
+                if !shaped {
+                    out.push((
+                        format!("fault rule {rule:?} is not `[METHOD ]PATH=KIND[:ARG][@N]`"),
+                        "e.g. `GET /items=status:429@1` answers 429 to the first GET".into(),
+                    ));
+                }
+            }
+        }
+        "service" => match f.name.as_deref() {
+            Some(n) if FIXTURE_SERVICES.contains(&n) => {}
+            other => out.push((
+                format!("unknown service {:?}", other.unwrap_or_default()),
+                format!(
+                    "`name` is one of: {} (ports from services/services.toml)",
+                    FIXTURE_SERVICES.join(", ")
+                ),
+            )),
+        },
+        other => out.push((
+            format!("unknown fixture kind {other:?}"),
+            "`kind` is `mock` (rigel mock) or `service` (rigel services); fixtures never \
+             start other programs"
+                .into(),
+        )),
+    }
+    out
+}
+
 fn is_connection_file(file: &Path) -> bool {
     let fam = file.parent().and_then(Path::file_name);
     let top = file
@@ -333,6 +472,16 @@ struct Use {
 struct EnvInfo {
     name: String,
     keys: BTreeSet<String>,
+    /// Keys marked `secret = true`.
+    secret_keys: BTreeSet<String>,
+}
+
+/// A secret named by an OAuth 2.0 `client_key_var` / `client_key_password_var` (ADR 0044).
+struct KeyVar {
+    var: String,
+    field: &'static str,
+    file: String,
+    line: Option<usize>,
 }
 
 /// Validation state: context (environments, connections, run values) and problems.
@@ -345,17 +494,21 @@ struct Validator {
     msg_conns: BTreeMap<String, String>,
     run_set: BTreeSet<String>,
     uses: Vec<Use>,
+    key_vars: Vec<KeyVar>,
     problems: Vec<Problem>,
     files: usize,
     /// Files checked, relative to `base`.
     checked: Vec<String>,
     /// Report only problems of files under this folder (`rel/`).
     report_under: Option<String>,
+    /// Reviewed "not a secret" overrides of the project (`not-secret.toml`).
+    overrides: Vec<SecretOverride>,
 }
 
 impl Validator {
     fn new(base: PathBuf) -> Self {
-        Self {
+        let (overrides, file_problems) = overrides::load(&base);
+        let mut v = Self {
             base,
             report_on: Vec::new(),
             envs: Vec::new(),
@@ -364,11 +517,32 @@ impl Validator {
             msg_conns: BTreeMap::new(),
             run_set: BTreeSet::new(),
             uses: Vec::new(),
+            key_vars: Vec::new(),
             problems: Vec::new(),
             files: 0,
             checked: Vec::new(),
             report_under: None,
+            overrides,
+        };
+        let file = v.base.join(NOT_SECRET_FILE);
+        for (line, message, hint) in file_problems {
+            v.push(Level::Error, code::PROJECT, &file, line, message, hint);
         }
+        v
+    }
+
+    /// True when a reviewed override marks `key` in `file` as not a secret (marks it used).
+    fn overridden(&mut self, file: &Path, key: &str) -> bool {
+        let rel = self.rel(file);
+        let key = key.trim_end_matches('=');
+        let mut hit = false;
+        for o in &mut self.overrides {
+            if o.path == rel && o.key.eq_ignore_ascii_case(key) {
+                o.used = true;
+                hit = true;
+            }
+        }
+        hit
     }
 
     fn rel(&self, p: &Path) -> String {
@@ -409,13 +583,17 @@ impl Validator {
 
     fn finish(mut self) -> Report {
         self.check_variables();
+        self.check_key_vars();
         if !self.report_on.is_empty() {
             let only = &self.report_on;
             self.problems.retain(|p| only.contains(&p.file));
+            self.overrides.retain(|o| only.contains(&o.path));
         }
         if let Some(prefix) = &self.report_under {
             self.problems
                 .retain(|p| p.file.starts_with(prefix.as_str()));
+            self.overrides
+                .retain(|o| o.path.starts_with(prefix.as_str()));
             self.files = self
                 .checked
                 .iter()
@@ -436,6 +614,7 @@ impl Validator {
             errors,
             warnings: self.problems.len() - errors,
             problems: self.problems,
+            overrides: self.overrides,
         }
     }
 
@@ -709,7 +888,13 @@ impl Validator {
                         secret_env(&var.key)
                     ),
                 );
-            } else if !var.secret && !unmarked && literal && checks::is_secret_name(&var.key) {
+            } else if !var.secret
+                && !unmarked
+                && literal
+                && checks::is_secret_name(&var.key)
+                && !rigel_secretscan::is_paging_cursor(&var.key, &var.value)
+                && !self.overridden(file, &var.key)
+            {
                 self.push(
                     Level::Error,
                     code::SECRET,
@@ -740,6 +925,12 @@ impl Validator {
         }
         self.envs.push(EnvInfo {
             name: env.name,
+            secret_keys: env
+                .variables
+                .iter()
+                .filter(|v| v.secret)
+                .map(|v| v.key.clone())
+                .collect(),
             keys: env.variables.into_iter().map(|v| v.key).collect(),
         });
     }
@@ -880,6 +1071,67 @@ impl Validator {
                 self.check_item(f, &text);
             }
         }
+        let mut libs = Vec::new();
+        python_libs(&root.join("scripts").join("lib"), 0, &mut libs);
+        for f in &libs {
+            let Ok(text) = read(f) else { continue };
+            self.count(f);
+            self.check_python_lib(f, &text);
+        }
+    }
+
+    /// Python scripts in the `[scripts]` table of `t`: refused imports and `open(` calls.
+    fn check_python_scripts(&mut self, file: &Path, text: &str, t: &toml::Table) {
+        let Some(toml::Value::Table(scripts)) = t.get("scripts") else {
+            return;
+        };
+        for hook in checks::HOOKS {
+            let Some(toml::Value::Table(h)) = scripts.get(hook) else {
+                continue;
+            };
+            if h.get("lang").and_then(toml::Value::as_str) != Some("python") {
+                continue;
+            }
+            let Some(code) = h.get("code").and_then(toml::Value::as_str) else {
+                continue;
+            };
+            let path = [
+                Seg::Key("scripts".into()),
+                Seg::Key(hook.into()),
+                Seg::Key("code".into()),
+            ];
+            let at = line_of_key(text, &path);
+            for hit in python::scan(code) {
+                let line = at.map(|l| script_line(text, l, &hit));
+                self.push_python(file, line, &hit, &format!(" in [scripts.{hook}]"));
+            }
+        }
+    }
+
+    /// A library module (`scripts/lib/*.py`).
+    fn check_python_lib(&mut self, file: &Path, text: &str) {
+        for hit in python::scan(text) {
+            self.push_python(file, Some(hit.line), &hit, "");
+        }
+    }
+
+    fn push_python(&mut self, file: &Path, line: Option<usize>, hit: &python::Hit, at: &str) {
+        let (code, message, hint) = match &hit.finding {
+            python::Finding::Import(name) => (
+                code::SCRIPT_IMPORT,
+                format!(
+                    "the Python script{at} imports `{name}`, which the sandbox does not provide"
+                ),
+                python::import_hint(name),
+            ),
+            python::Finding::Open => (
+                code::SCRIPT_OPEN,
+                format!("the Python script{at} calls `open(`; scripts have no file access"),
+                "use the response, variables or the collection's data files (data/*.csv) instead"
+                    .into(),
+            ),
+        };
+        self.push(Level::Error, code, file, line, message, hint);
     }
 
     fn check_collection_file(&mut self, file: &Path, text: &str) {
@@ -889,6 +1141,7 @@ impl Validator {
         };
         // A bad `lang` is reported; the rest of the file is still checked.
         let patched = self.check_langs(file, text, &t);
+        self.check_python_scripts(file, text, &t);
         let Some(meta) = self.typed_as::<CollectionMeta>(file, text, patched.as_deref(), &t) else {
             return;
         };
@@ -903,16 +1156,164 @@ impl Validator {
         };
         // A bad `lang` is reported; the rest of the file is still checked.
         let patched = self.check_langs(file, text, &t);
+        self.check_python_scripts(file, text, &t);
         let Some(meta) = self.typed_as::<FolderMeta>(file, text, patched.as_deref(), &t) else {
             return;
         };
         self.auth_problems(file, text, &meta.auth, "auth");
         self.note_uses(file, text, &serde_json::to_value(&meta.auth).ok());
+        self.check_fixtures(file, text, &meta.fixtures);
+    }
+
+    /// `[[fixtures]]` of a folder (ADR 0048): a known kind with its own keys, a mock source
+    /// inside the project, a loopback port in 1024..=65535 used once, fault rules shaped as
+    /// `rigel mock --fault` takes them, a known service name.
+    fn check_fixtures(&mut self, file: &Path, text: &str, fixtures: &[rigel_model::FixtureSpec]) {
+        let mut ports = BTreeSet::new();
+        for (i, f) in fixtures.iter().enumerate() {
+            let line = fixture_line(text, i);
+            for (message, hint) in fixture_problems(&self.base, f) {
+                self.push(Level::Error, code::KIND, file, line, message, hint);
+            }
+            if let Some(p) = f.port
+                && !ports.insert(p)
+            {
+                self.push(
+                    Level::Error,
+                    code::KIND,
+                    file,
+                    line,
+                    format!("port {p} is used by two fixtures of this folder"),
+                    "give each mock its own port".into(),
+                );
+            }
+        }
+    }
+
+    /// OAuth 2.0 signed assertions (ADR 0044): the key is named, never written. A missing
+    /// or malformed name is reported here; whether the name is a secret variable is checked
+    /// once every environment is known ([`Self::check_key_vars`]).
+    fn key_var_problems(&mut self, file: &Path, text: &str, auth: &rigel_model::Auth) {
+        let rigel_model::Auth::OAuth2(o) = auth else {
+            return;
+        };
+        let signs = o.client_auth == rigel_model::OAuth2ClientAuth::PrivateKeyJwt
+            || o.grant == rigel_model::OAuth2Grant::JwtBearer;
+        if !signs {
+            return;
+        }
+        let at = |k: &str| line_of_key(text, &[Seg::Key("auth".into()), Seg::Key(k.into())]);
+        let name = o.client_key_var.as_deref().map(str::trim).unwrap_or("");
+        if name.is_empty() {
+            self.push(
+                Level::Error,
+                code::SECRET,
+                file,
+                at("client_auth").or_else(|| at("grant")),
+                "OAuth 2.0 private_key_jwt / jwt_bearer needs `client_key_var`".into(),
+                "add `client_key_var = \"APP_CERT\"`: the name of a secret variable holding \
+                 the PEM private key or base64 PKCS#12 bundle (value in the OS keychain, a vault \
+                 reference or RIGEL_SECRET_APP_CERT)"
+                    .into(),
+            );
+        }
+        for (field, value) in [
+            ("client_key_var", o.client_key_var.as_deref()),
+            (
+                "client_key_password_var",
+                o.client_key_password_var.as_deref(),
+            ),
+        ] {
+            let Some(v) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+                continue;
+            };
+            let is_name = v.len() <= 128
+                && v.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+            if !is_name {
+                self.push(
+                    Level::Error,
+                    code::SECRET,
+                    file,
+                    at(field),
+                    format!("`auth.{field}` must be the name of a secret, not a value"),
+                    "write the bare variable name (`APP_CERT`, no {{braces}}); the key or \
+                     password itself lives in the OS keychain, a vault reference or \
+                     RIGEL_SECRET_<NAME> (rotate it if it was committed)"
+                        .into(),
+                );
+                continue;
+            }
+            let rel = self.rel(file);
+            self.key_vars.push(KeyVar {
+                var: v.to_owned(),
+                field,
+                file: rel,
+                line: at(field),
+            });
+        }
+    }
+
+    /// Every `client_key_var` must name a secret variable: defined but not secret is an
+    /// error (its value would be stored in the file and shown); defined nowhere is a
+    /// warning (it can still come from RIGEL_SECRET_<NAME> in CI).
+    fn check_key_vars(&mut self) {
+        if !self.envs_loaded || self.envs.is_empty() {
+            return;
+        }
+        let vars = std::mem::take(&mut self.key_vars);
+        for k in &vars {
+            let plain: Vec<&str> = self
+                .envs
+                .iter()
+                .filter(|e| e.keys.contains(&k.var) && !e.secret_keys.contains(&k.var))
+                .map(|e| e.name.as_str())
+                .collect();
+            let anywhere = self.envs.iter().any(|e| e.keys.contains(&k.var));
+            let (level, message) = if !plain.is_empty() {
+                (
+                    Level::Error,
+                    format!(
+                        "`{}` (auth.{}) is not marked secret in environment(s): {}",
+                        k.var,
+                        k.field,
+                        plain.join(", ")
+                    ),
+                )
+            } else if !anywhere {
+                (
+                    Level::Warning,
+                    format!(
+                        "`{}` (auth.{}) is not a secret variable of any environment",
+                        k.var, k.field
+                    ),
+                )
+            } else {
+                continue;
+            };
+            self.problems.push(Problem {
+                level,
+                code: code::SECRET,
+                file: k.file.clone(),
+                line: k.line,
+                message,
+                hint: format!(
+                    "add `{}` with `secret = true` and an empty value to every environment \
+                     (value in the OS keychain or a vault reference), or set RIGEL_SECRET_{} in CI",
+                    k.var, k.var
+                ),
+            });
+        }
+        self.key_vars = vars;
     }
 
     fn auth_problems(&mut self, file: &Path, text: &str, auth: &rigel_model::Auth, at: &str) {
+        self.key_var_problems(file, text, auth);
         for field in checks::auth_literals(auth, at) {
             let leaf = field.rsplit('.').next().unwrap_or(&field).to_owned();
+            if self.overridden(file, &leaf) {
+                continue;
+            }
             self.push(
                 Level::Error,
                 code::SECRET,
@@ -951,6 +1352,7 @@ impl Validator {
         };
         // A bad `lang` is reported; the rest of the file is still checked.
         let patched = self.check_langs(file, text, &t);
+        self.check_python_scripts(file, text, &t);
         let Some(mut r) = self.typed_as::<Request>(file, text, patched.as_deref(), &t) else {
             return;
         };
@@ -974,7 +1376,11 @@ impl Validator {
                 "add `name = \"Create order\"` (shown in the sidebar and reports)".into(),
             );
         }
+        self.key_var_problems(file, text, &r.auth);
         for (field, key) in checks::request_literals(&r) {
+            if self.overridden(file, &key) {
+                continue;
+            }
             self.push(
                 Level::Error,
                 code::SECRET,
@@ -1392,6 +1798,52 @@ fn walk_collection(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
             || (!is_root && name == rigel_model::fs::FOLDER_FILE)
             || rigel_model::fs::is_item_file(&name)
         {
+            out.push(path);
+        }
+    }
+}
+
+/// The line in the TOML `text` of a script finding, given the line `code_line` of its `code =`
+/// key: the finding's own line when its text is found there (a `'''` string starts on the next
+/// line or on the same one), else the first later line with that text, else `code_line`.
+fn script_line(text: &str, code_line: usize, hit: &python::Hit) -> usize {
+    let lines: Vec<&str> = text.lines().collect();
+    let same = |n: usize| {
+        n >= 1 && lines.get(n - 1).is_some_and(|l| l.trim() == hit.text) && !hit.text.is_empty()
+    };
+    for n in [code_line + hit.line, code_line + hit.line - 1] {
+        if same(n) {
+            return n;
+        }
+    }
+    (code_line..=lines.len())
+        .find(|&n| same(n))
+        .unwrap_or(code_line)
+}
+
+/// `*.py` files under the script library, sorted, a few levels deep.
+fn python_libs(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > 8 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<(PathBuf, bool)> = rd
+        .filter_map(Result::ok)
+        .map(|e| (e.path(), e.file_type().is_ok_and(|t| t.is_dir())))
+        .collect();
+    entries.sort();
+    for (path, is_dir) in entries {
+        let hidden = path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with('.'));
+        if hidden {
+            continue;
+        }
+        if is_dir {
+            python_libs(&path, depth + 1, out);
+        } else if path.extension().is_some_and(|e| e == "py") {
             out.push(path);
         }
     }

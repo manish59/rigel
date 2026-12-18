@@ -34,3 +34,6 @@ rigel-script = { workspace = true, features = ["python"] }
 rigel-model.workspace = true
 wiremock.workspace = true
 reqwest = { workspace = true, features = ["json", "form", "query"] }
+# Test certificates for private_key_jwt (already in the tree through rigel-engine's tests).
+rcgen = "0.14"
+

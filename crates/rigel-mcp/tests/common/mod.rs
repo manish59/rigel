@@ -113,6 +113,9 @@ const PRESET_ENV: &[(&str, &str)] = &[
         "RIGEL_SECRET_ORDERS_DB_URL_077",
         "postgres://app@db.example.invalid:5432/orders",
     ),
+    // A project's own `.rigel/policy.toml` applies (RIGEL-AUDIT-101 tests); no fixture has
+    // one unless a test writes it.
+    ("RIGEL_TRUST_POLICY_FILES", "1"),
 ];
 
 /// Set [`PRESET_ENV`] once. Every test reaches this through [`Fixture::new`] before it

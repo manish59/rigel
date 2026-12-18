@@ -728,6 +728,7 @@ impl Cx {
             disable_pkce: disable_pkce && grant == OAuth2Grant::AuthorizationCode,
             refresh_token: non_empty(Some(take(p, "refreshToken"))),
             extra_params,
+            ..OAuth2Auth::default()
         };
         // Cached token state and UI-only fields; Rigel fetches its own tokens.
         for k in [
@@ -740,7 +741,7 @@ impl Cx {
             p.remove(k);
         }
         self.warn_leftovers(p, label, "OAuth 2.0");
-        Auth::OAuth2(a)
+        Auth::OAuth2(Box::new(a))
     }
 
     fn auth_jwt(&mut self, p: &mut HashMap<String, String>, label: &str) -> Auth {

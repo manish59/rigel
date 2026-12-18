@@ -24,8 +24,13 @@ pub struct SummaryArgs {
 /// Arguments of `rigel prove`.
 #[derive(Args)]
 pub struct ProveArgs {
-    /// A collection, folder or item file to prove.
+    /// A collection, folder or item file to prove (default: the current folder).
+    #[arg(default_value = ".")]
     pub path: PathBuf,
+    /// Prove only this folder or request of the collection (path or name), as `rigel run
+    /// --folder` takes it.
+    #[arg(long)]
+    pub folder: Option<String>,
     /// Environment to run in (default: the project's selected one). Production is refused.
     #[arg(short = 'e', long = "env")]
     pub environment: Option<String>,
@@ -62,10 +67,44 @@ pub fn summary(a: SummaryArgs, json: bool) -> Result<bool> {
     Ok(true)
 }
 
+/// The collection path `--folder` names: a folder or item path (below the path argument when
+/// it is a folder), or a folder or request name. Fails when nothing matches.
+fn folder_scope(c: &rigel_model::Collection, base: &str, folder: &str) -> Result<String> {
+    let sel = folder.trim().trim_matches('/');
+    let joined = if base.is_empty() {
+        sel.to_owned()
+    } else {
+        format!("{base}/{sel}")
+    };
+    let mut by_name = None;
+    for (anc, item) in c.flatten() {
+        if item.path == joined || item.path == sel {
+            return Ok(item.path.clone());
+        }
+        for f in anc.iter().filter(|f| !f.path.is_empty()) {
+            if f.path == joined || f.path == sel {
+                return Ok(f.path.clone());
+            }
+            if by_name.is_none() && f.name == sel {
+                by_name = Some(f.path.clone());
+            }
+        }
+        if by_name.is_none() && item.request.name == sel {
+            by_name = Some(item.path.clone());
+        }
+    }
+    by_name
+        .ok_or_else(|| anyhow!("--folder {sel:?} matches no folder or request in the collection"))
+}
+
 /// Run `rigel prove`.
 pub async fn prove(a: ProveArgs, json: bool) -> Result<bool> {
     let (root, scope) = rigel_assure::summary::locate(&a.path).map_err(|e| anyhow!(e))?;
     let collection = rigel_model::fs::load_collection(&root)?;
+    let scope = match a.folder.as_deref() {
+        None => scope,
+        Some(f) => folder_scope(&collection, &scope, f)?,
+    };
     let environment =
         pick_environment(&root, &collection, a.environment.as_deref()).map_err(|e| anyhow!(e))?;
     refuse_production(environment.as_ref()).map_err(|e| anyhow!(e))?;

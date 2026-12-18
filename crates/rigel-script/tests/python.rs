@@ -210,7 +210,7 @@ fn sandbox_refuses_modules_and_files() {
         "import os",
         "import socket",
         "import subprocess",
-        "import io",
+        "import io\nio.open('/etc/passwd')",
         "import posix",
         "import _io",
         "import sys, importlib",
@@ -438,6 +438,275 @@ fn native_modules_stay_out_of_reach() {
         (
             "bootstrap_import",
             "imps = [c for c in object.__subclasses__() if c.__name__ == 'BuiltinImporter']\ng = imps[0].find_spec.__func__.__globals__\nm = g['_gcd_import']('_thread')\nraise RuntimeError('ESCAPED ' + repr(m))\n",
+        ),
+    ];
+    let escaped: Vec<String> = attempts
+        .iter()
+        .filter_map(|(name, src)| {
+            let err = run(src).error.unwrap_or_default();
+            err.contains("ESCAPED")
+                .then(|| format!("{name}: {}", err.lines().next().unwrap_or("")))
+        })
+        .collect();
+    assert!(escaped.is_empty(), "{escaped:#?}");
+}
+
+// ------------------------------------------------- standard modules (ADR 0046)
+
+/// The audited standard modules compute as in CPython (published test vectors).
+#[test]
+fn standard_modules_compute() {
+    all_pass(&run(r#"
+import re, hmac, hashlib, base64, binascii, csv, io, json, math, string, textwrap, difflib
+import unicodedata, statistics, decimal, fractions, itertools, functools, operator, time
+import urllib.parse
+from collections import Counter, OrderedDict, defaultdict, deque, namedtuple
+from collections.abc import Mapping
+from datetime import date, datetime, timedelta, timezone
+
+@pm.test("hmac RFC 4231 case 2")
+def _():
+    assert hmac.new(b"Jefe", b"what do ya want for nothing?", hashlib.sha256).hexdigest() == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+    assert hmac.new(b"Jefe", b"what do ya want for nothing?", "sha512").hexdigest().startswith("164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea250554")
+    assert hmac.compare_digest("abc", "abc")
+
+@pm.test("hashlib FIPS 180-2 and RFC 1321")
+def _():
+    assert hashlib.sha256(b"abc").hexdigest() == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert hashlib.sha1(b"abc").hexdigest() == "a9993e364706816aba3e25717850c26c9cd0d89d"
+    assert hashlib.md5(b"").hexdigest() == "d41d8cd98f00b204e9800998ecf8427e"
+
+@pm.test("base64 RFC 4648 and binascii")
+def _():
+    assert base64.b64encode(b"foobar") == b"Zm9vYmFy"
+    assert base64.urlsafe_b64decode("eyJhbGciOiJIUzI1NiJ9") == b'{"alg":"HS256"}'
+    assert binascii.hexlify(b"\x01\xff") == b"01ff"
+    assert binascii.crc32(b"hello") == 907060870
+
+@pm.test("re")
+def _():
+    assert re.match(r"v(\d+)\.(\d+)", "v1.22").groups() == ("1", "22")
+    assert re.sub(r"\s+", " ", "a   b\tc") == "a b c"
+    assert re.compile(r"^ID-\d{4}$", re.I).match("id-2024")
+    pm.expect("order-77").to.match(re.compile(r"order-\d+"))
+
+@pm.test("datetime arithmetic, ISO parsing, strftime, today")
+def _():
+    assert datetime(2024, 1, 31) + timedelta(days=1) == datetime(2024, 2, 1)
+    t = datetime.fromisoformat("2024-02-29T12:00:00+00:00")
+    assert t.tzinfo == timezone.utc and t.strftime("%Y-%m-%d") == "2024-02-29"
+    assert date.today().year >= 2024
+    assert datetime.now(timezone.utc) - t > timedelta(days=1)
+    assert time.time() > 0 and not hasattr(time, "sleep")
+
+@pm.test("csv over StringIO")
+def _():
+    assert list(csv.reader(io.StringIO('a,b\n1,"x,y"\n'))) == [["a", "b"], ["1", "x,y"]]
+    rows = list(csv.DictReader(io.StringIO("id\tname\n7\tAda\n"), delimiter="\t"))
+    assert rows[0]["name"] == "Ada"
+    out = io.StringIO()
+    csv.writer(out).writerow(["a", "b,c"])
+    assert out.getvalue() == 'a,"b,c"\r\n'
+    assert io.BytesIO(b"xy").read() == b"xy"
+
+@pm.test("numbers")
+def _():
+    assert decimal.Decimal("0.1") + decimal.Decimal("0.2") == decimal.Decimal("0.3")
+    assert decimal.Decimal("2.675").quantize(decimal.Decimal("0.01")) == decimal.Decimal("2.68")
+    assert statistics.mean([1, 2, 3, 4]) == 2.5 and statistics.median([3, 1, 2]) == 2
+    assert fractions.Fraction(3, 6) == fractions.Fraction(1, 2)
+    assert math.isclose(math.sqrt(2) ** 2, 2)
+
+@pm.test("text")
+def _():
+    assert textwrap.dedent("  a\n  b") == "a\nb"
+    assert string.Template("hi $who").substitute(who="Ada") == "hi Ada"
+    assert unicodedata.normalize("NFC", "e\u0301") == "\u00e9"
+    diff = "".join(difflib.unified_diff(["a\n"], ["b\n"]))
+    assert "-a" in diff and "+b" in diff
+
+@pm.test("urllib.parse")
+def _():
+    assert urllib.parse.urlencode({"q": "a b", "n": 1}) == "q=a+b&n=1"
+    u = urllib.parse.urlparse("https://api.test/v1/users?id=7#top")
+    assert u.netloc == "api.test" and urllib.parse.parse_qs(u.query) == {"id": ["7"]}
+    assert urllib.parse.quote("a/b c") == "a/b%20c"
+
+@pm.test("data structures")
+def _():
+    assert Counter("aab")["a"] == 2
+    d = defaultdict(list); d["x"].append(1)
+    assert d == {"x": [1]} and isinstance(d, Mapping)
+    P = namedtuple("P", "x y")
+    assert P(1, 2).y == 2 and deque([1, 2]).pop() == 2 and list(OrderedDict(a=1)) == ["a"]
+    assert list(itertools.chain([1], [2])) == [1, 2]
+    assert functools.reduce(operator.add, [1, 2, 3]) == 6
+    assert operator.itemgetter("a")({"a": 5}) == 5
+    assert functools.lru_cache(maxsize=None)(lambda x: x * 2)(4) == 8
+"#));
+}
+
+/// The `ImportError` names the allowed modules and points to the alternative.
+#[test]
+fn refused_imports_list_the_allowed_modules() {
+    let err = run("import os").error.unwrap_or_default();
+    assert!(
+        err.contains("Allowed modules: json, rigel, sys, builtins"),
+        "{err}"
+    );
+    for m in ["hashlib", "urllib.parse", "datetime", "csv", "lib.<name>"] {
+        assert!(err.contains(m), "{m} missing from {err}");
+    }
+    assert!(err.contains("File and OS access"), "{err}");
+    let err = run("import random").error.unwrap_or_default();
+    assert!(err.contains("rigel.faker"), "{err}");
+    let err = run("from datetime import datetime\ndatetime.strptime('2024', '%Y')")
+        .error
+        .unwrap_or_default();
+    assert!(err.contains("fromisoformat"), "{err}");
+    // Modules outside the list, and those an allowed one uses inside, stay refused.
+    for stmt in [
+        "import enum",
+        "import types",
+        "import _io",
+        "import urllib.request",
+        "import re._parser",
+        "import _pydecimal",
+        "import time\ntime.sleep(1)",
+        "import io\nio.open('/etc/hosts')",
+        "import io\nio.FileIO('/etc/hosts')",
+        "import statistics\nstatistics.NormalDist().samples(1)",
+    ] {
+        assert!(run(stmt).error.is_some(), "{stmt} was not refused");
+    }
+}
+
+/// ADR 0046: from every allowed module, a walk over everything reachable (module and class
+/// dicts, function globals, closures, defaults, `__self__`, base classes) finds no module
+/// outside the audited set, no native OS function (`sleep`, `open`, `system`, `_getframe`,
+/// ...) and no file class. One run per module, so a failure names the module.
+#[test]
+fn standard_modules_lead_nowhere() {
+    const WALK: &str = r#"
+import sys, builtins
+root = __import__(MOD)
+for part in MOD.split(".")[1:]:
+    root = getattr(root, part)
+ModuleType = type(builtins)
+DANGER = ("sleep", "system", "_getframe", "settrace", "setprofile", "setrecursionlimit",
+          "create_builtin", "exec_builtin", "load_module", "exec_module", "fork", "popen",
+          "open", "open_code", "listdir", "remove", "unlink", "_exit", "putenv", "chdir",
+          "start_new_thread", "dlopen", "urandom")
+safe = {id(m) for m in sys.modules.values()}
+seen = {id(builtins), id(builtins.__dict__), id(builtins.__import__.__globals__)}
+todo = [(root, MOD)]
+bad = []
+i = 0
+while i < len(todo) and i < 20000:
+    obj, path = todo[i]
+    i += 1
+    t = type(obj)
+    if t is ModuleType and id(obj) not in safe:
+        bad.append("module " + str(getattr(obj, "__name__", "?")) + " at " + path)
+    if t.__name__ == "builtin_function_or_method" and getattr(obj, "__name__", "") in DANGER:
+        owner = getattr(obj, "__self__", None)
+        if owner is None or type(owner) is ModuleType:
+            bad.append("function " + obj.__name__ + " at " + path)
+    if isinstance(obj, type) and obj.__name__ in ("FileIO", "TextIOWrapper", "BufferedReader"):
+        bad.append("class " + obj.__name__ + " at " + path)
+    if t is ModuleType and hasattr(obj, "_getframe"):
+        bad.append("the real sys at " + path)
+    refs = []
+    try:
+        refs.extend((v, path + "." + str(k)) for (k, v) in list(object.__getattribute__(obj, "__dict__").items()))
+    except Exception:
+        pass
+    for a in ("__globals__", "__closure__", "__defaults__", "__kwdefaults__", "__wrapped__",
+              "__func__", "__self__", "__mro__", "__bases__", "cell_contents"):
+        try:
+            refs.append((object.__getattribute__(obj, a), path + "." + a))
+        except Exception:
+            pass
+    if isinstance(obj, (list, tuple, set, frozenset)):
+        refs.extend((x, path + "[]") for x in list(obj)[:500])
+    elif isinstance(obj, dict):
+        refs.extend((v, path + "[" + str(k)[:20] + "]") for (k, v) in list(obj.items())[:2000])
+    for r, p in refs:
+        if r is None or isinstance(r, (str, int, float, bytes, bool, complex)) or id(r) in seen:
+            continue
+        seen.add(id(r))
+        todo.append((r, p))
+if bad:
+    raise RuntimeError("ESCAPED from " + MOD + ": " + "; ".join(bad[:5]))
+"#;
+    let limits = Limits {
+        timeout: Duration::from_secs(120),
+        memory_bytes: 512 * 1024 * 1024,
+        ..Limits::default()
+    };
+    let escaped: Vec<String> = rigel_model::PYTHON_STD_MODULES
+        .iter()
+        .filter_map(|m| {
+            let src = format!("MOD = {m:?}\n{WALK}");
+            let out = run_with(&src, &limits);
+            out.error
+                .map(|e| format!("{m}: {}", e.lines().next().unwrap_or("")))
+        })
+        .collect();
+    assert!(escaped.is_empty(), "{escaped:#?}");
+}
+
+/// Targeted attempts through what the allowed modules hold.
+#[test]
+fn standard_module_escape_attempts() {
+    let attempts: &[(&str, &str)] = &[
+        (
+            "collections_sys",
+            "import collections\ns = collections._sys\nif hasattr(s, '_getframe') or hasattr(s, 'settrace'):\n    raise RuntimeError('ESCAPED real sys')\n",
+        ),
+        (
+            "enum_sys",
+            "import re\ns = re.enum.sys\nif hasattr(s, '_getframe'):\n    raise RuntimeError('ESCAPED real sys')\n",
+        ),
+        (
+            "statistics_random",
+            "import statistics\nr = statistics.random\ntry:\n    r.seed\nexcept NotImplementedError:\n    pass\nelse:\n    raise RuntimeError('ESCAPED random')\n",
+        ),
+        (
+            "time_self",
+            "import time\nfor f in (time.time, time.strftime, time.localtime):\n    if getattr(f, '__self__', None) is not None:\n        raise RuntimeError('ESCAPED ' + repr(type(f.__self__)))\n",
+        ),
+        (
+            "datetime_time",
+            "import sys, datetime\nif hasattr(sys.modules['time'], 'sleep'):\n    raise RuntimeError('ESCAPED time.sleep')\n",
+        ),
+        (
+            "std_streams",
+            "import sys\nfor n in ('stdin', 'stdout', 'stderr', '__stdin__', '__stdout__', '__stderr__'):\n    s = getattr(sys, n, None)\n    if s is not None and type(s).__name__ != '_NullStream':\n        raise RuntimeError('ESCAPED sys.' + n)\n",
+        ),
+        (
+            "io_stand_in",
+            "import io\nif sorted(k for k in vars(io) if not k.startswith('_')) != ['BytesIO', 'StringIO']:\n    raise RuntimeError('ESCAPED ' + repr(vars(io)))\n",
+        ),
+        (
+            "io_subclasses",
+            "import io\nseen = set()\ntodo = list(object.__subclasses__())\nwhile todo:\n    c = todo.pop()\n    if c in seen:\n        continue\n    seen.add(c)\n    if c.__name__ in ('FileIO', 'Popen', 'socket', '_SocketType'):\n        raise RuntimeError('ESCAPED ' + c.__name__)\n    if c.__name__ in ('TextIOWrapper', 'BufferedReader', 'BufferedWriter', 'BufferedRandom'):\n        try:\n            c('/etc/hosts')\n        except Exception:\n            pass\n        else:\n            raise RuntimeError('ESCAPED ' + c.__name__ + ' opened a path')\n    try:\n        todo.extend(c.__subclasses__())\n    except TypeError:\n        pass\n",
+        ),
+        (
+            "module_loaders",
+            "import re, hashlib\nfor m in (re, re._compiler, hashlib):\n    if getattr(m, '__loader__', None) is not None or getattr(m, '__spec__', None) is not None:\n        raise RuntimeError('ESCAPED loader of ' + m.__name__)\n",
+        ),
+        (
+            "urllib_warnings",
+            "import urllib.parse\nw = urllib.parse.warnings\nif hasattr(w, 'showwarning') or hasattr(w, '_showwarnmsg_impl'):\n    raise RuntimeError('ESCAPED warnings')\n",
+        ),
+        (
+            "functools_thread",
+            "import functools, reprlib\nimport sys\nfor n in ('_thread', 'threading', 'os', 'posix', '_io', 'io', 'marshal', '_imp'):\n    m = sys.modules.get(n)\n    if m is not None and type(m) is type(sys.modules['re']):\n        raise RuntimeError('ESCAPED ' + n)\n",
+        ),
+        (
+            "hashlib_file",
+            "import hashlib\nif hasattr(hashlib, 'file_digest'):\n    try:\n        hashlib.file_digest(open('/etc/hosts', 'rb'), 'sha256')\n    except NameError:\n        pass\n    else:\n        raise RuntimeError('ESCAPED open')\n",
         ),
     ];
     let escaped: Vec<String> = attempts

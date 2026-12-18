@@ -65,8 +65,8 @@ HTTP and the bearer token is the only protection (put TLS in front of it). Prefe
 | `update_item` | Replace an existing item file, validated the same way. |
 | `create_cross_test` | Write a cross-service test: a folder of numbered `http` / `db` / `message` / `redis` steps with Python test scripts; `save` passes values to later steps, `expect` checks them. |
 | `create_connection` | Write a connection file (`connections/<family>/<name>.toml`) for a database, broker, object store or log backend, **validated first**: known kind and required fields; literal passwords, tokens and keys, passwords inside URLs and `allow_writes = true` are refused (connections stay read-only; a person makes one writable). Returns the secret names (`*_var`) the user must store. |
-| `test_connection` | Check a connection in an environment without running a statement or sending a message: a database is opened with the stored secrets (connect, log in, ping); brokers, storage and log backends get a TCP reachability check of the addresses in the file (no login). Trusted projects only; the policy's host rules (`allowed_hosts`) apply to both. The database login is also held to the session-start hosts: a connection the agent wrote or pointed elsewhere during the session (`create_connection` with `replace`, `set_env_var db_host=…`) is not opened with the stored password at a new host, nor at a host:port the project used only for HTTP. |
-| `validate` | The `rigel validate` report for the project or one file/folder. |
+| `test_connection` | Check a connection in an environment without running a statement or sending a message: a database is opened with the stored secrets (connect, log in, ping); brokers, storage and log backends get a TCP reachability check of the addresses in the file (no login). Trusted projects only; the agent policy's host rules (`allowed_hosts`) apply to both, and so does the governance policy (host and address rules, as the desktop connection Test applies them). The database login is also held to the session-start hosts: a connection the agent wrote or pointed elsewhere during the session (`create_connection` with `replace`, `set_env_var db_host=…`) is not opened with the stored password at a new host, nor at a host:port the project used only for HTTP. |
+| `validate` | The `rigel validate` report for the project or one file/folder, with `overrides`: every reviewed `not-secret.toml` entry (a person's file; every agent write tool refuses it). |
 | `run` | Run an item or folder; one compact entry per step: ok, status, what was sent, failing assertions, output lines, end-to-end timeline; plus `what_this_tests` (the plain-English summary). |
 | `summarize` | What a folder or item tests, in plain English (as `rigel summary`): one line per check, `no check` warnings, `custom logic, review the code` for code it does not recognise. |
 | `prove` | Re-run a folder with deliberate faults (altered response, changed expected value, skipped step) and list every test that cannot fail (as `rigel prove`). Trusted projects only; refused in production environments. |
@@ -77,7 +77,10 @@ HTTP and the bearer token is the only protection (put TLS in front of it). Prefe
 | `traceability` | Requirement to test matrix and problems (untested requirement, unknown id, high risk checked only manually); `clean: true` when none. Capped. |
 | `run_protocol` | Runs the protocol and writes the evidence folder; see below. |
 | `protocol_status` | Read-only freeze status of the protocol: the latest freeze tag (commit, date, counts, digest), whether HEAD is that tag, and the requirement and test files changed since it, or `never frozen`. Agents cannot freeze: a person runs `rigel protocol freeze` or uses the app's Freeze... button. Trusted projects only. |
+| `start_fixtures` | Starts a folder's `[[fixtures]]` (Rigel's own mock from saved examples or an OpenAPI file, or a `rigel services` service) on loopback for the session; runs of those folders then reset them instead of starting their own. Trusted projects only; never another program (ADR 0048). |
+| `reset_fixtures` / `stop_fixtures` | Back to a fresh state (calls and `@N` fault counters forgotten, captures dropped) / stop. Runs (`run`, `run_collection`, `prove`, `run_protocol`) start and stop the fixtures of the folders they touch by themselves and list them under `fixtures` (evidence: setup). |
 | `verify_evidence` | Checks an evidence folder (inside the project) against its `SHA256SUMS`: `OK` or `MISMATCH` with the files, and the fingerprint. |
+| `render_report` | Renders a PDF report of an evidence folder (built-in or `reports/<name>.typ` Typst template) and adds it through the folder's change history; never changes a result. |
 
 The server also offers the file-format guide as the resource `rigel://docs/file-format`
 (text/markdown), the validation guide as `rigel://docs/validation`, and the prompts
@@ -147,8 +150,19 @@ message and Kafka publishes, e-mail, gRPC calls and WebSocket sends. This covers
   when approved, and database writes only when approved (the database hub asks the guard before
   each write). Anything else is refused and listed in `policy_denials`. A method-override
   header (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`) or a `_method` query
-  parameter counts as the method; a GraphQL request is a write only when its document has a
-  `mutation`.
+  parameter counts as the method.
+- A POST whose content is a read (ADR 0047) needs no approval, like a `GET`: a GraphQL query
+  (every operation in the document is a `query`; a `mutation` or `subscription` anywhere is a
+  write), or a SQL read sent to the Databricks, Snowflake, Athena or Redshift Data statement
+  API (the statement goes through the same classifier as database connections). The
+  classifiers are listed in [policy.md](policy.md#reads-sent-as-post). `run_request` and
+  `send_request` return the reason as `read_as` (`graphql:query`, `sql:select:databricks`);
+  in `run` the guard classifies the body it actually sends. Anything a classifier cannot
+  parse, a statement that still holds a `{{variable}}`, and a request with a method-override
+  header are writes and ask. A refused write says why: "a POST counts as a read only when it
+  is a GraphQL query or a SQL read to a known statement API". Other read endpoints (search,
+  export jobs) still ask here: a governance policy's `[[read_requests]]` entry lets them
+  through a `read_only` rule, not past this approval.
 - The prompt also names items whose **scripts** can send requests, publish or write to databases
   or Redis (`rigel.sendRequest`, `rigel.db`, `rigel.redis`, `rigel.messages`). Approving such an item lets
   its scripts do that: script requests may then go to any host the agent policy allows. A
@@ -196,7 +210,10 @@ created in-session is trusted only after the server restarts with the flag). `in
 is refused for user-level files, since trusting from the home folder would trust every project
 you open, including cloned ones you have not read; use `--scope project --trust`.
 `--trust-project` also refuses a project at the home folder or a filesystem root, and the
-walk-up discovery never looks in or above the home folder. Every tool is always listed; in
+walk-up discovery never looks in or above the home folder. Started in the home folder,
+`create_project` works only with a `dir` naming a new folder below it (relative, no `..`, no
+hidden folders) and only after the user confirms that path in the chat (MCP elicitation; a
+client that cannot ask is refused); the home folder itself is never a project (ADR 0048). Every tool is always listed; in
 no-project mode the others answer "call create_project first", and after `create_project` the
 server sends `tools/list_changed` (restart the server if your client does not show the tools).
 A project that exists but has no collection starts too: tools that need a collection say so.
@@ -368,6 +385,17 @@ servers you do not trust, set `allowed_hosts` and `confirm` rules, keep `--allow
 off, and review what a run will do before you approve it.
 
 ## Guardrails: `agent-policy.toml`
+
+The agent policy is on top of the project's governance policy, not instead of it: every
+tool that sends or connects (`run`, `run_request`, `run_collection`, `send_request`,
+`test_connection`, `run_protocol`) also applies the governance policy, loaded as `rigel run`
+loads it (`RIGEL_POLICY`, and the project's `.rigel/policy.toml` when
+`RIGEL_TRUST_POLICY_FILES=1` or an explicit policy's `[discovery] collection_policy = true`).
+Its rules are checked before anything is sent (for `run_request` and `send_request`, on the
+one request with its real URL, timeout, proxy, TLS and auth), then on every send, redirect hop
+and OAuth token fetch, with its address rules on the address dialed. A rule that needs
+confirmation refuses: an agent cannot confirm it. Not applied: the policy's `[limits]`
+(response-size and timeout caps; the agent policy's own caps apply instead).
 
 Looked up in `<collection>/.rigel/agent-policy.toml`, the project's
 `<project>/.rigel/agent-policy.toml` (next to its governance `policy.toml`) and

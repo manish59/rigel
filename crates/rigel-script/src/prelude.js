@@ -28,6 +28,7 @@ const finish = (function () {
     skip: false,
     next: undefined,
     viz: undefined,
+    published: {},
     eventually: [],
   };
 
@@ -774,6 +775,24 @@ const finish = (function () {
       email: (label) => "run-" + (input.info.run_id || "local") + "+" + String(label === undefined ? "user" : label) + "@test.local",
       name: (label) => String(label) + "-" + (input.info.run_id || "local"),
     },
+    evidence: {
+      // ADR 0045: a JSON value for this step's evidence record (the engine re-checks both).
+      publish: (key, value) => {
+        const k = String(key);
+        if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/.test(k)) {
+          throw new TypeError("rigel.evidence.publish: invalid key " + jsonStringify(k) + " (1-64 characters of A-Z a-z 0-9 _ . -)");
+        }
+        const text = jsonStringify(value === undefined ? null : value);
+        if (text === undefined) throw new TypeError("rigel.evidence.publish: the value is not JSON");
+        let size = k.length + text.length;
+        const keys = objectKeys(state.published);
+        for (let i = 0; i < keys.length; i++) {
+          if (keys[i] !== k) size += keys[i].length + jsonStringify(state.published[keys[i]]).length;
+        }
+        if (size > 256 * 1024) throw new RangeError("rigel.evidence.publish: more than 256 KiB published for this step");
+        state.published[k] = jsonParse(text);
+      },
+    },
     visualizer: {
       set: (template, data, options) => {
         state.viz = { template: toStr(template), data: data === undefined ? null : data };
@@ -969,6 +988,7 @@ const finish = (function () {
         out.visualizer = { template: safeStr(state.viz.template), data: data === undefined ? null : jsonParse(data) };
       } catch (_) { /* unserializable data: drop the visualizer */ }
     }
+    if (objectKeys(state.published).length > 0) out.published = state.published;
     if (state.next !== undefined) out.next_request = { name: state.next === null ? null : safeStr(state.next) };
     return ser(out);
   };

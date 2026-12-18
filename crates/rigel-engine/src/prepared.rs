@@ -318,6 +318,7 @@ pub async fn preview_one(
                     error: None,
                     skipped: false,
                     visualizer: None,
+                    published: Default::default(),
                     attempts: 1,
                     flaky: false,
                     quarantined: false,

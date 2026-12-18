@@ -402,12 +402,12 @@ async fn runner_end_to_end() {
             name: "OAuth".into(),
             format: 1,
             description: None,
-            auth: Auth::OAuth2(OAuth2Auth {
+            auth: Auth::OAuth2(Box::new(OAuth2Auth {
                 token_url: "{{base}}/token".into(),
                 client_id: "id".into(),
                 client_secret: "secret".into(),
                 ..Default::default()
-            }),
+            })),
             scripts: Scripts::default(),
         },
     )
@@ -485,12 +485,12 @@ async fn runner_retries_401_when_token_already_expired() {
             name: "OAuth".into(),
             format: 1,
             description: None,
-            auth: Auth::OAuth2(OAuth2Auth {
+            auth: Auth::OAuth2(Box::new(OAuth2Auth {
                 token_url: format!("{}/token", server.uri()),
                 client_id: "id".into(),
                 client_secret: "secret".into(),
                 ..Default::default()
-            }),
+            })),
             scripts: Scripts::default(),
         },
     )
@@ -565,12 +565,12 @@ async fn run_guard_is_consulted_before_the_token_request() {
             name: "OAuth".into(),
             format: 1,
             description: None,
-            auth: Auth::OAuth2(OAuth2Auth {
+            auth: Auth::OAuth2(Box::new(OAuth2Auth {
                 token_url: format!("{}/token", idp.uri()),
                 client_id: "id".into(),
                 client_secret: "secret".into(),
                 ..Default::default()
-            }),
+            })),
             scripts: Scripts::default(),
         },
     )

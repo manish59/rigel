@@ -216,6 +216,20 @@ pub trait SendGuard: Send + Sync + std::fmt::Debug {
     /// Allow (`Ok`) or refuse (`Err(reason)`) one send of `method` to `url`.
     fn check(&self, method: &str, url: &str) -> Result<(), String>;
 
+    /// [`Self::check`] for an HTTP send whose headers and in-memory body are known (`None`
+    /// when it has none or streams it from a file), so a guard can judge its content: a
+    /// GraphQL query or SQL `SELECT` sent as POST is a read (ADR 0047). The default ignores
+    /// the content and asks [`Self::check`].
+    fn check_request(
+        &self,
+        method: &str,
+        url: &str,
+        _headers: &[Header],
+        _body: Option<&[u8]>,
+    ) -> Result<(), String> {
+        self.check(method, url)
+    }
+
     /// Allow or refuse a send that is not an HTTP request: `op` is `publish` (message or mail),
     /// `db-write`, or `item:<kind>` (`item:db`, `item:grpc`, ... for a non-HTTP item), and
     /// `target` its URL or connection name. Keeping these apart from [`Self::check`] means an
@@ -485,9 +499,15 @@ pub(crate) async fn guarded_send(
     let filter = guard.and_then(|g| g.address_filter(&req.method));
     let recording = crate::netlog::Recording::start(http, req, role);
     let hops: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    // The in-memory body goes out again on a hop that keeps the method (307/308).
+    let body = match &req.body {
+        crate::http::PreparedBody::Bytes(b) => Some(&b[..]),
+        _ => None,
+    };
     let hook = |method: &str, url: &str, headers: &[Header]| {
         if let Some(g) = guard {
-            g.check(method, url)?;
+            let body = body.filter(|_| method.eq_ignore_ascii_case(&req.method));
+            g.check_request(method, url, headers, body)?;
         }
         log.record_wire(method, url, headers);
         if recording.is_some() {
@@ -855,6 +875,7 @@ async fn execute_request_inner(
         error: None,
         skipped: false,
         visualizer: None,
+        published: Default::default(),
         attempts: 1,
         flaky: false,
         quarantined: false,
@@ -1100,6 +1121,18 @@ async fn execute_request_inner(
         };
         let mut prepared = built.prepared;
         let resolved_auth = built.resolved_auth;
+        // Evidence of who read the system: the identity of a key-signed token (ADR 0044).
+        if let rigel_model::Auth::OAuth2(c) = &resolved_auth
+            && let Some(id) = auth::oauth2::token_identity(c, &auth_ctx)
+        {
+            p.steps.record(
+                auth::oauth2::oauth2_assertion::STEP_KIND,
+                auth::oauth2::oauth2_assertion::STEP_NAME,
+                id.client_id.clone(),
+                std::time::Instant::now(),
+                Ok(id.outcome()),
+            );
+        }
         result.method = prepared.method.clone();
         // Report the URL as it was before credentials were added to the query.
         result.url = built.display_url;
@@ -1258,7 +1291,9 @@ async fn execute_request_inner(
                     if out.visualizer.is_some() {
                         result.visualizer = out.visualizer;
                     }
-                    if let Some(e) = out.error {
+                    let published =
+                        rigel_script::publish::merge(&mut result.published, out.published);
+                    if let Some(e) = out.error.or(published.err()) {
                         result.error = Some(script_error("test", &owner, e));
                         break;
                     }
@@ -1331,7 +1366,8 @@ pub(crate) async fn run_pre_request(
                 if out.visualizer.is_some() {
                     result.visualizer = out.visualizer;
                 }
-                if let Some(e) = out.error {
+                let published = rigel_script::publish::merge(&mut result.published, out.published);
+                if let Some(e) = out.error.or(published.err()) {
                     result.error = Some(script_error("pre-request", &owner, e));
                     break;
                 }
