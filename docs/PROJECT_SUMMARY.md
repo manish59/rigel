@@ -498,9 +498,9 @@ independent review with no open defects. "(2.0)" marks features planned for rele
 | Signed installers (MSI, PKG, deb/rpm) + auto-update | 🟡 partial | — |
 | Report a problem / request a feature: scrubbed diagnostics preview, prefilled GitHub issue form, crash capture + next-launch banner, `rigel bug-report` | ✅ done | unit |
 | Linux packages: .deb, .rpm, .tar.gz, AppImage, Flatpak; x86_64 + arm64 | 🟡 partial | — |
-| macOS: signed + notarized .dmg (universal), Homebrew cask | 🟡 partial | — |
+| macOS: signed + notarized .dmg (universal), Homebrew cask (tap `manish59/tap`; not notarized yet) | 🟡 partial | — |
 | Windows: signed MSI + winget + portable zip | 🟡 partial | — |
-| CLI packages: Homebrew, apt/rpm repos, cargo install, static musl tarball, Docker image | 🟡 partial | — |
+| CLI packages: Homebrew (tap `manish59/tap`, updated by hand per release), apt/rpm repos, cargo install, static musl tarball, Docker image | 🟡 partial | — |
 | Auto-update with signature verification; enterprise can disable/pin via policy | 🟡 partial | unit, mock, vectors |
 | SBOM, signed release artifacts and build provenance | 🟡 partial | — |
 

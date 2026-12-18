@@ -6,9 +6,9 @@ report to the job summary, and can keep a single pull request comment up to date
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: manish59/rigel/integrations/github-action@v0.9.0-beta.4
+- uses: manish59/rigel/integrations/github-action@v0.9.0-beta.5
   with:
-    version: "0.9.0-beta.4"
+    version: "0.9.0-beta.5"
     collection: ./api
     environment: staging
     trust: "true"

@@ -11,7 +11,7 @@ A response code says little about whether a feature works. Did the row land in t
 Did the event reach Kafka? Did the app send the verification email? Rigel checks all of these
 in **one flow**, from the same files, in the app or in CI.
 
-> **Beta.** The latest published release is 0.9.0-beta.4. It works and is tested, but expect rough edges
+> **Beta.** The latest published release is 0.9.0-beta.5. It works and is tested, but expect rough edges
 > and some breaking changes before 1.0. [Report a problem](https://github.com/manish59/rigel/issues).
 
 ## What you can do with it
@@ -52,6 +52,8 @@ Windows (PowerShell):
 ```powershell
 irm https://raw.githubusercontent.com/manish59/rigel/main/scripts/install.ps1 | iex
 ```
+
+Or with Homebrew (macOS and Linux): `brew install manish59/tap/rigel`.
 
 Or download a package (`.msi`, `.dmg`, `.deb`, `.rpm`, `.AppImage`) from the
 [GitHub Releases page](https://github.com/manish59/rigel/releases).
