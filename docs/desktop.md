@@ -79,7 +79,7 @@ src/
   (ADR 0038) (⌃⌘1–4 on macOS, Ctrl+Alt+1–4 elsewhere; View menu). Clicking the active one
   collapses the sidebar (⌘B toggles it too). Runs, Load tests and Mocks open their tool
   windows; More lists the other tools (Database, Kafka, Messaging, Realtime, gRPC, Proxy,
-  Capture inbox, Network checks and log, Safety, API design, Console, Compare); Settings at
+  Capture inbox, Network checks and log, Safety, API design, Console, Agent Activity, Compare); Settings at
   the bottom opens the Rigel settings. Every item is a Tab stop with a tooltip.
 - **Project** (`ws_view.rs`, ADR 0035) is one tree: the project, its top-level folders
   (`collections/<service>/` on disk), then their folders and requests. There is no view
@@ -242,6 +242,7 @@ Tool windows (`panels/host.rs`, one open at a time, Escape closes, palette comma
 | Runner (`panels/runner`) | Runner: run collection | Cmd-Alt-R | sheet, loads the collection off-thread; header `<project> / <env>`; after a run, "What this tests" (the plain-English summary of what ran, one line of counts, click to expand) sits above the results |
 | Runs (`panels/runs`) | Runs: saved runs and history | Cmd-Alt-U | sheet; left: saved `runs/*.run.toml` (new, edit, duplicate, delete, Run, Run with...); middle: history of the selection with a duration sparkline and retention; right: live run, run detail (results tree, failing-request inspector with the stored response body and headers, timeline, config snapshot; Re-run, Re-run failed only, Pin as baseline, "n requests differ from the baseline" with Show differences, HTML report, export JUnit/JSON/HTML, copy CLI command), compare two runs (changed responses per request with before/after fields, then assertions and timings), config editor. The entity lives for the session so a run continues when the sheet is closed. Every Runner panel run is recorded too, and "Save as run configuration" writes a file |
 | History (`panels/history`) | History: show sent requests | Cmd-Shift-Y | right drawer; Reopen opens a tab; Clear empties it |
+| Agent Activity (`panels/agent_activity`) | Agent Activity: live MCP tool calls | none | right drawer; live 2s background polling of `agent-history.jsonl` while open (Auto-refresh toggle + Refresh), filter chips (`All`, `Denied`, `Errors`, `Allowed`, `Confirmed`, client), per-row Open (in-workspace requests) and secret-safe Copy for AI agents |
 | Console (`panels/console`) | Console: show | Cmd-Alt-C | right drawer; one buffer per session |
 | Import (`panels/import`) | Import collection | Cmd-Shift-I | sheet; `Done(root)` opens the workspace |
 | Export (`panels/export`) | Export collection | Cmd-Shift-E | sheet |

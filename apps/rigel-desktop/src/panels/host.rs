@@ -791,11 +791,25 @@ impl AppView {
         set
     }
 
+    /// Keep an open Agent Activity drawer's known-request set in sync after workspace
+    /// open, folder switch, or background re-index.
+    pub(crate) fn sync_agent_activity_requests(&self, cx: &mut Context<Self>) {
+        let Some(view) = self.tools.agent_activity.clone() else {
+            return;
+        };
+        let known = self.collect_known_requests();
+        let has_ws = self.ws.is_some();
+        view.update(cx, |v, cx| v.set_known_requests(known, has_ws, cx));
+    }
+
     fn open_agent_request(&mut self, req: &str, window: &mut Window, cx: &mut Context<Self>) {
         let needle = req.trim();
         if needle.is_empty() {
             return;
         }
+        // Prefer resolving strictly through the workspace index; only fall back to
+        // canonicalized, workspace-contained item files (never `..`, absolute paths,
+        // or symlinks escaping the workspace root).
         if let Some(ws) = &self.ws {
             let direct = ws
                 .index
@@ -803,7 +817,9 @@ impl AppView {
                 .into_iter()
                 .find(|r| r.path == needle || r.name == needle)
                 .map(|r| r.path.clone())
-                .or_else(|| ws.root.join(needle).is_file().then(|| needle.to_owned()));
+                .or_else(|| {
+                    super::agent_activity::model::resolve_safe_workspace_request(&ws.root, needle)
+                });
             if let Some(path) = direct {
                 self.close_tool(cx);
                 self.open_request(&path, window, cx);
@@ -825,10 +841,8 @@ impl AppView {
                     return Some((i, r.path.clone()));
                 }
                 let candidate = stripped.unwrap_or(needle);
-                m.root
-                    .join(candidate)
-                    .is_file()
-                    .then(|| (i, candidate.to_owned()))
+                super::agent_activity::model::resolve_safe_workspace_request(&m.root, candidate)
+                    .map(|path| (i, path))
             })
         });
         if let Some((i, path)) = member_match {

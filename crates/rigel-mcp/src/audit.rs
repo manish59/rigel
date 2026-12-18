@@ -86,18 +86,21 @@ pub fn rotated_log_path(path: &Path) -> PathBuf {
 }
 
 /// Read up to `max_bytes` from the end of `path` and parse valid [`AuditEntry`] lines.
-fn read_tail_entries_bounded(path: &Path, max_bytes: u64) -> Vec<AuditEntry> {
+///
+/// Returns `(entries, reached_start)` where `reached_start` is `true` when the file was read
+/// from byte offset 0 (including when the file does not exist).
+fn read_tail_entries_bounded(path: &Path, max_bytes: u64) -> (Vec<AuditEntry>, bool) {
     let Ok(mut f) = std::fs::File::open(path) else {
-        return Vec::new();
+        return (Vec::new(), true);
     };
     let len = f.metadata().map_or(0, |m| m.len());
     let from = len.saturating_sub(max_bytes);
     if f.seek(SeekFrom::Start(from)).is_err() {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     let mut raw = Vec::new();
     if f.take(max_bytes).read_to_end(&mut raw).is_err() {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     let mut text = String::from_utf8_lossy(&raw).into_owned();
     if from > 0 {
@@ -106,29 +109,29 @@ fn read_tail_entries_bounded(path: &Path, max_bytes: u64) -> Vec<AuditEntry> {
             .split_once('\n')
             .map_or_else(String::new, |(_, r)| r.to_owned());
     }
-    text.lines()
+    let entries = text
+        .lines()
         .filter_map(|l| serde_json::from_str::<AuditEntry>(l).ok())
-        .collect()
+        .collect();
+    (entries, from == 0)
 }
 
-/// Synchronously read up to the last `limit` audit entries from `path` (chronological order,
-/// oldest to newest, matching [`Audit::tail`]).
-///
-/// Reads are bounded to the tail of the file (`TAIL_READ_BYTES`), missing files return an empty
-/// list, malformed JSON lines are skipped gracefully, and if the active file has fewer than
-/// `limit` entries the rotated `.1` backup (when present) is consulted for older entries.
-pub fn read_recent_sync(path: &Path, limit: usize) -> Vec<AuditEntry> {
+fn read_recent_sync_bounded(path: &Path, limit: usize, max_bytes: u64) -> Vec<AuditEntry> {
     if limit == 0 {
         return Vec::new();
     }
-    let mut current = read_tail_entries_bounded(path, TAIL_READ_BYTES);
+    let (mut current, reached_start) = read_tail_entries_bounded(path, max_bytes);
     if current.len() >= limit {
         let skip = current.len() - limit;
         current.drain(..skip);
         return current;
     }
+    if !reached_start {
+        // Active file exceeded `max_bytes`; do not splice `.1` across an unread gap.
+        return current;
+    }
     let rotated = rotated_log_path(path);
-    let mut older = read_tail_entries_bounded(&rotated, TAIL_READ_BYTES);
+    let (mut older, _) = read_tail_entries_bounded(&rotated, max_bytes);
     if older.is_empty() {
         return current;
     }
@@ -137,6 +140,17 @@ pub fn read_recent_sync(path: &Path, limit: usize) -> Vec<AuditEntry> {
     older.drain(..skip);
     older.extend(current);
     older
+}
+
+/// Synchronously read up to the last `limit` audit entries from `path` (chronological order,
+/// oldest to newest, matching [`Audit::tail`]).
+///
+/// Reads are bounded to the tail of the file (`TAIL_READ_BYTES`), missing files return an empty
+/// list, malformed JSON lines are skipped gracefully, and if the entire active file was read from
+/// offset 0 and has fewer than `limit` entries, the rotated `.1` backup (when present) is
+/// consulted for older entries.
+pub fn read_recent_sync(path: &Path, limit: usize) -> Vec<AuditEntry> {
+    read_recent_sync_bounded(path, limit, TAIL_READ_BYTES)
 }
 
 /// Writer/reader for the history file.
@@ -389,7 +403,8 @@ mod tests {
         }
         std::fs::write(&path, &lines).unwrap();
         // Bound read to roughly the last ~400 bytes so `from > 0` lands mid-line.
-        let tail = read_tail_entries_bounded(&path, 400);
+        let (tail, reached_start) = read_tail_entries_bounded(&path, 400);
+        assert!(!reached_start);
         assert!(!tail.is_empty());
         assert!(tail.len() < 20);
         assert_eq!(tail.last().unwrap().ts_ms, 20);
@@ -397,5 +412,47 @@ mod tests {
         for w in tail.windows(2) {
             assert_eq!(w[0].ts_ms + 1, w[1].ts_ms);
         }
+    }
+
+    #[test]
+    fn read_recent_sync_does_not_splice_rotated_when_active_exceeds_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = default_log_path(dir.path());
+        let rotated = rotated_log_path(&path);
+
+        let mut old1 = entry("claude-code", "s0", None);
+        old1.ts_ms = 1;
+        let mut old2 = entry("claude-code", "s0", None);
+        old2.ts_ms = 2;
+        std::fs::write(
+            &rotated,
+            format!(
+                "{}\n{}\n",
+                serde_json::to_string(&old1).unwrap(),
+                serde_json::to_string(&old2).unwrap()
+            ),
+        )
+        .unwrap();
+
+        let mut active = String::new();
+        for i in 10..=29u64 {
+            let mut e = entry("cursor", "s1", None);
+            e.ts_ms = i;
+            e.request = Some(format!("folder/request-{i:02}.toml"));
+            active.push_str(&serde_json::to_string(&e).unwrap());
+            active.push('\n');
+        }
+        std::fs::write(&path, &active).unwrap();
+
+        // Active file is much larger than 400 bytes, so `from > 0` and fewer than `limit=10`
+        // entries fit in the tail window. `.1` MUST NOT be spliced across the unread gap.
+        let got = read_recent_sync_bounded(&path, 10, 400);
+        assert!(!got.is_empty());
+        assert!(got.len() < 10);
+        assert!(
+            got.iter().all(|e| e.ts_ms >= 10),
+            "must not include rotated entries across an unread gap: {got:?}"
+        );
+        assert_eq!(got.last().unwrap().ts_ms, 29);
     }
 }

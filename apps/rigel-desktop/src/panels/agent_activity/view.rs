@@ -13,8 +13,9 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use rigel_mcp::audit::AuditEntry;
 
 use super::model::{
-    AgentActivityModel, DecisionFilter, DecisionKind, classify_decision, decision_pill_label,
-    format_bytes, format_duration, format_entry_for_agent, is_error, relative_time,
+    AgentActivityModel, DecisionFilter, DecisionKind, EntryKey, classify_decision,
+    decision_pill_label, format_bytes, format_duration, format_entry_for_agent, is_error,
+    is_safe_relative_item_path, poll_log_incremental, relative_time,
 };
 use crate::theme::{Palette, font, pal, radius, s};
 use crate::ui::{badge, empty_state_i, icon, icon_btn, pill, reset_link, switch, vscroll};
@@ -35,8 +36,8 @@ pub enum AgentActivityEvent {
 pub struct AgentActivityView {
     model: AgentActivityModel,
     shown: Vec<usize>,
-    /// Index into `model.entries()` whose error/detail section is expanded.
-    expanded: Option<usize>,
+    /// Stable identity of the expanded entry so refreshes never shift expansion.
+    expanded: Option<EntryKey>,
     /// Indexed request paths and names in the active workspace (for the "Open" button).
     known_requests: HashSet<String>,
     /// Whether any workspace is currently open.
@@ -45,14 +46,15 @@ pub struct AgentActivityView {
     _search_sub: Subscription,
     auto_refresh: bool,
     _poll: Option<gpui::Task<()>>,
+    _reload_task: Option<gpui::Task<()>>,
     tz_offset_min: i32,
 }
 
 impl EventEmitter<AgentActivityEvent> for AgentActivityView {}
 
 impl AgentActivityView {
-    /// Create a view reading from `log_path`, loading immediately and starting
-    /// the 2-second mtime poller while this view remains alive.
+    /// Create a view reading from `log_path`, triggering an immediate off-thread
+    /// load and starting the 2-second background mtime poller while alive.
     pub fn new(
         log_path: PathBuf,
         tz_offset_min: i32,
@@ -71,13 +73,10 @@ impl AgentActivityView {
             }
         });
 
-        let mut model = AgentActivityModel::new(log_path);
-        model.reload();
-        let shown = model.filtered_indices();
-
+        let model = AgentActivityModel::new(log_path);
         let mut view = Self {
             model,
-            shown,
+            shown: Vec::new(),
             expanded: None,
             known_requests,
             has_workspace,
@@ -85,14 +84,15 @@ impl AgentActivityView {
             _search_sub: search_sub,
             auto_refresh: true,
             _poll: None,
+            _reload_task: None,
             tz_offset_min,
         };
+        view.refresh_now(cx);
         view.sync_poller(cx);
         view
     }
 
     /// Update the set of request paths/names available in the active workspace.
-    #[allow(dead_code)]
     pub fn set_known_requests(
         &mut self,
         known_requests: HashSet<String>,
@@ -104,13 +104,28 @@ impl AgentActivityView {
         cx.notify();
     }
 
-    /// Force an immediate reload from disk.
+    /// Force an immediate full reload on a background thread (never blocks UI).
     pub fn refresh_now(&mut self, cx: &mut Context<Self>) {
-        self.model.reload();
-        self.rebuild(cx);
+        let path = self.model.path().to_path_buf();
+        let limit = self.model.limit();
+        self._reload_task = Some(cx.spawn(async move |this, cx| {
+            let update = cx
+                .background_executor()
+                .spawn(async move { poll_log_incremental(&path, limit, None) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(upd) = update
+                    && this.model.apply_update(upd)
+                {
+                    this.rebuild(cx);
+                } else {
+                    cx.notify();
+                }
+            });
+        }));
     }
 
-    /// Toggle automatic mtime polling on or off.
+    /// Toggle automatic background polling on or off.
     pub fn toggle_auto_refresh(&mut self, cx: &mut Context<Self>) {
         self.auto_refresh = !self.auto_refresh;
         self.sync_poller(cx);
@@ -122,13 +137,36 @@ impl AgentActivityView {
             self._poll = None;
             return;
         }
+        let path = self.model.path().to_path_buf();
+        let limit = self.model.limit();
         self._poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL_INTERVAL).await;
+                let state = this.read_with(cx, |this, _| {
+                    this.auto_refresh
+                        .then(|| (this.model.cursor(), !this.model.entries().is_empty()))
+                });
+                let (cursor, has_entries) = match state {
+                    Ok(Some(v)) => v,
+                    Ok(None) => continue,
+                    Err(_) => break,
+                };
+                let p = path.clone();
+                let update = cx
+                    .background_executor()
+                    .spawn(async move { poll_log_incremental(&p, limit, cursor) })
+                    .await;
                 let keep_going = this
                     .update(cx, |this, cx| {
-                        if this.auto_refresh && this.model.refresh_if_changed() {
+                        if let Some(upd) = update
+                            && this.model.apply_update(upd)
+                        {
                             this.rebuild(cx);
+                            return;
+                        }
+                        // Refresh displayed relative timestamps (e.g. "12s ago") periodically.
+                        if has_entries {
+                            cx.notify();
                         }
                     })
                     .is_ok();
@@ -152,8 +190,8 @@ impl AgentActivityView {
             }
         }
         self.shown = self.model.filtered_indices();
-        if let Some(exp) = self.expanded
-            && exp >= self.model.entries().len()
+        if let Some(exp) = &self.expanded
+            && !self.model.entries().iter().any(|e| EntryKey::of(e) == *exp)
         {
             self.expanded = None;
         }
@@ -164,7 +202,7 @@ impl AgentActivityView {
         if !self.has_workspace || req.trim().is_empty() {
             return false;
         }
-        self.known_requests.contains(req) || req.ends_with(".toml")
+        self.known_requests.contains(req) || is_safe_relative_item_path(req).is_some()
     }
 
     fn copy_entry(&self, entry: &AuditEntry, cx: &mut Context<Self>) {
@@ -447,7 +485,6 @@ impl AgentActivityView {
     fn render_row(
         &self,
         row_ix: usize,
-        entry_ix: usize,
         entry: &AuditEntry,
         now_ms: u64,
         p: Palette,
@@ -480,7 +517,8 @@ impl AgentActivityView {
             .map(str::to_owned);
         let can_open = req_str.as_deref().is_some_and(|r| self.can_open_request(r));
         let has_error = is_error(entry);
-        let expanded = self.expanded == Some(entry_ix);
+        let key = EntryKey::of(entry);
+        let expanded = self.expanded.as_ref() == Some(&key);
         let has_decision_detail = entry.decision.contains(':');
 
         let copy_entry = entry.clone();
@@ -498,10 +536,10 @@ impl AgentActivityView {
             .when(expanded, |d| d.bg(p.c(p.raised).opacity(0.6)))
             .hover(move |st| st.bg(p.c(p.raised)))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.expanded = if this.expanded == Some(entry_ix) {
+                this.expanded = if this.expanded.as_ref() == Some(&key) {
                     None
                 } else {
-                    Some(entry_ix)
+                    Some(key.clone())
                 };
                 cx.notify();
             }))
@@ -611,7 +649,7 @@ impl AgentActivityView {
                         .child(entry.decision.clone()),
                 )
             })
-            // Visible error preview (and full text when expanded)
+            // Visible error preview (already redacted on ingest; full text when expanded)
             .when(has_error, |d| {
                 let err_text = entry.error.clone().unwrap_or_default();
                 d.child(
@@ -683,7 +721,7 @@ impl Render for AgentActivityView {
                 .enumerate()
                 .filter_map(|(row_ix, &entry_ix)| {
                     let entry = self.model.entries().get(entry_ix)?;
-                    Some(self.render_row(row_ix, entry_ix, entry, now_ms, p, cx))
+                    Some(self.render_row(row_ix, entry, now_ms, p, cx))
                 })
                 .collect();
             let list = div().flex().flex_col().w_full().children(rows);

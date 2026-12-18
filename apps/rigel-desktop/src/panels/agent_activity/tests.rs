@@ -4,11 +4,12 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
 
-use rigel_mcp::audit::{AuditEntry, default_log_path};
+use rigel_mcp::audit::{AuditEntry, default_log_path, rotated_log_path};
 
 use super::model::{
-    AgentActivityModel, DecisionFilter, DecisionKind, classify_decision, decision_pill_label,
-    format_entry_for_agent, is_error, relative_time,
+    AgentActivityModel, DecisionFilter, DecisionKind, EntryKey, PollUpdate, classify_decision,
+    decision_pill_label, format_entry_for_agent, is_error, is_safe_relative_item_path,
+    poll_log_incremental, relative_time, resolve_safe_workspace_request,
 };
 
 fn sample_entry(
@@ -75,7 +76,7 @@ fn missing_and_corrupt_lines_are_handled_gracefully() {
         "cursor",
         "sess-2",
         "run_request",
-        Some("users/list.toml"),
+        Some("users/list.req.toml"),
         "deny: prod blocked",
         Some("policy denied"),
     );
@@ -107,7 +108,7 @@ fn tail_reading_respects_limit_and_orders_newest_first() {
                 "antigravity",
                 "s1",
                 "run_request",
-                Some(&format!("req-{i}.toml")),
+                Some(&format!("req-{i}.req.toml")),
                 "allow",
                 None,
             )
@@ -132,7 +133,7 @@ fn filters_by_client_decision_errors_and_query() {
         "antigravity",
         "s3",
         "update_item",
-        Some("orders/create.toml"),
+        Some("orders/create.req.toml"),
         "confirm: approved",
         None,
     );
@@ -156,7 +157,7 @@ fn filters_by_client_decision_errors_and_query() {
                 "cursor",
                 "s2",
                 "run_request",
-                Some("users/get.toml"),
+                Some("users/get.req.toml"),
                 "deny: blocked host",
                 Some("host not allowed"),
             ),
@@ -165,17 +166,26 @@ fn filters_by_client_decision_errors_and_query() {
                 "claude-code",
                 "s1",
                 "run_request",
-                Some("auth/login.toml"),
+                Some("auth/login.req.toml"),
                 "allow",
                 Some("connection refused"),
             ),
             e4,
+            sample_entry(
+                5_000,
+                "cursor",
+                "s2",
+                "create_item",
+                Some("orders/delete.req.toml"),
+                "confirm: agent write declined",
+                Some("user declined"),
+            ),
         ],
     );
 
     let mut model = AgentActivityModel::new(path);
     model.reload();
-    assert_eq!(model.filtered_indices().len(), 4);
+    assert_eq!(model.filtered_indices().len(), 5);
     assert_eq!(
         model.clients(),
         vec!["antigravity", "claude-code", "cursor"]
@@ -190,17 +200,21 @@ fn filters_by_client_decision_errors_and_query() {
             .all(|&i| model.entries()[i].client == "claude-code")
     );
 
-    // Decision filters.
+    // Decision filters: both explicit deny and declined confirmation appear under Denied.
     model.clear_filters();
     model.filter.decision = DecisionFilter::Denied;
     let denied = model.filtered_indices();
-    assert_eq!(denied.len(), 1);
-    assert_eq!(model.entries()[denied[0]].tool, "run_request");
+    assert_eq!(denied.len(), 2);
     assert_eq!(
         model.entries()[denied[0]].request.as_deref(),
-        Some("users/get.toml")
+        Some("orders/delete.req.toml")
+    );
+    assert_eq!(
+        model.entries()[denied[1]].request.as_deref(),
+        Some("users/get.req.toml")
     );
 
+    // Confirmed shows only approved confirmations.
     model.filter.decision = DecisionFilter::Confirmed;
     let confirmed = model.filtered_indices();
     assert_eq!(confirmed.len(), 1);
@@ -213,7 +227,7 @@ fn filters_by_client_decision_errors_and_query() {
     model.clear_filters();
     model.filter.errors_only = true;
     let errs = model.filtered_indices();
-    assert_eq!(errs.len(), 2);
+    assert_eq!(errs.len(), 3);
     assert!(errs.iter().all(|&i| is_error(&model.entries()[i])));
 
     // Text query across tool, request, error, label, env.
@@ -223,7 +237,7 @@ fn filters_by_client_decision_errors_and_query() {
     assert_eq!(q1.len(), 1);
     assert_eq!(
         model.entries()[q1[0]].request.as_deref(),
-        Some("auth/login.toml")
+        Some("auth/login.req.toml")
     );
 
     model.filter.query = "orders/create".into();
@@ -256,7 +270,7 @@ fn summary_counts_total_denied_errors_and_unique_sessions() {
                 "claude-code",
                 "s1",
                 "run_request",
-                Some("a.toml"),
+                Some("a.req.toml"),
                 "allow",
                 Some("timeout"),
             ),
@@ -265,7 +279,7 @@ fn summary_counts_total_denied_errors_and_unique_sessions() {
                 "cursor",
                 "s2",
                 "run_request",
-                Some("b.toml"),
+                Some("b.req.toml"),
                 "deny: policy",
                 Some("denied"),
             ),
@@ -274,7 +288,7 @@ fn summary_counts_total_denied_errors_and_unique_sessions() {
                 "cursor",
                 "",
                 "describe_request",
-                Some("c.toml"),
+                Some("c.req.toml"),
                 "confirm: approved",
                 None,
             ),
@@ -283,7 +297,25 @@ fn summary_counts_total_denied_errors_and_unique_sessions() {
                 "antigravity",
                 "s3",
                 "create_item",
-                Some("d.toml"),
+                Some("d.req.toml"),
+                "confirm: declined",
+                Some("declined"),
+            ),
+            sample_entry(
+                6,
+                "antigravity",
+                "s3",
+                "create_item",
+                Some("e.req.toml"),
+                "confirm: unavailable",
+                Some("no elicitation"),
+            ),
+            sample_entry(
+                7,
+                "antigravity",
+                "s3",
+                "create_item",
+                Some("f.req.toml"),
                 "allow; deny: agent write needs approval",
                 Some("needs approval"),
             ),
@@ -293,14 +325,14 @@ fn summary_counts_total_denied_errors_and_unique_sessions() {
     let mut model = AgentActivityModel::new(path);
     model.reload();
     let s = model.summary();
-    assert_eq!(s.total, 5);
-    assert_eq!(s.denied, 2);
-    assert_eq!(s.errors, 3);
+    assert_eq!(s.total, 7);
+    assert_eq!(s.denied, 4); // deny + confirm:declined + confirm:unavailable + compound deny
+    assert_eq!(s.errors, 5);
     assert_eq!(s.sessions, 3); // empty session ignored
 }
 
 #[test]
-fn decision_classification_handles_compound_decisions() {
+fn decision_classification_handles_declined_unavailable_and_compound_decisions() {
     assert_eq!(classify_decision("allow"), DecisionKind::Allowed);
     assert_eq!(
         classify_decision("allow: agent writes (--allow-agent-writes)"),
@@ -308,6 +340,19 @@ fn decision_classification_handles_compound_decisions() {
     );
     assert_eq!(
         classify_decision("deny: production blocked"),
+        DecisionKind::Denied
+    );
+    assert_eq!(classify_decision("confirm: declined"), DecisionKind::Denied);
+    assert_eq!(
+        classify_decision("confirm: unavailable"),
+        DecisionKind::Denied
+    );
+    assert_eq!(
+        classify_decision("confirm: agent write declined"),
+        DecisionKind::Denied
+    );
+    assert_eq!(
+        classify_decision("allow; confirm: agent write declined"),
         DecisionKind::Denied
     );
     assert_eq!(
@@ -318,30 +363,53 @@ fn decision_classification_handles_compound_decisions() {
         classify_decision("confirm: approved"),
         DecisionKind::Confirmed
     );
+    assert_eq!(
+        classify_decision("confirm: agent write approved"),
+        DecisionKind::Confirmed
+    );
+    assert_eq!(
+        classify_decision("allow; confirm: agent write approved"),
+        DecisionKind::Confirmed
+    );
     assert_eq!(decision_pill_label("allow"), "allow");
     assert_eq!(decision_pill_label("deny: nope"), "deny");
-    assert_eq!(decision_pill_label("confirm: declined"), "confirm");
+    assert_eq!(decision_pill_label("confirm: declined"), "deny");
+    assert_eq!(decision_pill_label("confirm: unavailable"), "deny");
+    assert_eq!(decision_pill_label("confirm: approved"), "confirm");
 }
 
 #[test]
-fn format_entry_for_agent_produces_secret_safe_markdown() {
+fn ingest_redacts_secrets_for_screen_and_copy_consistently() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = default_log_path(dir.path());
     let mut e = sample_entry(
         1_710_504_000_000,
         "claude-code",
         "sess-42",
         "run_request",
-        Some("users/create.toml"),
-        "deny: production requires approval",
+        Some("users/create.req.toml"),
+        "deny: Authorization: Bearer raw_dec_secret_777",
         Some("Authorization: Bearer super_secret_token_99999 failed"),
     );
     e.status = Some(403);
-    let md = format_entry_for_agent(&e);
+    append_entries(&path, &[e.clone()]);
 
+    // Ingested entry rendered on screen must already be redacted.
+    let mut model = AgentActivityModel::new(path);
+    model.reload();
+    let loaded = &model.entries()[0];
+    let loaded_err = loaded.error.as_deref().unwrap();
+    assert!(!loaded_err.contains("super_secret_token_99999"));
+    assert!(loaded_err.contains("[REDACTED]"));
+    assert!(!loaded.decision.contains("raw_dec_secret_777"));
+    assert!(loaded.decision.contains("[REDACTED]"));
+
+    // Clipboard packet formatting also redacts raw entries directly.
+    let md = format_entry_for_agent(&e);
     assert!(md.contains("### Rigel MCP Call: `run_request`"));
     assert!(md.contains("`claude-code` `1.4.0` (session `sess-42`)"));
-    assert!(md.contains("- **Request:** `users/create.toml`"));
+    assert!(md.contains("- **Request:** `users/create.req.toml`"));
     assert!(md.contains("- **Environment:** `staging`"));
-    assert!(md.contains("- **Decision:** `deny: production requires approval`"));
     assert!(md.contains("- **HTTP Status:** `403`"));
     assert!(md.contains("42 ms"));
     assert!(md.contains("```text"));
@@ -376,19 +444,21 @@ fn format_entry_for_agent_produces_secret_safe_markdown() {
 }
 
 #[test]
-fn mtime_and_size_change_detection_skips_unchanged_polls() {
+fn incremental_polling_reads_only_appends_and_handles_rotation_and_truncation() {
     let dir = tempfile::tempdir().unwrap();
     let path = default_log_path(dir.path());
-    let mut model = AgentActivityModel::new(path.clone());
+    let mut model = AgentActivityModel::with_limit(path.clone(), 4);
 
-    // First refresh records missing-file stamp.
-    assert!(model.refresh_if_changed());
+    // First poll on missing file -> Snapshot (empty).
+    let upd0 = poll_log_incremental(&path, model.limit(), model.cursor()).unwrap();
+    assert!(matches!(upd0, PollUpdate::Snapshot { .. }));
+    assert!(model.apply_update(upd0));
     assert!(model.entries().is_empty());
 
-    // Still missing -> zero-cost no-op.
-    assert!(!model.refresh_if_changed());
+    // Still missing -> None (zero-read).
+    assert!(poll_log_incremental(&path, model.limit(), model.cursor()).is_none());
 
-    // File created with first entry -> detected.
+    // File created with first entry -> Snapshot (since prev.primary was None).
     append_entries(
         &path,
         &[sample_entry(
@@ -401,13 +471,15 @@ fn mtime_and_size_change_detection_skips_unchanged_polls() {
             None,
         )],
     );
-    assert!(model.refresh_if_changed());
+    let upd1 = poll_log_incremental(&path, model.limit(), model.cursor()).unwrap();
+    assert!(matches!(upd1, PollUpdate::Snapshot { .. }));
+    assert!(model.apply_update(upd1));
     assert_eq!(model.entries().len(), 1);
 
-    // Unchanged file -> returns false without re-reading.
-    assert!(!model.refresh_if_changed());
+    // Unchanged -> None.
+    assert!(poll_log_incremental(&path, model.limit(), model.cursor()).is_none());
 
-    // Second entry appended (size changes even within same mtime granularity) -> detected.
+    // Appended entry -> incremental PollUpdate::Append!
     append_entries(
         &path,
         &[sample_entry(
@@ -415,14 +487,170 @@ fn mtime_and_size_change_detection_skips_unchanged_polls() {
             "cursor",
             "s2",
             "run_request",
-            Some("ping.toml"),
+            Some("ping.req.toml"),
             "allow",
             None,
         )],
     );
-    assert!(model.refresh_if_changed());
+    let upd2 = poll_log_incremental(&path, model.limit(), model.cursor()).unwrap();
+    assert!(matches!(upd2, PollUpdate::Append { ref new_entries, .. } if new_entries.len() == 1));
+    assert!(model.apply_update(upd2));
     assert_eq!(model.entries().len(), 2);
     assert_eq!(model.entries()[0].ts_ms, 2_000);
+    assert_eq!(model.entries()[1].ts_ms, 1_000);
+
+    // Truncation / shrink -> falls back to Snapshot.
+    let e3 = sample_entry(3_000, "antigravity", "s3", "run", None, "allow", None);
+    std::fs::write(&path, format!("{}\n", serde_json::to_string(&e3).unwrap())).unwrap();
+    let upd3 = poll_log_incremental(&path, model.limit(), model.cursor()).unwrap();
+    assert!(matches!(upd3, PollUpdate::Snapshot { .. }));
+    assert!(model.apply_update(upd3));
+    assert_eq!(model.entries().len(), 1);
+    assert_eq!(model.entries()[0].ts_ms, 3_000);
+
+    // Rotation to `.1` + new active file -> falls back to Snapshot combining both.
+    std::fs::rename(&path, rotated_log_path(&path)).unwrap();
+    append_entries(
+        &path,
+        &[sample_entry(
+            4_000, "cursor", "s4", "run", None, "allow", None,
+        )],
+    );
+    let upd4 = poll_log_incremental(&path, model.limit(), model.cursor()).unwrap();
+    assert!(matches!(upd4, PollUpdate::Snapshot { .. }));
+    assert!(model.apply_update(upd4));
+    assert_eq!(model.entries().len(), 2);
+    assert_eq!(model.entries()[0].ts_ms, 4_000);
+    assert_eq!(model.entries()[1].ts_ms, 3_000);
+}
+
+#[test]
+fn expanded_entry_key_stays_pinned_when_newer_entries_arrive() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = default_log_path(dir.path());
+    let target = sample_entry(
+        1_000,
+        "claude-code",
+        "s1",
+        "run_request",
+        Some("users/list.req.toml"),
+        "allow",
+        Some("500 internal error"),
+    );
+    append_entries(&path, &[target]);
+
+    let mut model = AgentActivityModel::new(path.clone());
+    assert!(model.refresh_if_changed());
+    let expanded_key = EntryKey::of(&model.entries()[0]);
+    assert_eq!(model.entries()[0].ts_ms, 1_000);
+
+    // Two newer calls arrive; positional index 0 shifts to index 2.
+    append_entries(
+        &path,
+        &[
+            sample_entry(2_000, "cursor", "s2", "list_requests", None, "allow", None),
+            sample_entry(
+                3_000,
+                "antigravity",
+                "s3",
+                "run_request",
+                Some("health.req.toml"),
+                "allow",
+                None,
+            ),
+        ],
+    );
+    assert!(model.refresh_if_changed());
+    assert_eq!(model.entries().len(), 3);
+    assert_ne!(EntryKey::of(&model.entries()[0]), expanded_key);
+    let pinned_pos = model
+        .entries()
+        .iter()
+        .position(|e| EntryKey::of(e) == expanded_key)
+        .expect("expanded entry must still be found");
+    assert_eq!(pinned_pos, 2);
+    assert_eq!(model.entries()[pinned_pos].ts_ms, 1_000);
+    assert_eq!(
+        model.entries()[pinned_pos].request.as_deref(),
+        Some("users/list.req.toml")
+    );
+}
+
+#[test]
+fn safe_workspace_request_resolution_blocks_traversal_absolute_and_symlinks() {
+    let outer = tempfile::tempdir().unwrap();
+    let ws = outer.path().join("workspace");
+    let nested = ws.join("users");
+    std::fs::create_dir_all(&nested).unwrap();
+
+    // Legitimate in-workspace request file and non-request config files.
+    let valid_req = nested.join("list.req.toml");
+    std::fs::write(
+        &valid_req,
+        "name = \"List\"\nmethod = \"GET\"\nurl = \"https://example.com\"\n",
+    )
+    .unwrap();
+    let rigel_cfg = ws.join("rigel.toml");
+    std::fs::write(&rigel_cfg, "name = \"WS\"\n").unwrap();
+
+    // Attacker-controlled request file outside the workspace.
+    let outside_req = outer.path().join("outside.req.toml");
+    std::fs::write(
+        &outside_req,
+        "name = \"Evil\"\nmethod = \"GET\"\nurl = \"https://evil.test\"\n",
+    )
+    .unwrap();
+
+    // Legitimate relative request resolves cleanly.
+    assert_eq!(
+        resolve_safe_workspace_request(&ws, "users/list.req.toml").as_deref(),
+        Some("users/list.req.toml")
+    );
+    assert!(is_safe_relative_item_path("users/list.req.toml").is_some());
+
+    // Parent traversal is refused.
+    assert_eq!(
+        resolve_safe_workspace_request(&ws, "../outside.req.toml"),
+        None
+    );
+    assert_eq!(
+        resolve_safe_workspace_request(&ws, "users/../../outside.req.toml"),
+        None
+    );
+    assert!(is_safe_relative_item_path("../../outside.req.toml").is_none());
+
+    // Absolute path is refused (even if pointing to a real `.req.toml` file).
+    let abs_outside = outside_req.to_string_lossy().to_string();
+    assert_eq!(resolve_safe_workspace_request(&ws, &abs_outside), None);
+    assert_eq!(
+        resolve_safe_workspace_request(&ws, "/tmp/outside.req.toml"),
+        None
+    );
+    assert!(is_safe_relative_item_path("/tmp/outside.req.toml").is_none());
+
+    // Non-item files inside the workspace are refused.
+    assert_eq!(resolve_safe_workspace_request(&ws, "rigel.toml"), None);
+    assert!(is_safe_relative_item_path("rigel.toml").is_none());
+
+    // Symlinks escaping the workspace (or pointing to non-item config) are refused.
+    #[cfg(unix)]
+    {
+        let escape_link = ws.join("escape.req.toml");
+        std::os::unix::fs::symlink(&outside_req, &escape_link).unwrap();
+        assert_eq!(
+            resolve_safe_workspace_request(&ws, "escape.req.toml"),
+            None,
+            "symlink escaping workspace must be refused"
+        );
+
+        let cfg_link = ws.join("sneaky.req.toml");
+        std::os::unix::fs::symlink(&rigel_cfg, &cfg_link).unwrap();
+        assert_eq!(
+            resolve_safe_workspace_request(&ws, "sneaky.req.toml"),
+            None,
+            "symlink to non-item file must be refused"
+        );
+    }
 }
 
 #[test]

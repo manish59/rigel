@@ -472,6 +472,8 @@ directory (macOS: `~/Library/Application Support/dev.rigel.Rigel/`):
 `deny: <reason>` or `confirm: approved|declined|unavailable`. The file never
 contains secrets (tool output is masked before it is measured and logged). It is created mode 0600 and rotated to `.1` at 10 MB.
 
+In the native desktop app, open the **Agent Activity** drawer (Command Palette → `Agent Activity`, or Rail → More → Agent Activity) to watch `agent-history.jsonl` live with client/decision/error filtering, jump straight to workspace requests via **Open**, and copy secret-safe Markdown summaries for your coding agent.
+
 ## Benchmark
 
 `cargo test -p rigel-mcp --test benchmark -- --nocapture` runs five scripted

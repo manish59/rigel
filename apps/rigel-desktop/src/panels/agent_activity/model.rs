@@ -1,12 +1,16 @@
 //! Pure, UI-independent view-model for the Agent Activity panel.
 //!
-//! Reads the bounded tail of `agent-history.jsonl` synchronously, tracks file
-//! mtime/size so polling is a zero-read metadata check when unchanged, filters
-//! entries by client/decision/error/search text, computes summary counts, and
+//! Reads the bounded tail of `agent-history.jsonl` (incrementally by byte
+//! offset when appended, or via full bounded tail on first load / rotation /
+//! truncation), scrubs secret patterns once on ingest so screen and Copy stay
+//! identically redacted, filters entries by client/decision/error/search text,
+//! computes summary counts, validates workspace-contained request paths, and
 //! formats secret-safe Markdown snippets for AI coding agents.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
-use std::path::{Path, PathBuf};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 use rigel_mcp::audit::{AuditEntry, read_recent_sync, rotated_log_path};
@@ -15,23 +19,43 @@ use rigel_mcp::redact::Redactor;
 /// Default maximum number of recent entries loaded into the panel.
 pub const DEFAULT_LIMIT: usize = 250;
 
+/// Maximum incremental byte delta read in one poll before falling back to a full bounded tail read.
+const MAX_INCREMENTAL_BYTES: u64 = 1024 * 1024;
+
+/// Tail scan window when locating the last complete newline offset of a file.
+const NEWLINE_SCAN_BYTES: u64 = 4096;
+
 /// Coarse classification of an audit entry's policy decision string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecisionKind {
     /// Allowed without prompting.
     Allowed,
-    /// Denied by policy, trust boundary, or unavailable confirmation.
+    /// Denied by policy, trust boundary, declined confirmation, or unavailable confirmation.
     Denied,
-    /// Required explicit user confirmation (approved, declined, or unavailable).
+    /// Required explicit user confirmation and was approved.
     Confirmed,
 }
 
 /// Classify `AuditEntry::decision` into `Allowed`, `Denied`, or `Confirmed`.
+///
+/// Any `deny` step, as well as any declined or unavailable confirmation
+/// (`confirm: declined`, `confirm: unavailable`, `confirm: agent write declined`),
+/// classifies as [`DecisionKind::Denied`] because the call did not run.
 pub fn classify_decision(decision: &str) -> DecisionKind {
-    let d = decision.trim();
-    if d.starts_with("deny") || d.contains("; deny") {
-        DecisionKind::Denied
-    } else if d.starts_with("confirm") || d.contains("; confirm") {
+    let mut saw_approved_confirm = false;
+    for step in decision.split(';') {
+        let s = step.trim().to_ascii_lowercase();
+        if s.starts_with("deny") {
+            return DecisionKind::Denied;
+        }
+        if s.starts_with("confirm") {
+            if s.contains("declined") || s.contains("unavailable") || s.contains("denied") {
+                return DecisionKind::Denied;
+            }
+            saw_approved_confirm = true;
+        }
+    }
+    if saw_approved_confirm {
         DecisionKind::Confirmed
     } else {
         DecisionKind::Allowed
@@ -52,6 +76,131 @@ pub fn is_error(entry: &AuditEntry) -> bool {
     entry.error.as_deref().is_some_and(|e| !e.trim().is_empty())
 }
 
+/// Scrub potential secret patterns from agent-visible fields once on ingest so
+/// both the on-screen UI and clipboard Copy output stay consistently redacted.
+pub fn sanitize_entry(entry: &mut AuditEntry) {
+    let redactor = Redactor::new();
+    if let Some(err) = entry.error.as_deref()
+        && let Cow::Owned(s) = redactor.mask(err)
+    {
+        entry.error = Some(s);
+    }
+    if let Some(req) = entry.request.as_deref()
+        && let Cow::Owned(s) = redactor.mask(req)
+    {
+        entry.request = Some(s);
+    }
+    if let Cow::Owned(s) = redactor.mask(&entry.decision) {
+        entry.decision = s;
+    }
+}
+
+/// Stable identity for an [`AuditEntry`] across refreshes so an expanded row
+/// stays pinned to the same call when newer entries arrive.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EntryKey {
+    /// Unix timestamp in ms.
+    pub ts_ms: u64,
+    /// MCP session id.
+    pub session: String,
+    /// Tool name.
+    pub tool: String,
+    /// Request path/name, if any.
+    pub request: Option<String>,
+    /// Policy decision string.
+    pub decision: String,
+    /// Call duration in ms.
+    pub duration_ms: u64,
+    /// Returned byte count.
+    pub bytes_returned: usize,
+}
+
+impl EntryKey {
+    /// Derive a stable key from an [`AuditEntry`].
+    pub fn of(entry: &AuditEntry) -> Self {
+        Self {
+            ts_ms: entry.ts_ms,
+            session: entry.session.clone(),
+            tool: entry.tool.clone(),
+            request: entry.request.clone(),
+            decision: entry.decision.clone(),
+            duration_ms: entry.duration_ms,
+            bytes_returned: entry.bytes_returned,
+        }
+    }
+}
+
+/// Validate that `candidate` is a clean, workspace-relative Rigel item path
+/// (no leading slash/backslash, no drive prefix, no `..`, no NUL bytes, and a
+/// recognized Rigel item file name).
+pub fn is_safe_relative_item_path(candidate: &str) -> Option<PathBuf> {
+    let candidate = candidate.trim();
+    if candidate.is_empty()
+        || candidate.contains('\0')
+        || candidate.starts_with('/')
+        || candidate.starts_with('\\')
+    {
+        return None;
+    }
+    let mut rel = PathBuf::new();
+    let mut has_normal = false;
+    for comp in Path::new(candidate).components() {
+        match comp {
+            Component::Normal(seg) => {
+                let s = seg.to_str()?;
+                if s.is_empty() || s.contains('\\') {
+                    return None;
+                }
+                rel.push(seg);
+                has_normal = true;
+            }
+            Component::CurDir => {}
+            Component::Prefix(_) | Component::RootDir | Component::ParentDir => return None,
+        }
+    }
+    if !has_normal {
+        return None;
+    }
+    let file_name = rel.file_name()?.to_str()?;
+    if !rigel_model::fs::is_item_file(file_name) {
+        return None;
+    }
+    Some(rel)
+}
+
+/// Safely resolve an agent-supplied `candidate` request path within `root`.
+///
+/// Rejects absolute paths, `..` traversal, non-item files, and any symlink or
+/// canonical target that escapes `root` or points to a non-item file. Returns
+/// the canonical `/`-separated path relative to `root`.
+pub fn resolve_safe_workspace_request(root: &Path, candidate: &str) -> Option<String> {
+    let rel = is_safe_relative_item_path(candidate)?;
+    let canon_root = std::fs::canonicalize(root).ok()?;
+    let canon_target = std::fs::canonicalize(root.join(&rel)).ok()?;
+    if !canon_target.starts_with(&canon_root)
+        || canon_target == canon_root
+        || !canon_target.is_file()
+    {
+        return None;
+    }
+    let target_name = canon_target.file_name()?.to_str()?;
+    if !rigel_model::fs::is_item_file(target_name) {
+        return None;
+    }
+    let stripped = canon_target.strip_prefix(&canon_root).ok()?;
+    let mut parts = Vec::new();
+    for comp in stripped.components() {
+        match comp {
+            Component::Normal(seg) => parts.push(seg.to_str()?.to_owned()),
+            _ => return None,
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.join("/"))
+}
+
 /// Decision filter for the activity list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DecisionFilter {
@@ -60,9 +209,9 @@ pub enum DecisionFilter {
     All,
     /// Show only allowed calls.
     Allowed,
-    /// Show only denied calls.
+    /// Show only denied calls (including declined/unavailable confirmations).
     Denied,
-    /// Show only calls that went through confirmation.
+    /// Show only approved confirmation calls.
     Confirmed,
 }
 
@@ -127,7 +276,7 @@ impl ActivityFilter {
 pub struct ActivitySummary {
     /// Total loaded calls.
     pub total: usize,
-    /// Calls whose decision was denied.
+    /// Calls whose decision was denied (including declined/unavailable confirmations).
     pub denied: usize,
     /// Calls that recorded an error.
     pub errors: usize,
@@ -141,10 +290,33 @@ struct FileStamp {
     len: u64,
 }
 
+/// Snapshot of the audit log's file metadata and last parsed byte offset so
+/// background polling only reads newly appended bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct LogStamp {
+pub struct LogCursor {
     primary: Option<FileStamp>,
     rotated: Option<FileStamp>,
+    /// Byte offset in the primary file aligned to the end of the last complete `\n` parsed.
+    parsed_offset: u64,
+}
+
+/// Result produced by a background poll of `agent-history.jsonl`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PollUpdate {
+    /// Full replacement snapshot (newest-first, sanitized).
+    Snapshot {
+        /// Loaded entries, newest first.
+        entries: Vec<AuditEntry>,
+        /// Updated cursor for subsequent incremental polls.
+        cursor: LogCursor,
+    },
+    /// Newly appended entries since the previous cursor (newest-first, sanitized).
+    Append {
+        /// Newly appended entries, newest first.
+        new_entries: Vec<AuditEntry>,
+        /// Updated cursor for subsequent incremental polls.
+        cursor: LogCursor,
+    },
 }
 
 fn single_stamp(path: &Path) -> Option<FileStamp> {
@@ -155,19 +327,114 @@ fn single_stamp(path: &Path) -> Option<FileStamp> {
     })
 }
 
-fn log_stamp(path: &Path) -> LogStamp {
-    LogStamp {
-        primary: single_stamp(path),
-        rotated: single_stamp(&rotated_log_path(path)),
+/// Locate the byte offset immediately after the final `\n` in `path` (up to `len`),
+/// so an incomplete trailing line written concurrently is retried on the next poll.
+fn complete_line_end(path: &Path, len: u64) -> u64 {
+    if len == 0 {
+        return 0;
     }
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return 0;
+    };
+    let scan = len.min(NEWLINE_SCAN_BYTES);
+    let start = len - scan;
+    if f.seek(SeekFrom::Start(start)).is_err() {
+        return len;
+    }
+    let mut buf = Vec::with_capacity(scan as usize);
+    if f.take(scan).read_to_end(&mut buf).is_err() {
+        return len;
+    }
+    match buf.iter().rposition(|&b| b == b'\n') {
+        Some(pos) => start + pos as u64 + 1,
+        None => start,
+    }
+}
+
+/// Read newly appended complete lines starting at `offset`, returning
+/// `(sanitized_entries_newest_first, new_parsed_offset)`.
+fn read_appended_lines(path: &Path, offset: u64, max_bytes: u64) -> Option<(Vec<AuditEntry>, u64)> {
+    let mut f = std::fs::File::open(path).ok()?;
+    f.seek(SeekFrom::Start(offset)).ok()?;
+    let mut raw = Vec::new();
+    f.take(max_bytes).read_to_end(&mut raw).ok()?;
+    let Some(last_nl) = raw.iter().rposition(|&b| b == b'\n') else {
+        // Only a partial line has been written so far; wait for the newline.
+        return Some((Vec::new(), offset));
+    };
+    let consumed = last_nl + 1;
+    let text = String::from_utf8_lossy(&raw[..consumed]);
+    let mut entries: Vec<AuditEntry> = text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<AuditEntry>(l).ok())
+        .map(|mut e| {
+            sanitize_entry(&mut e);
+            e
+        })
+        .collect();
+    entries.reverse();
+    Some((entries, offset + consumed as u64))
+}
+
+/// Poll `path` off-thread without touching any UI state.
+///
+/// Returns `None` when both the primary and rotated file metadata are unchanged.
+/// When the primary file only grew by `<= 1 MiB` and did not rotate, reads and
+/// parses strictly the newly appended bytes; otherwise performs a bounded tail
+/// snapshot read.
+pub fn poll_log_incremental(
+    path: &Path,
+    limit: usize,
+    prev: Option<LogCursor>,
+) -> Option<PollUpdate> {
+    let cur_primary = single_stamp(path);
+    let cur_rotated = single_stamp(&rotated_log_path(path));
+
+    if let Some(prev) = prev {
+        if prev.primary == cur_primary && prev.rotated == cur_rotated {
+            return None;
+        }
+        if prev.rotated == cur_rotated
+            && let (Some(p_prev), Some(p_cur)) = (prev.primary, cur_primary)
+            && p_cur.len >= p_prev.len
+            && p_cur.len > prev.parsed_offset
+            && (p_cur.len - prev.parsed_offset) <= MAX_INCREMENTAL_BYTES
+            && let Some((new_entries, next_offset)) =
+                read_appended_lines(path, prev.parsed_offset, MAX_INCREMENTAL_BYTES)
+        {
+            return Some(PollUpdate::Append {
+                new_entries,
+                cursor: LogCursor {
+                    primary: cur_primary,
+                    rotated: cur_rotated,
+                    parsed_offset: next_offset,
+                },
+            });
+        }
+    }
+
+    let mut loaded = read_recent_sync(path, limit);
+    for e in &mut loaded {
+        sanitize_entry(e);
+    }
+    loaded.reverse();
+    let parsed_offset = cur_primary.map_or(0, |st| complete_line_end(path, st.len));
+    Some(PollUpdate::Snapshot {
+        entries: loaded,
+        cursor: LogCursor {
+            primary: cur_primary,
+            rotated: cur_rotated,
+            parsed_offset,
+        },
+    })
 }
 
 /// Stateful, UI-independent model for the Agent Activity panel.
 pub struct AgentActivityModel {
     path: PathBuf,
     limit: usize,
-    stamp: Option<LogStamp>,
-    /// Loaded entries, stored newest-first.
+    cursor: Option<LogCursor>,
+    /// Loaded entries, stored newest-first and already sanitized.
     entries: Vec<AuditEntry>,
     /// Active filters.
     pub filter: ActivityFilter,
@@ -184,7 +451,7 @@ impl AgentActivityModel {
         Self {
             path,
             limit,
-            stamp: None,
+            cursor: None,
             entries: Vec::new(),
             filter: ActivityFilter::default(),
         }
@@ -195,34 +462,64 @@ impl AgentActivityModel {
         &self.path
     }
 
+    /// Maximum number of recent entries kept in memory.
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+
+    /// Current file cursor for passing to background [`poll_log_incremental`].
+    pub fn cursor(&self) -> Option<LogCursor> {
+        self.cursor
+    }
+
     /// All loaded entries, newest first.
     pub fn entries(&self) -> &[AuditEntry] {
         &self.entries
     }
 
-    /// Unconditionally reload entries from disk and update the cached file stamp.
-    pub fn reload(&mut self) -> bool {
-        let current_stamp = log_stamp(&self.path);
-        let mut loaded = read_recent_sync(&self.path, self.limit);
-        loaded.reverse();
-        let changed = self.stamp.is_none() || self.entries != loaded;
-        self.entries = loaded;
-        self.stamp = Some(current_stamp);
-        changed
+    /// Apply a [`PollUpdate`] produced by [`poll_log_incremental`]. Returns `true`
+    /// if the visible entry list changed (or on the initial snapshot load).
+    pub fn apply_update(&mut self, update: PollUpdate) -> bool {
+        match update {
+            PollUpdate::Snapshot { entries, cursor } => {
+                let changed = self.cursor.is_none() || self.entries != entries;
+                self.entries = entries;
+                self.cursor = Some(cursor);
+                changed
+            }
+            PollUpdate::Append {
+                mut new_entries,
+                cursor,
+            } => {
+                self.cursor = Some(cursor);
+                if new_entries.is_empty() {
+                    return false;
+                }
+                new_entries.append(&mut self.entries);
+                new_entries.truncate(self.limit);
+                self.entries = new_entries;
+                true
+            }
+        }
     }
 
-    /// Check file mtime/size first; only read and parse when the log changed
-    /// (or on the very first load). Returns `true` if entries were refreshed.
-    pub fn refresh_if_changed(&mut self) -> bool {
-        let current_stamp = log_stamp(&self.path);
-        if self.stamp == Some(current_stamp) {
-            return false;
+    /// Unconditionally reload entries from disk and reset the cached file cursor.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn reload(&mut self) -> bool {
+        match poll_log_incremental(&self.path, self.limit, None) {
+            Some(upd) => self.apply_update(upd),
+            None => false,
         }
-        let mut loaded = read_recent_sync(&self.path, self.limit);
-        loaded.reverse();
-        self.entries = loaded;
-        self.stamp = Some(current_stamp);
-        true
+    }
+
+    /// Check file mtime/size first; only read newly appended bytes (or full tail
+    /// on first load/rotation/shrink). Returns `true` if entries changed.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn refresh_if_changed(&mut self) -> bool {
+        match poll_log_incremental(&self.path, self.limit, self.cursor) {
+            Some(upd) => self.apply_update(upd),
+            None => false,
+        }
     }
 
     /// Indices into [`Self::entries`] that match the current [`ActivityFilter`].
@@ -357,6 +654,6 @@ pub fn format_entry_for_agent(entry: &AuditEntry) -> String {
         out.push_str("\n```\n");
     }
 
-    // Defence-in-depth pattern scrubbing in case any log entry contains an unmasked token.
+    // Defence-in-depth pattern scrubbing in case an unsanitized entry is passed directly.
     Redactor::new().mask(&out).into_owned()
 }

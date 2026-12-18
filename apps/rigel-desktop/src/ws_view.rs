@@ -405,6 +405,7 @@ impl AppView {
         self.filtering.matches = None;
         self.filter_changed(cx);
         self.rebuild_rows(cx);
+        self.sync_agent_activity_requests(cx);
         self.ws_load_members(cx);
     }
 
@@ -914,6 +915,7 @@ impl AppView {
             Err(e) => m.error = Some(e),
         }
         self.rebuild_rows(cx);
+        self.sync_agent_activity_requests(cx);
         cx.notify();
     }
 
