@@ -61,7 +61,9 @@ Three related gaps surfaced in practice:
    - Executes matched folders/items through `execute_with` (identical agent policy, governance
      guard, rate limiter, session-start hosts, write-approval elicitation, and redaction path as
      `run`). When `prove = true` (trusted, non-production, passing run), fault-tests each
-     matched folder and records per-folder errors without discarding the `run` result.
+     matched folder via `do_prove` (which re-runs the matched folder's approved writes per fault
+     variant and prompts for write approval separately from the initial run) and records
+     per-folder errors without discarding the `run` result.
 
 3. **GUI user-scope absolute-path exception for `rigel mcp install`:**
    - Project-scope configs (`--scope project`) always stay portable (`"command": "rigel"`) so

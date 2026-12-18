@@ -579,7 +579,7 @@ fn gui_user_scope_install_writes_absolute_path_and_project_scope_stays_portable(
     let d = tempfile::tempdir().unwrap();
     let home = d.path().join("home");
     let proj = d.path().join("project");
-    let local_bin = home.join(".local/bin");
+    let local_bin = home.join(".local").join("bin");
     std::fs::create_dir_all(&local_bin).unwrap();
     std::fs::create_dir_all(&proj).unwrap();
     let bin_name = if cfg!(windows) { "rigel.exe" } else { "rigel" };

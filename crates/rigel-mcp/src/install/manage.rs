@@ -1817,7 +1817,7 @@ esac"#;
     fn command_for_install_resolves_gui_user_scope_and_keeps_project_portable() {
         let d = tempfile::tempdir().unwrap();
         let home = d.path().join("home");
-        let local_bin = home.join(".local/bin");
+        let local_bin = home.join(".local").join("bin");
         std::fs::create_dir_all(&local_bin).unwrap();
         let bin_name = if cfg!(windows) { "rigel.exe" } else { "rigel" };
         let local_rigel = local_bin.join(bin_name);
