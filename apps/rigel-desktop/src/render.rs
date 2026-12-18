@@ -741,6 +741,7 @@ impl AppView {
             "runs" => Tool::Runs,
             "load" => Tool::Load,
             "history" => Tool::History,
+            "agent-activity" => Tool::AgentActivity,
             "console" => Tool::Console,
             "import" => Tool::Import,
             "export" => Tool::Export,

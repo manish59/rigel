@@ -1,11 +1,14 @@
 //! Append-only JSONL history of every agent tool call.
 
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
+/// Filename of the append-only agent audit log inside the app data directory.
+pub const AUDIT_LOG_FILENAME: &str = "agent-history.jsonl";
 /// The log is rotated to `agent-history.jsonl.1` beyond this size.
 const MAX_LOG_BYTES: u64 = 10 * 1024 * 1024;
 /// `history` reads at most this many bytes from the end of the log.
@@ -70,6 +73,72 @@ pub fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
+/// Default path of the agent audit log inside `app_data_dir`.
+pub fn default_log_path(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join(AUDIT_LOG_FILENAME)
+}
+
+/// Path of the rotated backup file (`<path>.1`) for an audit log.
+pub fn rotated_log_path(path: &Path) -> PathBuf {
+    let mut old = path.as_os_str().to_os_string();
+    old.push(".1");
+    PathBuf::from(old)
+}
+
+/// Read up to `max_bytes` from the end of `path` and parse valid [`AuditEntry`] lines.
+fn read_tail_entries_bounded(path: &Path, max_bytes: u64) -> Vec<AuditEntry> {
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let len = f.metadata().map_or(0, |m| m.len());
+    let from = len.saturating_sub(max_bytes);
+    if f.seek(SeekFrom::Start(from)).is_err() {
+        return Vec::new();
+    }
+    let mut raw = Vec::new();
+    if f.take(max_bytes).read_to_end(&mut raw).is_err() {
+        return Vec::new();
+    }
+    let mut text = String::from_utf8_lossy(&raw).into_owned();
+    if from > 0 {
+        // Drop the partial first line when we sought into the middle of the file.
+        text = text
+            .split_once('\n')
+            .map_or_else(String::new, |(_, r)| r.to_owned());
+    }
+    text.lines()
+        .filter_map(|l| serde_json::from_str::<AuditEntry>(l).ok())
+        .collect()
+}
+
+/// Synchronously read up to the last `limit` audit entries from `path` (chronological order,
+/// oldest to newest, matching [`Audit::tail`]).
+///
+/// Reads are bounded to the tail of the file (`TAIL_READ_BYTES`), missing files return an empty
+/// list, malformed JSON lines are skipped gracefully, and if the active file has fewer than
+/// `limit` entries the rotated `.1` backup (when present) is consulted for older entries.
+pub fn read_recent_sync(path: &Path, limit: usize) -> Vec<AuditEntry> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let mut current = read_tail_entries_bounded(path, TAIL_READ_BYTES);
+    if current.len() >= limit {
+        let skip = current.len() - limit;
+        current.drain(..skip);
+        return current;
+    }
+    let rotated = rotated_log_path(path);
+    let mut older = read_tail_entries_bounded(&rotated, TAIL_READ_BYTES);
+    if older.is_empty() {
+        return current;
+    }
+    let need = limit - current.len();
+    let skip = older.len().saturating_sub(need);
+    older.drain(..skip);
+    older.extend(current);
+    older
+}
+
 /// Writer/reader for the history file.
 #[derive(Debug, Clone)]
 pub struct Audit {
@@ -80,7 +149,7 @@ impl Audit {
     /// History at `<dir>/agent-history.jsonl`.
     pub fn new(dir: &Path) -> Self {
         Self {
-            path: dir.join("agent-history.jsonl"),
+            path: default_log_path(dir),
         }
     }
 
@@ -206,5 +275,127 @@ mod tests {
         assert!(mine[0].label.is_none());
         let raw = std::fs::read_to_string(a.path()).unwrap();
         assert!(!raw.lines().nth(1).unwrap().contains("label"));
+    }
+
+    #[test]
+    fn default_log_path_appends_filename() {
+        let dir = Path::new("/tmp/rigel-data");
+        assert_eq!(
+            default_log_path(dir),
+            PathBuf::from("/tmp/rigel-data/agent-history.jsonl")
+        );
+        assert_eq!(
+            rotated_log_path(&default_log_path(dir)),
+            PathBuf::from("/tmp/rigel-data/agent-history.jsonl.1")
+        );
+    }
+
+    #[test]
+    fn read_recent_sync_missing_file_returns_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = default_log_path(dir.path());
+        assert!(read_recent_sync(&path, 50).is_empty());
+        assert!(read_recent_sync(&path, 0).is_empty());
+    }
+
+    #[test]
+    fn read_recent_sync_skips_malformed_lines_and_honors_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = default_log_path(dir.path());
+        let mut e1 = entry("claude-code", "s1", None);
+        e1.ts_ms = 100;
+        let mut e2 = entry("cursor", "s2", Some("dev"));
+        e2.ts_ms = 200;
+        let mut e3 = entry("antigravity", "s3", None);
+        e3.ts_ms = 300;
+        let content = format!(
+            "{}\nnot valid json\n\n{}\n{{\"broken\":true}}\n{}\n",
+            serde_json::to_string(&e1).unwrap(),
+            serde_json::to_string(&e2).unwrap(),
+            serde_json::to_string(&e3).unwrap(),
+        );
+        std::fs::write(&path, content).unwrap();
+
+        let all = read_recent_sync(&path, 10);
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].ts_ms, 100);
+        assert_eq!(all[1].ts_ms, 200);
+        assert_eq!(all[2].ts_ms, 300);
+
+        let last_two = read_recent_sync(&path, 2);
+        assert_eq!(last_two.len(), 2);
+        assert_eq!(last_two[0].ts_ms, 200);
+        assert_eq!(last_two[1].ts_ms, 300);
+
+        assert!(read_recent_sync(&path, 0).is_empty());
+    }
+
+    #[test]
+    fn read_recent_sync_reads_rotated_file_when_needed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = default_log_path(dir.path());
+        let rotated = rotated_log_path(&path);
+
+        let mut old1 = entry("claude-code", "s1", None);
+        old1.ts_ms = 10;
+        let mut old2 = entry("claude-code", "s1", None);
+        old2.ts_ms = 20;
+        let mut cur1 = entry("cursor", "s2", None);
+        cur1.ts_ms = 30;
+
+        std::fs::write(
+            &rotated,
+            format!(
+                "{}\n{}\n",
+                serde_json::to_string(&old1).unwrap(),
+                serde_json::to_string(&old2).unwrap()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &path,
+            format!("{}\n", serde_json::to_string(&cur1).unwrap()),
+        )
+        .unwrap();
+
+        let two = read_recent_sync(&path, 2);
+        assert_eq!(two.len(), 2);
+        assert_eq!(two[0].ts_ms, 20);
+        assert_eq!(two[1].ts_ms, 30);
+
+        let five = read_recent_sync(&path, 5);
+        assert_eq!(five.len(), 3);
+        assert_eq!(five[0].ts_ms, 10);
+        assert_eq!(five[1].ts_ms, 20);
+        assert_eq!(five[2].ts_ms, 30);
+
+        // When current file alone satisfies limit, rotated file is not needed.
+        let one = read_recent_sync(&path, 1);
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].ts_ms, 30);
+    }
+
+    #[test]
+    fn read_tail_bounded_drops_partial_first_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = default_log_path(dir.path());
+        let mut lines = String::new();
+        for i in 1..=20u64 {
+            let mut e = entry("claude-code", "s1", None);
+            e.ts_ms = i;
+            e.request = Some(format!("folder/request-{i:02}.toml"));
+            lines.push_str(&serde_json::to_string(&e).unwrap());
+            lines.push('\n');
+        }
+        std::fs::write(&path, &lines).unwrap();
+        // Bound read to roughly the last ~400 bytes so `from > 0` lands mid-line.
+        let tail = read_tail_entries_bounded(&path, 400);
+        assert!(!tail.is_empty());
+        assert!(tail.len() < 20);
+        assert_eq!(tail.last().unwrap().ts_ms, 20);
+        // Strictly monotonic, no corrupted partial entry.
+        for w in tail.windows(2) {
+            assert_eq!(w[0].ts_ms + 1, w[1].ts_ms);
+        }
     }
 }

@@ -104,7 +104,7 @@ pub enum MoreItem {
 
 /// The More menu: (item, element id, icon, title, shortcut). The same tools as the View
 /// menu, minus those with their own rail button.
-pub const MORE_ITEMS: [(MoreItem, &str, &str, &str, &str); 14] = [
+pub const MORE_ITEMS: [(MoreItem, &str, &str, &str, &str); 15] = [
     (
         MoreItem::Tool(Tool::Database),
         "more-database",
@@ -188,6 +188,13 @@ pub const MORE_ITEMS: [(MoreItem, &str, &str, &str, &str); 14] = [
         "terminal",
         "Console",
         "⌥⌘C",
+    ),
+    (
+        MoreItem::Tool(Tool::AgentActivity),
+        "more-agent-activity",
+        "bot",
+        "Agent Activity",
+        "",
     ),
     (
         MoreItem::Compare,

@@ -15,6 +15,7 @@ use gpui_component::layer::deferred;
 use rigel_app_core::state::history::{History, ResponseMeta, Source};
 use rigel_model::{Collection, Request};
 
+use super::agent_activity::{AgentActivityEvent, AgentActivityView};
 use super::codegen::{CodegenEvent, CodegenView};
 use super::coll_settings::{CollSettingsEvent, CollSettingsView, model::Target};
 use super::console::ConsoleView;
@@ -53,6 +54,8 @@ pub enum Tool {
     Load,
     /// Sent-request history (drawer).
     History,
+    /// Live MCP agent activity log (drawer).
+    AgentActivity,
     /// Console (drawer).
     Console,
     /// Import dialog (sheet).
@@ -111,6 +114,7 @@ impl Tool {
             Tool::Runs => "Runs",
             Tool::Load => "Load test",
             Tool::History => "History",
+            Tool::AgentActivity => "Agent Activity",
             Tool::Console => "Console",
             Tool::Import => "Import",
             Tool::Export => "Export",
@@ -145,7 +149,10 @@ impl Tool {
 
     /// Sheets are centered and modal; drawers hug the right edge.
     fn is_sheet(self) -> bool {
-        !matches!(self, Tool::History | Tool::Console | Tool::Examples)
+        !matches!(
+            self,
+            Tool::History | Tool::AgentActivity | Tool::Console | Tool::Examples
+        )
     }
 
     /// Width in px and optional height as a fraction of the window.
@@ -158,6 +165,7 @@ impl Tool {
             Tool::Export => (660.0, None),
             Tool::Codegen => (760.0, Some(0.8)),
             Tool::History => (400.0, None),
+            Tool::AgentActivity => (560.0, None),
             Tool::Console => (480.0, None),
             Tool::Inbox => (980.0, Some(0.8)),
             Tool::Examples => (560.0, None),
@@ -188,6 +196,7 @@ pub struct Tools {
     pub console: Entity<ConsoleView>,
     runner: Option<Entity<RunnerView>>,
     history_view: Option<Entity<HistoryView>>,
+    agent_activity: Option<Entity<AgentActivityView>>,
     import: Option<Entity<ImportView>>,
     export: Option<Entity<ExportView>>,
     codegen: Option<Entity<CodegenView>>,
@@ -371,6 +380,7 @@ impl Tools {
             console: cx.new(|cx| ConsoleView::new(window, cx)),
             runner: None,
             history_view: None,
+            agent_activity: None,
             import: None,
             export: None,
             codegen: None,
@@ -435,6 +445,7 @@ impl AppView {
         let was = self.tools.open.take().is_some() | self.tools.protocols.picker.take().is_some();
         self.tools.runner = None;
         self.tools.history_view = None;
+        self.tools.agent_activity = None;
         self.tools.import = None;
         self.tools.export = None;
         self.tools.codegen = None;
@@ -485,6 +496,7 @@ impl AppView {
         match tool {
             Tool::Console => self.tools.open = Some(Tool::Console),
             Tool::History => self.open_history(window, cx),
+            Tool::AgentActivity => self.open_agent_activity(window, cx),
             Tool::Import => self.open_import(window, cx),
             Tool::Runner => self.open_runner(None, window, cx),
             Tool::Export => self.open_with_collection(tool, window, cx),
@@ -753,6 +765,103 @@ impl AppView {
         ));
         self.tools.history_view = Some(view);
         self.tools.open = Some(Tool::History);
+    }
+
+    fn collect_known_requests(&self) -> std::collections::HashSet<String> {
+        let mut set = std::collections::HashSet::new();
+        if let Some(ws) = &self.ws {
+            for r in ws.index.requests() {
+                set.insert(r.path.clone());
+                set.insert(r.name.clone());
+            }
+        }
+        if let Some(view) = &self.wsh.view {
+            for m in &view.members {
+                if let Some(idx) = &m.index {
+                    for r in idx.requests() {
+                        set.insert(r.path.clone());
+                        set.insert(r.name.clone());
+                        if !m.rel.is_empty() && m.rel != "." {
+                            set.insert(format!("{}/{}", m.rel, r.path));
+                        }
+                    }
+                }
+            }
+        }
+        set
+    }
+
+    fn open_agent_request(&mut self, req: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let needle = req.trim();
+        if needle.is_empty() {
+            return;
+        }
+        if let Some(ws) = &self.ws {
+            let direct = ws
+                .index
+                .requests()
+                .into_iter()
+                .find(|r| r.path == needle || r.name == needle)
+                .map(|r| r.path.clone())
+                .or_else(|| ws.root.join(needle).is_file().then(|| needle.to_owned()));
+            if let Some(path) = direct {
+                self.close_tool(cx);
+                self.open_request(&path, window, cx);
+                return;
+            }
+        }
+        let member_match = self.wsh.view.as_ref().and_then(|view| {
+            view.members.iter().enumerate().find_map(|(i, m)| {
+                let stripped = (!m.rel.is_empty() && m.rel != ".")
+                    .then(|| needle.strip_prefix(&format!("{}/", m.rel)))
+                    .flatten();
+                if let Some(idx) = &m.index
+                    && let Some(r) = idx.requests().into_iter().find(|r| {
+                        r.path == needle
+                            || r.name == needle
+                            || stripped.is_some_and(|s| r.path == s)
+                    })
+                {
+                    return Some((i, r.path.clone()));
+                }
+                let candidate = stripped.unwrap_or(needle);
+                m.root
+                    .join(candidate)
+                    .is_file()
+                    .then(|| (i, candidate.to_owned()))
+            })
+        });
+        if let Some((i, path)) = member_match {
+            self.close_tool(cx);
+            self.ws_open_request(i, &path, window, cx);
+            return;
+        }
+        self.toast(
+            format!("Request not found in active workspace: {needle}"),
+            cx,
+        );
+    }
+
+    fn open_agent_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let log_path = rigel_mcp::audit::default_log_path(&crate::paths::data_dir());
+        let known = self.collect_known_requests();
+        let has_ws = self.ws.is_some();
+        let view = cx
+            .new(|cx| AgentActivityView::new(log_path, tz_offset_min(), known, has_ws, window, cx));
+        self.tools.sub = Some(cx.subscribe_in(
+            &view,
+            window,
+            |this: &mut Self, _, ev: &AgentActivityEvent, window, cx| match ev {
+                AgentActivityEvent::OpenRequest(req) => {
+                    this.open_agent_request(req, window, cx);
+                }
+                AgentActivityEvent::Toast(msg) => {
+                    this.toast(msg.clone(), cx);
+                }
+            },
+        ));
+        self.tools.agent_activity = Some(view);
+        self.tools.open = Some(Tool::AgentActivity);
     }
 
     /// Open the settings sheet for the collection or one of its folders.
@@ -1338,6 +1447,7 @@ impl AppView {
             Tool::Runs => self.tools.runs.clone().into_any_element(),
             Tool::Load => self.tools.load.clone().into_any_element(),
             Tool::History => self.tools.history_view.clone()?.into_any_element(),
+            Tool::AgentActivity => self.tools.agent_activity.clone()?.into_any_element(),
             Tool::Console => self.tools.console.clone().into_any_element(),
             Tool::Import => self.tools.import.clone()?.into_any_element(),
             Tool::Export => self.tools.export.clone()?.into_any_element(),
@@ -1391,6 +1501,7 @@ impl AppView {
                         Tool::Kafka => "layers",
                         Tool::Grpc => "server",
                         Tool::History => "history",
+                        Tool::AgentActivity => "bot",
                         Tool::Console => "terminal",
                         Tool::Runner => "play",
                         Tool::Load => "zap",
