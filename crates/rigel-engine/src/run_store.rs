@@ -281,6 +281,24 @@ fn mask_in_place(s: &mut String, forms: &[String]) {
     }
 }
 
+/// Mask `forms` (from [`all_forms`]) recursively inside a JSON value.
+fn mask_json_value(v: &mut serde_json::Value, forms: &[String]) {
+    match v {
+        serde_json::Value::String(s) => mask_in_place(s, forms),
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                mask_json_value(item, forms);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for val in map.values_mut() {
+                mask_json_value(val, forms);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Mask `forms` (from [`all_forms`]) in every string of `r`.
 fn mask_result(r: &mut RequestResult, secrets: &[String]) {
     if secrets.is_empty() {
@@ -303,6 +321,9 @@ fn mask_result(r: &mut RequestResult, secrets: &[String]) {
     for st in &mut r.steps {
         mask_in_place(&mut st.target, secrets);
         mask_in_place(&mut st.outcome, secrets);
+    }
+    for val in r.published.values_mut() {
+        mask_json_value(val, secrets);
     }
 }
 
@@ -1387,5 +1408,30 @@ mod tests {
         assert_eq!(m.stats.requests_failed, 1);
         assert_eq!(m.stats.iterations, 2);
         assert_eq!(m.duration_ms, 84);
+    }
+
+    #[test]
+    fn mask_summary_and_save_run_mask_published_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = result("orders/create.req.toml", false, 20);
+        r.published
+            .insert("raw".into(), serde_json::json!("prefix SECRET123 suffix"));
+        r.published.insert(
+            "nested".into(),
+            serde_json::json!({
+                "conn": "Server=db;Password=SECRET123;Db=orders",
+                "items": ["ok", "SECRET123"]
+            }),
+        );
+        let info = RunInfo {
+            source: "cli".into(),
+            secrets: vec!["SECRET123".into()],
+            ..RunInfo::default()
+        };
+        let meta = save_run(dir.path(), &summary(vec![r]), &info).unwrap();
+        let loaded = load_summary(dir.path(), &meta.id).unwrap();
+        let pub_json = serde_json::to_string(&loaded.results[0].published).unwrap();
+        assert!(!pub_json.contains("SECRET123"), "{pub_json}");
+        assert!(pub_json.contains("***"), "{pub_json}");
     }
 }

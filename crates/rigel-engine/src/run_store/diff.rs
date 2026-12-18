@@ -804,6 +804,10 @@ pub enum AssertionFlipKind {
     Removed,
 }
 
+fn is_zero_usize(n: &usize) -> bool {
+    *n == 0
+}
+
 /// One assertion whose pass/fail outcome or error message changed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AssertionFlip {
@@ -813,6 +817,9 @@ pub struct AssertionFlip {
     pub key: RequestKey,
     /// Assertion name.
     pub name: String,
+    /// Zero-based occurrence of `name` within the request (for duplicate assertion names).
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub occurrence: usize,
     /// Kind of flip.
     pub kind: AssertionFlipKind,
     /// Status in A (`"passed"`, `"failed"`, `"skipped"`).
@@ -1046,15 +1053,32 @@ fn test_status_str(s: TestStatus) -> &'static str {
     }
 }
 
-/// Strip volatile `call_info` timing notes like ` (connection reused, run 4 ms)`
-/// when checking whether two step outcomes meaningfully changed.
-fn normalize_step_outcome(outcome: &str) -> &str {
+/// Strip volatile timing notes (` (connection reused, run 4 ms)`) and Kafka
+/// publish partition/offset notes (` (partition 2, offset 418)`) when checking
+/// whether two step outcomes meaningfully changed.
+fn normalize_step_outcome(mut outcome: &str) -> &str {
+    // 1. Strip trailing `call_info` timing note (` (...run N ms)`).
     if let Some(open) = outcome.rfind(" (")
         && outcome.ends_with(')')
     {
         let inside = &outcome[open + 2..outcome.len() - 1];
         if inside.contains("run ") && inside.ends_with(" ms") {
-            return &outcome[..open];
+            outcome = &outcome[..open];
+        }
+    }
+    // 2. Strip trailing Kafka publish partition/offset (` (partition P, offset O)`).
+    if let Some(open) = outcome.rfind(" (partition ")
+        && outcome.ends_with(')')
+    {
+        let inside = &outcome[open + 2..outcome.len() - 1];
+        if let Some(rest) = inside.strip_prefix("partition ")
+            && let Some((part, off)) = rest.split_once(", offset ")
+            && !part.is_empty()
+            && !off.is_empty()
+            && part.bytes().all(|b| b.is_ascii_digit())
+            && off.bytes().all(|b| b.is_ascii_digit())
+        {
+            outcome = &outcome[..open];
         }
     }
     outcome
@@ -1123,6 +1147,7 @@ fn diff_request_assertions(
                         request: rb.path.clone(),
                         key: key.clone(),
                         name: tb.name.clone(),
+                        occurrence: k.1,
                         kind,
                         old_status: Some(test_status_str(ta.status).to_owned()),
                         new_status: Some(test_status_str(tb.status).to_owned()),
@@ -1136,6 +1161,7 @@ fn diff_request_assertions(
                     request: rb.path.clone(),
                     key: key.clone(),
                     name: tb.name.clone(),
+                    occurrence: k.1,
                     kind: AssertionFlipKind::Added,
                     old_status: None,
                     new_status: Some(test_status_str(tb.status).to_owned()),
@@ -1151,6 +1177,7 @@ fn diff_request_assertions(
                 request: ra.path.clone(),
                 key: key.clone(),
                 name: ta.name.clone(),
+                occurrence: k.1,
                 kind: AssertionFlipKind::Removed,
                 old_status: Some(test_status_str(ta.status).to_owned()),
                 new_status: None,
@@ -1383,11 +1410,12 @@ pub fn diff_summaries(a: &RunSummary, b: &RunSummary) -> CrossServiceDiff {
                         new: Some(e.clone()),
                     }),
                 });
-                for tb in &rb.tests {
+                for ((_, occ), tb) in index_tests(&rb.tests) {
                     diff.assertions.push(AssertionFlip {
                         request: rb.path.clone(),
                         key: key.clone(),
                         name: tb.name.clone(),
+                        occurrence: occ,
                         kind: AssertionFlipKind::Added,
                         old_status: None,
                         new_status: Some(test_status_str(tb.status).to_owned()),
@@ -1422,11 +1450,12 @@ pub fn diff_summaries(a: &RunSummary, b: &RunSummary) -> CrossServiceDiff {
                 new: None,
             }),
         });
-        for ta in &ra.tests {
+        for ((_, occ), ta) in index_tests(&ra.tests) {
             diff.assertions.push(AssertionFlip {
                 request: ra.path.clone(),
                 key: key.clone(),
                 name: ta.name.clone(),
+                occurrence: occ,
                 kind: AssertionFlipKind::Removed,
                 old_status: Some(test_status_str(ta.status).to_owned()),
                 new_status: None,
@@ -1887,5 +1916,71 @@ mod tests {
         assert_eq!(d.latencies[0].request, "slow.req.toml");
         assert!(d.latencies[0].regression);
         assert_eq!(d.latencies[0].delta_ms, 120);
+    }
+
+    #[test]
+    fn kafka_publish_partition_and_offset_changes_are_ignored() {
+        let mut a1 = req_result("events/publish.req.toml", Some(200), 40);
+        a1.steps = vec![
+            mk_step(
+                "messages",
+                "publish",
+                "kafka:orders.created",
+                true,
+                "published (partition 0, offset 12)",
+            ),
+            mk_step(
+                "messages",
+                "publish",
+                "kafka:orders.audit",
+                true,
+                "published (partition 1, offset 99) (connection reused, run 4 ms)",
+            ),
+        ];
+        let mut b1 = req_result("events/publish.req.toml", Some(200), 42);
+        b1.steps = vec![
+            mk_step(
+                "messages",
+                "publish",
+                "kafka:orders.created",
+                true,
+                "published (partition 3, offset 418)",
+            ),
+            mk_step(
+                "messages",
+                "publish",
+                "kafka:orders.audit",
+                true,
+                "published (partition 2, offset 1042) (connection reused, run 9 ms)",
+            ),
+        ];
+        let d = diff_summaries(&mk_summary(vec![a1.clone()], 40), &mk_summary(vec![b1], 42));
+        assert!(
+            d.steps.is_empty(),
+            "partition/offset increments should not produce StepDiff noise: {:?}",
+            d.steps
+        );
+
+        // A real failure on Kafka publish is still caught as NewlyFailing.
+        let mut b_fail = req_result("events/publish.req.toml", Some(200), 42);
+        b_fail.steps = vec![
+            mk_step(
+                "messages",
+                "publish",
+                "kafka:orders.created",
+                false,
+                "broker disconnected",
+            ),
+            mk_step(
+                "messages",
+                "publish",
+                "kafka:orders.audit",
+                true,
+                "published (partition 2, offset 1043)",
+            ),
+        ];
+        let d_fail = diff_summaries(&mk_summary(vec![a1], 40), &mk_summary(vec![b_fail], 42));
+        assert_eq!(d_fail.steps.len(), 1);
+        assert_eq!(d_fail.steps[0].change, StepChangeKind::NewlyFailing);
     }
 }

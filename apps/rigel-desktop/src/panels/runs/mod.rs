@@ -86,6 +86,17 @@ pub enum InspectTab {
     Headers,
 }
 
+/// Severity of the transient status note shown in the Runs window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoteKind {
+    /// Neutral informational message.
+    Info,
+    /// Success confirmation (e.g. copied to clipboard, saved, pinned).
+    Ok,
+    /// Error message (e.g. failed to read record or export).
+    Err,
+}
+
 /// Tab of the run detail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetailTab {
@@ -127,6 +138,8 @@ pub struct Detail {
     pub body_viewer: Option<(usize, Entity<crate::panels::response::viewer::Viewer>)>,
     /// Git branch of the collection when the run was opened, if inside a repo.
     pub git_ref: Option<String>,
+    /// Known secret values from the collection's environment/keychain for redacting packets.
+    pub known_secrets: Vec<String>,
 }
 
 impl Detail {
@@ -159,6 +172,8 @@ pub struct CompareView {
     pub against_baseline: bool,
     /// Git branch of the collection when compared, if inside a repo.
     pub git_ref: Option<String>,
+    /// Known secret values from the collection's environment/keychain for redacting packets.
+    pub known_secrets: Vec<String>,
 }
 
 /// A run in progress.
@@ -253,7 +268,8 @@ pub struct RunsView {
     pub(crate) next_id: u64,
     pub(crate) retention: Retention,
     pub(crate) confirm_delete: Option<usize>,
-    pub(crate) note: Option<SharedString>,
+    pub(crate) note: Option<(NoteKind, SharedString)>,
+    pub(crate) note_seq: u64,
     /// Sequence id while the "Copied failure packet" confirmation is active.
     pub(crate) packet_copied: Option<u64>,
     pub(crate) packet_copy_seq: u64,
@@ -293,6 +309,7 @@ impl RunsView {
             retention: Retention::default(),
             confirm_delete: None,
             note: None,
+            note_seq: 0,
             packet_copied: None,
             packet_copy_seq: 0,
             scroll_history: UniformListScrollHandle::new(),
@@ -397,9 +414,22 @@ impl RunsView {
         self.ctx.as_ref().map(|c| c.root.clone())
     }
 
-    fn note(&mut self, msg: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.note = Some(msg.into());
+    fn set_note(&mut self, kind: NoteKind, msg: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.note_seq += 1;
+        self.note = Some((kind, msg.into()));
         cx.notify();
+    }
+
+    fn note(&mut self, msg: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.set_note(NoteKind::Info, msg, cx);
+    }
+
+    fn note_ok(&mut self, msg: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.set_note(NoteKind::Ok, msg, cx);
+    }
+
+    fn note_err(&mut self, msg: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.set_note(NoteKind::Err, msg, cx);
     }
 
     // ---- selection ------------------------------------------------------------
@@ -427,6 +457,7 @@ impl RunsView {
                 let meta = run_store::read_meta(&root, &id)?;
                 let summary = run_store::load_summary(&root, &id)?;
                 let snapshot = run_store::load_snapshot(&root, &id).unwrap_or_default();
+                let known_secrets = collect_known_secrets(&root, meta.environment.as_deref());
                 let extra = (
                     run_store::read_baseline_check(&root, &id),
                     baseline::is_baseline(&root, &id),
@@ -434,6 +465,7 @@ impl RunsView {
                     rigel_vcs::Repo::open(&root)
                         .ok()
                         .and_then(|r| r.current_branch()),
+                    known_secrets,
                 );
                 Ok::<_, std::io::Error>((meta, summary, snapshot, extra))
             }
@@ -450,7 +482,7 @@ impl RunsView {
                         meta,
                         summary,
                         snapshot,
-                        (baseline_check, is_baseline, has_responses, git_ref),
+                        (baseline_check, is_baseline, has_responses, git_ref, known_secrets),
                     ))) => {
                         this.toggled.clear();
                         let mut timeline = Vec::with_capacity(summary.results.len());
@@ -474,6 +506,7 @@ impl RunsView {
                             responses_loading: false,
                             body_viewer: None,
                             git_ref,
+                            known_secrets,
                         });
                         if this.inspect_tab != InspectTab::Details {
                             this.load_responses(cx);
@@ -486,8 +519,8 @@ impl RunsView {
                             this.load_trends(cx);
                         }
                     }
-                    Ok(Err(e)) => this.note(format!("Cannot read the run: {e}"), cx),
-                    Err(e) => this.note(format!("Cannot read the run: {e}"), cx),
+                    Ok(Err(e)) => this.note_err(format!("Cannot read the run: {e}"), cx),
+                    Err(e) => this.note_err(format!("Cannot read the run: {e}"), cx),
                 }
                 cx.notify();
             })
@@ -550,7 +583,7 @@ impl RunsView {
                     Ok(Ok(v)) => d.responses = Some(Arc::new(v)),
                     _ => {
                         d.has_responses = false;
-                        this.note("Cannot read the stored responses.", cx);
+                        this.note_err("Cannot read the stored responses.", cx);
                     }
                 }
                 cx.notify();
@@ -602,9 +635,9 @@ impl RunsView {
                     d.is_baseline = true;
                     d.baseline_check = None;
                 }
-                self.note(format!("Pinned as the baseline of {key}."), cx);
+                self.note_ok(format!("Pinned as the baseline of {key}."), cx);
             }
-            Err(e) => self.note(format!("Cannot pin: {e}"), cx),
+            Err(e) => self.note_err(format!("Cannot pin: {e}"), cx),
         }
     }
 
@@ -621,7 +654,7 @@ impl RunsView {
                 }
                 self.note("Baseline removed.", cx);
             }
-            Err(e) => self.note(format!("Cannot unpin: {e}"), cx),
+            Err(e) => self.note_err(format!("Cannot unpin: {e}"), cx),
         }
     }
 
@@ -697,6 +730,12 @@ impl RunsView {
             let git_ref = rigel_vcs::Repo::open(&root)
                 .ok()
                 .and_then(|r| r.current_branch());
+            let mut known_secrets = collect_known_secrets(&root, mb.environment.as_deref());
+            if ma.environment != mb.environment {
+                known_secrets.extend(collect_known_secrets(&root, ma.environment.as_deref()));
+                known_secrets.sort();
+                known_secrets.dedup();
+            }
             // Open the first changed request.
             let open_req = responses
                 .as_ref()
@@ -712,6 +751,7 @@ impl RunsView {
                 open_req,
                 against_baseline,
                 git_ref,
+                known_secrets,
             })
         });
         cx.spawn(async move |this, cx| {
@@ -723,8 +763,8 @@ impl RunsView {
                         this.pane = Pane::Compare;
                         this.note = None;
                     }
-                    Ok(Err(e)) => this.note(format!("Cannot compare: {e}"), cx),
-                    Err(e) => this.note(format!("Cannot compare: {e}"), cx),
+                    Ok(Err(e)) => this.note_err(format!("Cannot compare: {e}"), cx),
+                    Err(e) => this.note_err(format!("Cannot compare: {e}"), cx),
                 }
                 cx.notify();
             })
@@ -870,7 +910,7 @@ impl RunsView {
                 self.live = None;
                 finished = true;
                 self.pane = Pane::Empty;
-                self.note(e, cx);
+                self.note_err(e, cx);
             }
             Msg::Cancelled => {
                 self.live = None;
@@ -926,14 +966,40 @@ impl RunsView {
 
     // ---- exports --------------------------------------------------------------
 
+    /// Inline secret values from the currently loaded collection environments.
+    fn collection_secrets(&self) -> Vec<String> {
+        let Some(c) = &self.collection else {
+            return Vec::new();
+        };
+        c.environments
+            .iter()
+            .flat_map(|e| e.variables.iter())
+            .filter(|v| v.secret && !v.value.is_empty())
+            .map(|v| v.value.clone())
+            .collect()
+    }
+
     /// Copy a compact, secret-masked Markdown failure packet for pasting into
     /// an AI coding agent (works in both Run Detail and Run Compare views).
     pub fn copy_failure_packet(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut secrets = self.collection_secrets();
         let packet = match self.pane {
             Pane::Detail => self.detail.as_ref().map(|d| {
-                model::detail_failure_packet(&d.meta, &d.summary, &d.snapshot, d.git_ref.as_deref())
+                secrets.extend(d.known_secrets.iter().cloned());
+                secrets.sort();
+                secrets.dedup();
+                model::detail_failure_packet(
+                    &d.meta,
+                    &d.summary,
+                    &d.snapshot,
+                    d.git_ref.as_deref(),
+                    &secrets,
+                )
             }),
             Pane::Compare => self.compare.as_ref().map(|c| {
+                secrets.extend(c.known_secrets.iter().cloned());
+                secrets.sort();
+                secrets.dedup();
                 model::compare_failure_packet(
                     &c.a,
                     &c.b,
@@ -943,6 +1009,7 @@ impl RunsView {
                     c.responses.as_ref().ok(),
                     c.against_baseline,
                     c.git_ref.as_deref(),
+                    &secrets,
                 )
             }),
             _ => None,
@@ -954,21 +1021,29 @@ impl RunsView {
         self.packet_copy_seq += 1;
         let seq = self.packet_copy_seq;
         self.packet_copied = Some(seq);
-        self.note = Some("Copied failure packet for agent.".into());
+        self.note_ok("Copied failure packet for agent.", cx);
+        let nseq = self.note_seq;
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(2500))
                 .await;
             this.update(cx, |this, cx| {
+                let mut changed = false;
                 if this.packet_copied == Some(seq) {
                     this.packet_copied = None;
+                    changed = true;
+                }
+                if this.note_seq == nseq {
+                    this.note = None;
+                    changed = true;
+                }
+                if changed {
                     cx.notify();
                 }
             })
             .ok();
         })
         .detach();
-        cx.notify();
         true
     }
 
@@ -983,7 +1058,7 @@ impl RunsView {
         match rel {
             Some(rel) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(model::cli_command(&rel)));
-                self.note(format!("Copied: {}", model::cli_command(&rel)), cx);
+                self.note_ok(format!("Copied: {}", model::cli_command(&rel)), cx);
             }
             None => self.note("This run was not started from a saved configuration.", cx),
         }
@@ -1014,15 +1089,10 @@ impl RunsView {
             let res = runtime()
                 .spawn_blocking(move || std::fs::copy(&src, &dest).map(|_| dest))
                 .await;
-            this.update(cx, |this, cx| {
-                this.note(
-                    match res {
-                        Ok(Ok(p)) => format!("Saved to {}", p.display()),
-                        Ok(Err(e)) => format!("Export failed: {e}"),
-                        Err(e) => format!("Export failed: {e}"),
-                    },
-                    cx,
-                );
+            this.update(cx, |this, cx| match res {
+                Ok(Ok(p)) => this.note_ok(format!("Saved to {}", p.display()), cx),
+                Ok(Err(e)) => this.note_err(format!("Export failed: {e}"), cx),
+                Err(e) => this.note_err(format!("Export failed: {e}"), cx),
             })
             .ok();
         })
@@ -1196,7 +1266,7 @@ impl RunsView {
                 }
                 self.editor = None;
                 self.pane = Pane::Empty;
-                self.note(format!("Saved {RUNS_DIR}/{}.run.toml", cfg.slug()), cx);
+                self.note_ok(format!("Saved {RUNS_DIR}/{}.run.toml", cfg.slug()), cx);
                 // Select the saved file once the list reloads.
                 let job = runtime().spawn_blocking({
                     let root = root.clone();
@@ -1236,9 +1306,9 @@ impl RunsView {
             Ok(path) => {
                 self.configs.push((path, copy));
                 self.configs.sort_by(|a, b| a.0.cmp(&b.0));
-                self.note("Duplicated.", cx);
+                self.note_ok("Duplicated.", cx);
             }
-            Err(e) => self.note(format!("Cannot duplicate: {e}"), cx),
+            Err(e) => self.note_err(format!("Cannot duplicate: {e}"), cx),
         }
     }
 
@@ -1257,7 +1327,7 @@ impl RunsView {
                     self.sel = Sel::All;
                     self.note("Run configuration deleted (run history is kept).", cx);
                 }
-                Err(e) => self.note(format!("Cannot delete: {e}"), cx),
+                Err(e) => self.note_err(format!("Cannot delete: {e}"), cx),
             }
         }
     }
@@ -1295,6 +1365,44 @@ impl RunsView {
         self.run_with = None;
         self.run_config(cfg, Some(file), overrides, None, None, cx);
     }
+}
+
+/// Collect known secret values for the collection and `env_name` (from inline
+/// environment variables, personal `.local/` overlays, and the keychain).
+/// Blocking: call off the UI thread (inside `spawn_blocking`).
+fn collect_known_secrets(root: &std::path::Path, env_name: Option<&str>) -> Vec<String> {
+    let Ok(collection) = rigel_model::fs::load_collection(root) else {
+        return Vec::new();
+    };
+    let mut secrets: Vec<String> = collection
+        .environments
+        .iter()
+        .flat_map(|e| e.variables.iter())
+        .filter(|v| v.secret && !v.value.is_empty())
+        .map(|v| v.value.clone())
+        .collect();
+    let target_env = env_name
+        .and_then(|n| collection.environment(n).cloned())
+        .or_else(|| {
+            let chosen = rigel_model::project::context_for(root)
+                .ok()
+                .and_then(|ctx| ctx.selected_environment().map(str::to_owned));
+            let ix = crate::panels::env::grid::pick_selected(
+                &collection.environments,
+                chosen.as_deref(),
+            );
+            ix.and_then(|i| collection.environments.get(i)).cloned()
+        });
+    if let Some(env) = target_env {
+        let mut opts = rigel_engine::runner::RunOptions {
+            environment: Some(env),
+            ..Default::default()
+        };
+        secrets.extend(crate::panels::env::host::fill_run_secrets(root, &mut opts));
+    }
+    secrets.sort();
+    secrets.dedup();
+    secrets
 }
 
 /// Folders and requests of the collection, depth first, for the picker.

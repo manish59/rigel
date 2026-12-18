@@ -6,7 +6,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
+use std::sync::OnceLock;
 
+use regex::Regex;
 use rigel_script::TestStatus;
 use serde_json::Value;
 
@@ -34,9 +36,16 @@ const MAX_LATENCY_REGRESSIONS: usize = 10;
 const MAX_OTHER_CHANGES: usize = 10;
 const MAX_ERROR_PREVIEW: usize = 280;
 const MAX_VALUE_PREVIEW: usize = 140;
+/// Maximum prefix of a single string scanned before clipping to [`MAX_VALUE_PREVIEW`].
+/// Large enough that any token overlapping the visible preview is matched in full,
+/// while bounding work to O(1) even on multi-megabyte bodies.
+const MAX_STRING_SCAN_BYTES: usize = 1024;
+const MAX_INLINE_OBJECT_KEYS: usize = 8;
+const MAX_INLINE_ARRAY_ITEMS: usize = 6;
+const MAX_JSON_PREVIEW_DEPTH: usize = 2;
 
-/// Query parameter names whose values are always masked in redacted URLs.
-const SENSITIVE_QUERY_KEYS: &[&str] = &[
+/// Field / query parameter names whose values are always masked.
+const SENSITIVE_KEYS: &[&str] = &[
     "token",
     "access_token",
     "refresh_token",
@@ -49,8 +58,11 @@ const SENSITIVE_QUERY_KEYS: &[&str] = &[
     "password",
     "passwd",
     "pwd",
+    "passphrase",
     "auth",
     "authorization",
+    "cookie",
+    "set-cookie",
     "sig",
     "signature",
     "session",
@@ -85,22 +97,84 @@ pub struct FailurePacketContext<'a> {
     pub max_chars: Option<usize>,
 }
 
+fn url_userinfo_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\b([a-z][a-z0-9+.-]*://)([^/\s@:]+):([^/\s@]+)@").expect("static regex")
+    })
+}
+
+fn mask_embedded_url_userinfo(text: &str) -> String {
+    if !text.contains("://") || !text.contains('@') {
+        return text.to_owned();
+    }
+    url_userinfo_re()
+        .replace_all(text, |caps: &regex::Captures| {
+            let pass = &caps[3];
+            if pass.contains(STARS) || pass.starts_with("{{") || pass.starts_with("${") {
+                caps[0].to_owned()
+            } else {
+                format!("{}{STARS}@", &caps[1])
+            }
+        })
+        .into_owned()
+}
+
 fn redact_text(text: &str, masker: &Masker) -> String {
-    let first = masker.text(text);
+    let url_masked = mask_embedded_url_userinfo(text);
+    let first = masker.text(&url_masked);
     rigel_secretscan::mask_credentials(&first, STARS)
 }
 
-fn is_sensitive_query_key(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    if SENSITIVE_QUERY_KEYS.contains(&lower.as_str()) {
+fn is_sensitive_key(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if SENSITIVE_KEYS.contains(&lower.as_str()) {
         return true;
     }
-    lower.contains("secret")
-        || lower.contains("password")
-        || lower.contains("passwd")
-        || lower.contains("api_key")
-        || lower.contains("apikey")
-        || (lower.contains("token") && !rigel_secretscan::is_paging_name(&lower))
+    let normalized = lower.replace('-', "_");
+    if SENSITIVE_KEYS.contains(&normalized.as_str()) {
+        return true;
+    }
+    normalized.contains("secret")
+        || normalized.contains("password")
+        || normalized.contains("passwd")
+        || normalized.contains("passphrase")
+        || normalized.contains("api_key")
+        || normalized.contains("apikey")
+        || normalized.contains("private_key")
+        || normalized.contains("credential")
+        || normalized.contains("cookie")
+        || normalized.contains("authorization")
+        || normalized.starts_with("auth_")
+        || normalized.ends_with("_auth")
+        || (normalized.contains("token") && !rigel_secretscan::is_paging_name(&lower))
+}
+
+/// Extract the trailing property name from a JSONPath emitted by `diff.rs`
+/// (e.g. `$.access_token` -> `"access_token"`, `$.items[id=1]['client_secret']` -> `"client_secret"`,
+/// `$.tokens[0]` -> `"tokens"`).
+fn last_json_path_key(path: &str) -> Option<String> {
+    let mut s = path.trim();
+    // Strip trailing array index / id selectors like `[0]` or `[id=4]`.
+    while let Some(open) = s.rfind('[') {
+        if !s.ends_with(']') {
+            break;
+        }
+        let inner = &s[open + 1..s.len() - 1];
+        if (inner.starts_with('\'') && inner.ends_with('\'') && inner.len() >= 2)
+            || (inner.starts_with('"') && inner.ends_with('"') && inner.len() >= 2)
+        {
+            let unquoted = &inner[1..inner.len() - 1];
+            return Some(unquoted.replace("\\'", "'").replace("\\\\", "\\"));
+        }
+        if inner.starts_with("id=") || inner.bytes().all(|b| b.is_ascii_digit()) {
+            s = &s[..open];
+            continue;
+        }
+        break;
+    }
+    let (_, tail) = s.rsplit_once('.')?;
+    (!tail.is_empty()).then(|| tail.to_owned())
 }
 
 /// Redact userinfo, sensitive query parameters, known secrets and detected
@@ -114,7 +188,7 @@ pub(crate) fn redact_url(raw: &str, masker: &Masker) -> String {
             .query_pairs()
             .map(|(k, v)| {
                 let k_str = k.into_owned();
-                let v_str = if is_sensitive_query_key(&k_str) {
+                let v_str = if is_sensitive_key(&k_str) {
                     STARS.to_owned()
                 } else {
                     redact_text(&v, masker)
@@ -157,12 +231,97 @@ fn clip_inline(s: &str, max: usize) -> String {
     out
 }
 
+/// Take a valid UTF-8 prefix of at most `max_bytes`, keeping masking bounded on
+/// arbitrarily large string leaves.
+fn bounded_prefix(s: &str, max_bytes: usize) -> (&str, bool) {
+    if s.len() <= max_bytes {
+        return (s, false);
+    }
+    let mut end = max_bytes;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    (&s[..end], true)
+}
+
+fn redact_bounded_string(s: &str, masker: &Masker, max_chars: usize) -> String {
+    let (prefix, cut) = bounded_prefix(s, MAX_STRING_SCAN_BYTES);
+    let masked = redact_text(prefix, masker);
+    let mut clipped = clip_inline(&masked, max_chars);
+    if cut && !clipped.ends_with('…') {
+        clipped.push('…');
+    }
+    clipped
+}
+
+fn write_json_preview(v: &Value, masker: &Masker, out: &mut String, depth: usize) {
+    match v {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Number(n) => {
+            let _ = write!(out, "{n}");
+        }
+        Value::String(s) => {
+            let preview = redact_bounded_string(s, masker, MAX_VALUE_PREVIEW);
+            let _ = write!(out, "{preview:?}");
+        }
+        Value::Array(arr) => {
+            if depth >= MAX_JSON_PREVIEW_DEPTH || arr.len() > MAX_INLINE_ARRAY_ITEMS {
+                let _ = write!(out, "[array, {} items]", arr.len());
+                return;
+            }
+            out.push('[');
+            let mut truncated = false;
+            for (i, item) in arr.iter().enumerate() {
+                if out.chars().count() >= MAX_VALUE_PREVIEW {
+                    truncated = true;
+                    break;
+                }
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                write_json_preview(item, masker, out, depth + 1);
+            }
+            if truncated {
+                out.push_str(", …");
+            }
+            out.push(']');
+        }
+        Value::Object(map) => {
+            if depth >= MAX_JSON_PREVIEW_DEPTH || map.len() > MAX_INLINE_OBJECT_KEYS {
+                let _ = write!(out, "{{object, {} keys}}", map.len());
+                return;
+            }
+            out.push('{');
+            let mut truncated = false;
+            for (i, (k, val)) in map.iter().enumerate() {
+                if out.chars().count() >= MAX_VALUE_PREVIEW {
+                    truncated = true;
+                    break;
+                }
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                let safe_k = redact_bounded_string(k, masker, 40);
+                let _ = write!(out, "{safe_k:?}: ");
+                if is_sensitive_key(k) {
+                    let _ = write!(out, "{STARS:?}");
+                } else {
+                    write_json_preview(val, masker, out, depth + 1);
+                }
+            }
+            if truncated {
+                out.push_str(", …");
+            }
+            out.push('}');
+        }
+    }
+}
+
 fn format_json_preview(v: &Value, masker: &Masker) -> String {
-    let raw = match v {
-        Value::String(s) => format!("{:?}", redact_text(s, masker)),
-        other => redact_text(&other.to_string(), masker),
-    };
-    clip_inline(&raw, MAX_VALUE_PREVIEW)
+    let mut out = String::with_capacity(64);
+    write_json_preview(v, masker, &mut out, 0);
+    clip_inline(&out, MAX_VALUE_PREVIEW)
 }
 
 fn fmt_pct(pct: Option<f64>) -> String {
@@ -289,7 +448,7 @@ pub fn format_failure_packet(
             .iter()
             .take(8)
             .map(|(k, v)| {
-                let val = if is_sensitive_query_key(k) {
+                let val = if is_sensitive_key(k) {
                     STARS.to_owned()
                 } else {
                     redact_text(v, &masker)
@@ -430,20 +589,25 @@ pub fn format_failure_packet(
                 );
             }
 
-            // Failed assertions.
-            let failed_tests: Vec<_> = r
-                .tests
-                .iter()
-                .filter(|t| t.status == TestStatus::Failed)
-                .collect();
+            // Failed assertions (indexed with occurrence count so duplicate assertion names match accurately).
+            let mut test_occ: HashMap<&str, usize> = HashMap::new();
+            let mut failed_tests: Vec<(usize, &rigel_script::TestResult)> = Vec::new();
+            for t in &r.tests {
+                let occ = test_occ.entry(t.name.as_str()).or_insert(0);
+                let cur = *occ;
+                *occ += 1;
+                if t.status == TestStatus::Failed {
+                    failed_tests.push((cur, t));
+                }
+            }
             if !failed_tests.is_empty() {
                 let _ = writeln!(out, "- **Failed assertions ({}):**", failed_tests.len());
-                for t in failed_tests.iter().take(MAX_ASSERTIONS_PER_REQ) {
+                for (occ, t) in failed_tests.iter().take(MAX_ASSERTIONS_PER_REQ) {
                     let badge = cross_service
                         .and_then(|cs| {
                             cs.assertions
                                 .iter()
-                                .find(|f| f.key == *key && f.name == t.name)
+                                .find(|f| f.key == *key && f.name == t.name && f.occurrence == *occ)
                         })
                         .map(|f| match f.kind {
                             AssertionFlipKind::NewlyFailing => " `[NEWLY FAILING]`",
@@ -542,32 +706,23 @@ pub fn format_failure_packet(
                     let _ = writeln!(out, "- **Published evidence diffs:**");
                     for pd in pub_diffs.iter().take(MAX_PUBLISHED_PER_REQ) {
                         let k = redact_text(&pd.evidence_key, &masker);
+                        let sensitive = is_sensitive_key(&pd.evidence_key);
+                        let fmt_val = |v: &Option<Value>| {
+                            if sensitive {
+                                format!("{STARS:?}")
+                            } else {
+                                v.as_ref().map_or_else(
+                                    || "null".into(),
+                                    |val| format_json_preview(val, &masker),
+                                )
+                            }
+                        };
                         let val_str = match pd.kind {
-                            ChangeKind::Added => format!(
-                                "+ {}",
-                                pd.new.as_ref().map_or_else(
-                                    || "null".into(),
-                                    |v| format_json_preview(v, &masker)
-                                )
-                            ),
-                            ChangeKind::Removed => format!(
-                                "- {}",
-                                pd.old.as_ref().map_or_else(
-                                    || "null".into(),
-                                    |v| format_json_preview(v, &masker)
-                                )
-                            ),
-                            ChangeKind::Changed => format!(
-                                "{} -> {}",
-                                pd.old.as_ref().map_or_else(
-                                    || "null".into(),
-                                    |v| format_json_preview(v, &masker)
-                                ),
-                                pd.new.as_ref().map_or_else(
-                                    || "null".into(),
-                                    |v| format_json_preview(v, &masker)
-                                )
-                            ),
+                            ChangeKind::Added => format!("+ {}", fmt_val(&pd.new)),
+                            ChangeKind::Removed => format!("- {}", fmt_val(&pd.old)),
+                            ChangeKind::Changed => {
+                                format!("{} -> {}", fmt_val(&pd.old), fmt_val(&pd.new))
+                            }
                         };
                         let _ = writeln!(out, "  - `{k}`: {val_str}");
                     }
@@ -608,28 +763,24 @@ pub fn format_failure_packet(
                     );
                 }
                 for fc in rd.body.iter().take(MAX_DIFF_BODY_PER_REQ) {
+                    let sensitive =
+                        last_json_path_key(&fc.path).is_some_and(|k| is_sensitive_key(&k));
+                    let fmt_val = |v: &Option<Value>| {
+                        if sensitive {
+                            format!("{STARS:?}")
+                        } else {
+                            v.as_ref().map_or_else(
+                                || "null".into(),
+                                |val| format_json_preview(val, &masker),
+                            )
+                        }
+                    };
                     let desc = match fc.kind {
-                        ChangeKind::Added => format!(
-                            "+ {}",
-                            fc.new
-                                .as_ref()
-                                .map_or_else(|| "null".into(), |v| format_json_preview(v, &masker))
-                        ),
-                        ChangeKind::Removed => format!(
-                            "- {}",
-                            fc.old
-                                .as_ref()
-                                .map_or_else(|| "null".into(), |v| format_json_preview(v, &masker))
-                        ),
-                        ChangeKind::Changed => format!(
-                            "{} -> {}",
-                            fc.old
-                                .as_ref()
-                                .map_or_else(|| "null".into(), |v| format_json_preview(v, &masker)),
-                            fc.new
-                                .as_ref()
-                                .map_or_else(|| "null".into(), |v| format_json_preview(v, &masker))
-                        ),
+                        ChangeKind::Added => format!("+ {}", fmt_val(&fc.new)),
+                        ChangeKind::Removed => format!("- {}", fmt_val(&fc.old)),
+                        ChangeKind::Changed => {
+                            format!("{} -> {}", fmt_val(&fc.old), fmt_val(&fc.new))
+                        }
                     };
                     let _ = writeln!(out, "  - Body `{}`: {desc}", fc.path);
                 }
@@ -1120,5 +1271,228 @@ mod tests {
         let md = format_failure_packet(&summary, None, None, None, &ctx);
         assert!(md.chars().count() <= 1500, "len={}", md.chars().count());
         assert!(md.contains("Truncated at 1500 chars"), "{md}");
+    }
+
+    #[test]
+    fn masks_published_evidence_secrets_credential_keys_and_conn_strings() {
+        // (i) ctx.secrets inside published, (ii) low-entropy password under a password key
+        // with empty ctx.secrets, (iii) Password=Winter2026! inside conn, and (iv) round-trip
+        // through save_run + load_summary after mask_summary.
+        let mut a1 = sample_request("orders/pay.req.toml", "https://api.test/pay", Some(200), 50);
+        a1.published.insert("password".into(), json!("cat"));
+        a1.published.insert(
+            "conn".into(),
+            json!("Server=db.internal;Uid=app;Password=OldPass123!;Db=prod"),
+        );
+        a1.published.insert(
+            "nested".into(),
+            json!({ "db": { "password": "dog" }, "author": "Ada" }),
+        );
+        a1.published
+            .insert("note".into(), json!("known-secret-value-99"));
+
+        let mut b1 = sample_request("orders/pay.req.toml", "https://api.test/pay", Some(500), 60);
+        b1.tests.push(TestResult {
+            name: "paid".into(),
+            status: TestStatus::Failed,
+            error: Some("500".into()),
+        });
+        b1.published.insert("password".into(), json!("hat"));
+        b1.published.insert(
+            "conn".into(),
+            json!("Server=db.internal;Uid=app;Password=Winter2026!;Db=prod"),
+        );
+        b1.published.insert(
+            "nested".into(),
+            json!({ "db": { "password": "fox" }, "author": "Grace" }),
+        );
+        b1.published
+            .insert("note".into(), json!("other known-secret-value-99"));
+
+        // Case (ii) + (iii): empty ctx.secrets (mimicking desktop when keychain is unavailable).
+        let sa = sample_summary(vec![a1.clone()], 50);
+        let sb = sample_summary(vec![b1.clone()], 60);
+        let cs = diff_summaries(&sa, &sb);
+        let md_empty =
+            format_failure_packet(&sb, None, Some(&cs), None, &FailurePacketContext::default());
+        for leaked in [
+            "\"cat\"",
+            "\"hat\"",
+            "\"dog\"",
+            "\"fox\"",
+            "OldPass123!",
+            "Winter2026!",
+        ] {
+            assert!(
+                !md_empty.contains(leaked),
+                "leaked {leaked} in:\n{md_empty}"
+            );
+        }
+        // Benign `"author"` key is preserved (not false-positived by `"auth"`).
+        assert!(md_empty.contains("Grace"), "{md_empty}");
+
+        // Case (i): explicit ctx.secrets masks custom secret in published.
+        let secrets = vec!["known-secret-value-99".to_owned()];
+        let md_sec = format_failure_packet(
+            &sb,
+            None,
+            Some(&cs),
+            None,
+            &FailurePacketContext {
+                secrets: &secrets,
+                ..Default::default()
+            },
+        );
+        assert!(
+            !md_sec.contains("known-secret-value-99"),
+            "leaked known secret:\n{md_sec}"
+        );
+
+        // Case (iv): save_run -> load_summary masks published on disk before packet creation.
+        let dir = tempfile::tempdir().unwrap();
+        let info = crate::run_store::RunInfo {
+            source: "desktop".into(),
+            secrets: secrets.clone(),
+            ..Default::default()
+        };
+        let meta_a = crate::run_store::save_run(dir.path(), &sa, &info).unwrap();
+        let meta_b = crate::run_store::save_run(dir.path(), &sb, &info).unwrap();
+        let loaded_a = crate::run_store::load_summary(dir.path(), &meta_a.id).unwrap();
+        let loaded_b = crate::run_store::load_summary(dir.path(), &meta_b.id).unwrap();
+        let loaded_cs = diff_summaries(&loaded_a, &loaded_b);
+        let md_loaded = format_failure_packet(
+            &loaded_b,
+            None,
+            Some(&loaded_cs),
+            None,
+            &FailurePacketContext::default(),
+        );
+        assert!(
+            !md_loaded.contains("known-secret-value-99"),
+            "loaded summary leaked secret:\n{md_loaded}"
+        );
+        assert!(
+            !md_loaded.contains("Winter2026!"),
+            "loaded summary leaked conn password:\n{md_loaded}"
+        );
+    }
+
+    #[test]
+    fn masks_credential_named_body_diff_paths_and_summarizes_large_containers() {
+        let mut req = sample_request(
+            "auth/refresh.req.toml",
+            "https://api.test/refresh",
+            Some(401),
+            30,
+        );
+        req.tests.push(TestResult {
+            name: "refreshed".into(),
+            status: TestStatus::Failed,
+            error: Some("401".into()),
+        });
+        let summary = sample_summary(vec![req], 30);
+
+        let mut big_obj = serde_json::Map::new();
+        for i in 0..20 {
+            big_obj.insert(format!("field_{i}"), json!("v".repeat(200)));
+        }
+        let big_arr: Vec<Value> = (0..25).map(|i| json!(i)).collect();
+
+        let rdiff = RunDiff {
+            a: "a".into(),
+            b: "b".into(),
+            requests: vec![RequestDiff {
+                key: RequestKey {
+                    path: "auth/refresh.req.toml".into(),
+                    iteration: 0,
+                    occurrence: 0,
+                },
+                label: "auth/refresh.req.toml".into(),
+                method: "POST".into(),
+                presence: Presence::Both,
+                status: Some((Some(200), Some(401))),
+                headers: vec![],
+                body: vec![
+                    FieldChange {
+                        path: "$.access_token".into(),
+                        kind: ChangeKind::Changed,
+                        old: Some(json!("abc123opaque")),
+                        new: Some(json!("xyz789opaque")),
+                    },
+                    FieldChange {
+                        path: "$.nested['client_secret']".into(),
+                        kind: ChangeKind::Added,
+                        old: None,
+                        new: Some(json!("lowentropy")),
+                    },
+                    FieldChange {
+                        path: "$.payload".into(),
+                        kind: ChangeKind::Changed,
+                        old: Some(Value::Object(big_obj)),
+                        new: Some(Value::Array(big_arr)),
+                    },
+                ],
+                more: false,
+                notes: vec![],
+                time_ms: (10, 30),
+            }],
+        };
+
+        let md = format_failure_packet(
+            &summary,
+            None,
+            None,
+            Some(&rdiff),
+            &FailurePacketContext::default(),
+        );
+        assert!(!md.contains("abc123opaque"), "{md}");
+        assert!(!md.contains("xyz789opaque"), "{md}");
+        assert!(!md.contains("lowentropy"), "{md}");
+        assert!(
+            md.contains("Body `$.access_token`: \"***\" -> \"***\""),
+            "{md}"
+        );
+        assert!(md.contains("{object, 20 keys}"), "{md}");
+        assert!(md.contains("[array, 25 items]"), "{md}");
+    }
+
+    #[test]
+    fn duplicate_assertion_names_match_by_occurrence() {
+        let mut a1 = sample_request("dup.req.toml", "https://api.test/dup", Some(200), 20);
+        a1.tests = vec![
+            TestResult {
+                name: "check".into(),
+                status: TestStatus::Failed,
+                error: Some("still broken".into()),
+            },
+            TestResult {
+                name: "check".into(),
+                status: TestStatus::Passed,
+                error: None,
+            },
+        ];
+        let mut b1 = sample_request("dup.req.toml", "https://api.test/dup", Some(200), 20);
+        b1.tests = vec![
+            TestResult {
+                name: "check".into(),
+                status: TestStatus::Failed,
+                error: Some("still broken".into()),
+            },
+            TestResult {
+                name: "check".into(),
+                status: TestStatus::Failed,
+                error: Some("second regressed".into()),
+            },
+        ];
+        let sa = sample_summary(vec![a1], 20);
+        let sb = sample_summary(vec![b1], 20);
+        let cs = diff_summaries(&sa, &sb);
+        let md =
+            format_failure_packet(&sb, None, Some(&cs), None, &FailurePacketContext::default());
+        assert!(md.contains("  - `check`: still broken\n"), "{md}");
+        assert!(
+            md.contains("  - `check` `[NEWLY FAILING]`: second regressed\n"),
+            "{md}"
+        );
     }
 }

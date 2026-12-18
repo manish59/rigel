@@ -128,12 +128,17 @@ pub fn published_diff_detail(p: &PublishedDiff) -> String {
 
 /// Whether the run shown in Detail view has any failures (failed requests,
 /// failed assertions, failed hooks, or failing cross-service steps).
+/// Cancelled runs with zero actual failures return `false`.
 pub fn has_detail_failures(meta: &RunMeta, summary: &RunSummary) -> bool {
-    !meta.success
-        || summary
-            .results
-            .iter()
-            .any(|r| r.failed() || r.steps.iter().any(|s| !s.ok))
+    let has_hook_failure = summary
+        .hooks
+        .iter()
+        .any(|h| h.error.is_some() || h.tests.iter().any(|t| t.status == TestStatus::Failed));
+    let has_req_failure = summary
+        .results
+        .iter()
+        .any(|r| !r.skipped && (r.failed() || r.steps.iter().any(|s| !s.ok)));
+    has_req_failure || has_hook_failure || (!meta.success && !meta.cancelled)
 }
 
 /// Whether a comparison shows regressions or failures worth copying as a
@@ -143,7 +148,7 @@ pub fn has_compare_regressions(
     cross_service: &CrossServiceDiff,
     b: &RunMeta,
 ) -> bool {
-    !cmp.newly_failing.is_empty() || cross_service.has_regressions() || !b.success
+    !cmp.newly_failing.is_empty() || cross_service.has_regressions() || (!b.success && !b.cancelled)
 }
 
 /// Build the secret-masked Markdown failure packet for the Run Detail view.
@@ -152,11 +157,13 @@ pub fn detail_failure_packet(
     summary: &RunSummary,
     snapshot: &Snapshot,
     git_ref: Option<&str>,
+    secrets: &[String],
 ) -> String {
     let ctx = FailurePacketContext {
         meta: Some(meta),
         snapshot: Some(snapshot),
         git_ref,
+        secrets,
         ..Default::default()
     };
     format_failure_packet(summary, None, None, None, &ctx)
@@ -173,12 +180,14 @@ pub fn compare_failure_packet(
     responses: Option<&RunDiff>,
     against_baseline: bool,
     git_ref: Option<&str>,
+    secrets: &[String],
 ) -> String {
     let ctx = FailurePacketContext {
         meta: Some(b),
         baseline_meta: Some(a),
         against_baseline,
         git_ref,
+        secrets,
         ..Default::default()
     };
     format_failure_packet(summary_b, Some(cmp), Some(cross_service), responses, &ctx)
@@ -675,5 +684,33 @@ mod tests {
             new: Some(serde_json::json!("2")),
         };
         assert_eq!(published_diff_detail(&pd), "\"1\" -> \"2\"");
+    }
+
+    #[test]
+    fn cancelled_run_without_failures_is_excluded_from_detail_failures() {
+        let mut cancelled_clean = meta("c1", false, 50);
+        cancelled_clean.cancelled = true;
+        let ok_summary = RunSummary {
+            project: None,
+            plain_summary: Vec::new(),
+            collection: "c".into(),
+            environment: None,
+            results: vec![result_named("a")],
+            stats: Default::default(),
+            duration_ms: 50,
+            seed: 0,
+            run_id: String::new(),
+            hooks: vec![],
+            cancelled: true,
+            variables: Default::default(),
+        };
+        assert!(!has_detail_failures(&cancelled_clean, &ok_summary));
+
+        // A cancelled run that actually recorded a failing request still qualifies.
+        let mut failing_req = result_named("b");
+        failing_req.error = Some("connection reset".into());
+        let mut failed_summary = ok_summary.clone();
+        failed_summary.results.push(failing_req);
+        assert!(has_detail_failures(&cancelled_clean, &failed_summary));
     }
 }

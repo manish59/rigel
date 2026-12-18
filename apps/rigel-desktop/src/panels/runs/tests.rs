@@ -394,8 +394,8 @@ async fn copy_failure_packet_in_detail_and_compare(cx: &mut TestAppContext) {
     view.read_with(vcx, |v, _| {
         assert!(v.packet_copied.is_some());
         assert_eq!(
-            v.note.as_ref().map(|s| s.as_ref()),
-            Some("Copied failure packet for agent.")
+            v.note.as_ref().map(|(k, s)| (*k, s.as_ref())),
+            Some((super::NoteKind::Ok, "Copied failure packet for agent."))
         );
     });
     let clip = vcx

@@ -11,7 +11,7 @@ use rigel_engine::run_store::{self, RunMeta};
 use rigel_script::TestStatus;
 
 use super::model::{self, Row};
-use super::{DetailTab, InspectTab, Pane, RunsView, Sel};
+use super::{DetailTab, InspectTab, NoteKind, Pane, RunsView, Sel};
 use crate::theme::{Palette, font, pal, radius, s};
 use crate::ui::{empty_state, icon_btn, label, pill, vscroll};
 
@@ -116,6 +116,14 @@ fn stat_card(title: &str, value: impl Into<SharedString>, color: u32, p: Palette
                 .text_color(p.c(color))
                 .child(value.into()),
         )
+}
+
+fn note_color(kind: NoteKind, p: Palette) -> u32 {
+    match kind {
+        NoteKind::Info => p.muted,
+        NoteKind::Ok => p.ok,
+        NoteKind::Err => p.err,
+    }
 }
 
 fn header_bar(p: Palette) -> Div {
@@ -662,12 +670,12 @@ impl RunsView {
                 .child(
                     self.note
                         .clone()
-                        .map(|n| {
+                        .map(|(kind, n)| {
                             div()
                                 .px(s(14.))
                                 .py(s(8.))
                                 .text_size(s(font::S))
-                                .text_color(p.c(p.muted))
+                                .text_color(p.c(note_color(kind, p)))
                                 .child(n)
                         })
                         .unwrap_or_else(div),
@@ -912,10 +920,10 @@ impl RunsView {
                     .on_click(cx.listener(|this, _, _, cx| this.export("report.html", cx))),
             )
             .child(div().flex_1())
-            .children(self.note.clone().map(|n| {
+            .children(self.note.clone().map(|(kind, n)| {
                 div()
                     .text_size(s(font::S))
-                    .text_color(p.c(p.muted))
+                    .text_color(p.c(note_color(kind, p)))
                     .truncate()
                     .child(n)
             }))
@@ -2171,7 +2179,9 @@ impl RunsView {
             }
         }
 
-        // Timing & latency regression section.
+        // Timing & latency regression section (mean per request from `cmp.timings`).
+        let mean_regs_count = c.cmp.timings.iter().filter(|t| t.is_regression()).count();
+        let display_regs_count = mean_regs_count.max(latency_regs_count);
         body = body.child(
             div()
                 .flex()
@@ -2180,25 +2190,31 @@ impl RunsView {
                 .px(s(14.))
                 .pt(s(10.))
                 .pb(s(6.))
-                .child(label("Latency & timing changes", p))
-                .children((latency_regs_count > 0).then(|| {
+                .child(label("Latency & timing changes (mean per request)", p))
+                .children((display_regs_count > 0).then(|| {
                     pill(
-                        if latency_regs_count == 1 {
+                        if display_regs_count == 1 {
                             "1 regression (>= +50% & +50 ms)".to_owned()
                         } else {
-                            format!("{latency_regs_count} regressions (>= +50% & +50 ms)")
+                            format!("{display_regs_count} regressions (>= +50% & +50 ms)")
                         },
                         p.c(p.warn),
                     )
                 })),
         );
-        let timing_rows: Vec<_> = c
-            .cross_service
-            .latencies
+        let mut timing_rows: Vec<&run_store::TimingDelta> = c
+            .cmp
+            .timings
             .iter()
-            .filter(|l| l.delta_ms != 0 || l.regression)
-            .take(15)
+            .filter(|t| t.delta() != 0 || t.is_regression())
             .collect();
+        timing_rows.sort_by(|x, y| {
+            y.is_regression()
+                .cmp(&x.is_regression())
+                .then_with(|| y.delta().cmp(&x.delta()))
+                .then_with(|| x.request.cmp(&y.request))
+        });
+        timing_rows.truncate(15);
         if timing_rows.is_empty() {
             body = body.child(
                 div()
@@ -2210,8 +2226,9 @@ impl RunsView {
             );
         } else {
             for t in timing_rows {
-                let d = t.delta_ms;
-                let color = if t.regression {
+                let d = t.delta();
+                let reg = t.is_regression();
+                let color = if reg {
                     p.err
                 } else if d > 0 {
                     p.warn
@@ -2238,11 +2255,11 @@ impl RunsView {
                             div()
                                 .w(s(64.))
                                 .flex_none()
-                                .text_color(p.c(if t.regression { p.err } else { p.muted }))
-                                .child(model::fmt_pct(t.percent_change)),
+                                .text_color(p.c(if reg { p.err } else { p.muted }))
+                                .child(model::fmt_pct(t.percent_change())),
                         )
-                        .children(t.regression.then(|| pill("regression", p.c(p.err))))
-                        .child(div().flex_1().min_w_0().truncate().child(t.key.label()))
+                        .children(reg.then(|| pill("regression", p.c(p.err))))
+                        .child(div().flex_1().min_w_0().truncate().child(t.request.clone()))
                         .child(div().text_color(p.c(p.muted)).child(format!(
                             "{} -> {}",
                             model::fmt_duration(t.a_ms),
@@ -2313,7 +2330,8 @@ impl RunsView {
                             .on_click(cx.listener(move |this, _, _, cx| this.open_run(&a_id, cx))),
                     ),
             )
-            .children(self.note.clone().map(|n| {
+            .children(self.note.clone().map(|(kind, n)| {
+                let col = note_color(kind, p);
                 div()
                     .flex()
                     .items_center()
@@ -2324,8 +2342,8 @@ impl RunsView {
                     .border_color(p.c(p.border))
                     .bg(p.c(p.panel))
                     .text_size(s(font::S))
-                    .text_color(p.c(p.ok))
-                    .child(dot(p.c(p.ok)))
+                    .text_color(p.c(col))
+                    .child(dot(p.c(col)))
                     .child(n)
             }))
             .child(
