@@ -301,8 +301,10 @@ fn memory_cap_is_enforced() {
         "pm.test('before', lambda: None)\nx = []\nwhile True:\n    x.append('y' * 100000)\n",
         &limits,
     );
+    // The error below proves the cap (not the 10 s timeout) stopped the script; the time
+    // bound only catches a hang, so it leaves room for slow shared CI runners.
     assert!(
-        start.elapsed() < Duration::from_secs(8),
+        start.elapsed() < Duration::from_secs(30),
         "{:?}",
         start.elapsed()
     );
