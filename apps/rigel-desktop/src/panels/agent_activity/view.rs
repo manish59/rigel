@@ -705,7 +705,7 @@ impl Render for AgentActivityView {
             let (title, sub) = if self.model.entries().is_empty() {
                 (
                     "No agent activity yet",
-                    "Calls made by Claude Code, Cursor, Codex, or Antigravity via `rigel mcp` appear here live.",
+                    "Calls made by Claude Code, Cursor, Codex, or Antigravity via rigel mcp appear here live.",
                 )
             } else {
                 (
