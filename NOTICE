@@ -16,3 +16,8 @@ crate's license and notice texts.
 The Python scripting engine (the `python` feature, on by default) statically links the
 malachite crates, licensed under the GNU LGPL v3. See LGPL-NOTICE.txt in each artifact
 and docs/legal/lgpl.md for their source and how to rebuild Rigel with a modified copy.
+
+The Python scripting engine also embeds bytecode compiled from a few modules of the CPython
+standard library (re, datetime, collections, csv, urllib.parse, ...; the list is in
+crates/rigel-script/build.rs), taken from the rustpython-pylib crate and licensed under the
+PSF License Agreement (Python-2.0.1; Lib/PSF-LICENSE in that crate).

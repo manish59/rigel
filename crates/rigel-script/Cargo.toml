@@ -21,6 +21,10 @@ hmac = "0.13"
 sha1 = "0.11.0"
 sha2 = "0.11"
 rustpython-vm = { version = "0.6.0", default-features = false, features = ["compiler"], optional = true }
+# Native pure-computation modules for the sandbox (ADR 0046): `math`, `_hashlib`, `binascii`,
+# `_datetime`, ... Only the audited ones are registered (`python/stdlib.rs`); default features
+# off, so nothing that reaches the OS (`host_env`, `ssl`, `sqlite`) is built.
+rustpython-stdlib = { version = "0.6.0", default-features = false, features = ["compiler"], optional = true }
 
 # rustpython-host_env 0.6 compiles its Windows `wmi` module against its `ctypes` module even
 # when `ctypes` is off (upstream bug), so Windows builds enable it. This only builds the module;
@@ -28,7 +32,13 @@ rustpython-vm = { version = "0.6.0", default-features = false, features = ["comp
 [target.'cfg(windows)'.dependencies]
 rustpython-host_env = { version = "0.6.0", default-features = false, features = ["ctypes"], optional = true }
 
+# Build-time only: the pure-Python standard library sources. `build.rs` freezes the audited
+# modules (ADR 0046) into the binary as bytecode; nothing is read from disk at run time.
+[build-dependencies]
+rustpython-pylib = { version = "0.6.0", optional = true }
+
 [features]
 default = []
-# Sandboxed Python scripts (RustPython, no stdlib/os/socket modules).
-python = ["dep:rustpython-vm", "dep:rustpython-host_env"]
+# Sandboxed Python scripts (RustPython; only audited pure-computation stdlib modules, no
+# os/socket/file modules).
+python = ["dep:rustpython-vm", "dep:rustpython-host_env", "dep:rustpython-stdlib", "dep:rustpython-pylib"]
