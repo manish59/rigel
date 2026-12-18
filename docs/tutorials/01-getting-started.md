@@ -19,6 +19,8 @@ Windows (PowerShell):
 irm https://raw.githubusercontent.com/manish59/rigel/main/scripts/install.ps1 | iex
 ```
 
+Or with Homebrew (macOS and Linux): `brew install manish59/tap/rigel`.
+
 This installs the desktop app (`~/Applications/Rigel.app` on macOS, an app-menu entry on Linux)
 and the `rigel` CLI in `~/.local/bin`. Every download is checked against the release's
 `SHA256SUMS`. Want only the CLI? `... | sh -s -- --cli-only`. On Windows it goes to

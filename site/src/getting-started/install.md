@@ -36,7 +36,7 @@ Useful options (macOS and Linux):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/manish59/rigel/main/scripts/install.sh | sh -s -- --cli-only
-curl -fsSL https://raw.githubusercontent.com/manish59/rigel/main/scripts/install.sh | sh -s -- --version 0.9.0-beta.4
+curl -fsSL https://raw.githubusercontent.com/manish59/rigel/main/scripts/install.sh | sh -s -- --version 0.9.0-beta.5
 curl -fsSL https://raw.githubusercontent.com/manish59/rigel/main/scripts/install.sh | sh -s -- --uninstall
 ```
 
@@ -44,7 +44,26 @@ On Windows use the scriptblock form to pass `-Version`, `-Channel`, `-CliOnly` o
 or set `RIGEL_VERSION` or `RIGEL_CHANNEL` first. The install scripts are also copied next to
 this guide: [install.sh](../install.sh) and [install.ps1](../install.ps1).
 
-## Option 2: download a package
+## Option 2: Homebrew (macOS and Linux)
+
+The `rigel` command and MCP server:
+
+```sh
+brew install manish59/tap/rigel
+```
+
+The desktop app (macOS):
+
+```sh
+brew install --cask manish59/tap/rigel-desktop
+```
+
+Homebrew installs never update themselves; run `brew upgrade` to get a new release. The
+desktop app is not notarized yet, so its first start asks once, as described under Option 3.
+Homebrew never edits your AI assistants' settings: to connect them, run
+`rigel mcp install --client all --scope user --write`.
+
+## Option 3: download a package
 
 Open the [releases page](https://github.com/manish59/rigel/releases) and pick:
 
@@ -57,7 +76,7 @@ Beta builds are not signed yet, so the first start asks once:
 - **Windows:** "Windows protected your PC" appears. Click **More info**, then **Run anyway**.
 - **macOS 15:** open **System Settings**, then **Privacy & Security**, then **Open Anyway**.
 
-## Option 3: build from source
+## Option 4: build from source
 
 You need CMake (for the Kafka client). The script sets up Rust privately if it is missing.
 

@@ -110,7 +110,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: manish59/rigel/integrations/github-action@main
         with:
-          version: "0.9.0-beta.4"
+          version: "0.9.0-beta.5"
           collection: .
           environment: staging
           trust: "true"

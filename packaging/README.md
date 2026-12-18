@@ -106,9 +106,10 @@ Notarization needs all of the first six; the `.dmg` is stapled. Windows signs
 
 Both files are attached to each release with real checksums.
 
-- **Homebrew:** create the repo `manish59/homebrew-tap`; copy `rigel.rb` to `Formula/rigel.rb`
-  and `rigel-desktop.rb` to `Casks/rigel-desktop.rb`; push. Users: `brew install manish59/tap/rigel`
-  and `brew install --cask manish59/tap/rigel-desktop`.
+- **Homebrew:** the tap is [manish59/homebrew-tap](https://github.com/manish59/homebrew-tap).
+  After each release, copy the release's `rigel.rb` to `Formula/rigel.rb` and `rigel-desktop.rb`
+  to `Casks/rigel-desktop.rb` there and push. Users: `brew install manish59/tap/rigel` and
+  `brew install --cask manish59/tap/rigel-desktop`.
 - **winget:** unzip `winget-manifests-X.Y.Z.zip`, then for each package dir run
   `wingetcreate submit <dir>` (or open a PR against `microsoft/winget-pkgs` under
   `manifests/r/Rigel/Rigel/X.Y.Z/`). Validate first with `winget validate <dir>`.
