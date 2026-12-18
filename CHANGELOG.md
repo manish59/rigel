@@ -6,6 +6,57 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0-beta.5] - 2026-12-17
+
+### Added
+- Auth: OAuth 2.0 with a certificate or private key instead of a client secret (ADR 0044).
+  `client_auth = "private_key_jwt"` and `grant = "jwt_bearer"` (RFC 7523) sign a fresh
+  5-minute assertion (RS256, PS256 or ES256) from a PKCS#12 or PEM key held in a secret
+  variable (`client_key_var`, `client_key_password_var`; optional `assertion_audience`,
+  `assertion_alg`, `subject`). Entra ID gets `x5t` / `x5t#S256`. Results and protocol
+  evidence record the identity (client id, key thumbprint, scope), never the key or token.
+  The desktop OAuth 2.0 editor offers the choice; `rigel services` oidc verifies assertions
+  offline.
+- Validation: PDF evidence reports (ADR 0045). `rigel protocol report <evidence>
+  [--template reports/<name>.typ] [--pdf] [--pdfa]` and the MCP tool `render_report` render a
+  deterministic PDF with an embedded Typst engine and add it through the evidence change
+  history; project templates under `reports/` are part of the freeze digest. Scripts hand
+  findings to the report with `rigel.evidence.publish(key, value)` (JavaScript and Python).
+- Scripts: Python scripts may import an audited set of pure-computation standard modules
+  (ADR 0046): `re`, `string`, `textwrap`, `difflib`, `unicodedata`, `hashlib`, `hmac`,
+  `base64`, `binascii`, `datetime`, `math`, `statistics`, `decimal`, `fractions`,
+  `itertools`, `functools`, `collections`, `operator`, `csv`, `urllib.parse`, `io`
+  (`StringIO`/`BytesIO`) and `time` (clock reads only). Still no files, processes, sockets or
+  `random`. `rigel validate` reports any other import and any `open(` before a run.
+- Policy: reads sent as POST (ADR 0047). Under `read_only`, GraphQL queries and SQL `SELECT`s
+  sent to Databricks, Snowflake, Athena and Redshift statement APIs count as reads, and a
+  reviewed `[[read_requests]]` entry can mark any other POST endpoint as a read. Classifiers
+  fail closed; `rigel policy check` / `explain` and the audit log say why a send counted as a
+  read.
+- MCP: agent parity for validation protocols (ADR 0048). `create_project` can create a named
+  folder below the home folder after the user confirms; `create_cross_test` steps take
+  `params` and `auth`; folders declare `[[fixtures]]` (a fresh `rigel mock` or `rigel
+  services` instance per run) with the tools `start_fixtures`, `reset_fixtures` and
+  `stop_fixtures`; `rigel prove --folder`; a reference scenario in `examples/agent-parity/`.
+- Secret scanner: short paging cursors (`continuationToken`, `nextPageToken`, ...) are judged
+  by their value, and a person can record reviewed false positives in `not-secret.toml`
+  (agents cannot write it; `validate` lists every entry).
+
+### Changed
+- Under an org or team `read_only` policy, GraphQL queries and classified SQL `SELECT`s are
+  now allowed without any extra configuration (before, every POST was refused).
+- Scripts: `rigel.expect(x).to.match(...)` and mail `code(pattern)` use real regular
+  expressions when a Python script loads `re` (before, a substring match).
+
+### Security
+- MCP: every agent tool that sends a request applies the governance policy, not only
+  `run_protocol` (RIGEL-AUDIT-101): `run`, `run_collection`, `run_request`, `send_request`
+  and `test_connection` check requests, token URLs, redirects, TLS settings and the dialed
+  address through the same guards as `rigel run`.
+- Python sandbox: every module the sandbox loads is audited (real `sys` replaced by the
+  stub, unaudited modules closed, loaders cleared); tests walk everything reachable from each
+  module for an escape. The threat model in `SECURITY.md` is updated.
+
 ## [0.9.0-beta.4] - 2026-12-16
 
 ### Fixed
