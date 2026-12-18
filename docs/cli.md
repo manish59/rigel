@@ -50,6 +50,7 @@ or are suppressed.
 - `export`: `{ "output": "<path>" | null, "bytes": <n>, "content": "<text>" | null }`.
   `content` is set only when no `--output` file was given.
 - `new`: `{ "path": "<dir>" }`.
+- `record`: `{ "out": "<dir>", "proxy": "http://127.0.0.1:<port>", "exchanges": <n>, "files": [...], "env_vars": {...}, "secret_vars": [...] }`.
 
 ### Limitations
 
@@ -323,6 +324,34 @@ Options: `--env`, `--grep REGEX`, `-r junit|json|markdown|html`, `--parallel N`
 (files), `--shard I/N` (files), `--timeout-script MS` (per file, default 60000).
 Each file is one result (method `TEST`) whose tests are the file's tests, so
 reporters and exit codes match `rigel run`. TypeScript is not supported yet.
+
+## Recording traffic: `rigel record`
+
+```sh
+rigel record --out collections/api/checkout [--port 8888] [--host '127.0.0.1'] [--max 10]
+```
+
+Starts a local loopback HTTP forward proxy (`127.0.0.1:<port>`, default `8888`, or `0` for an
+ephemeral port), prints `HTTP_PROXY=http://127.0.0.1:<port>`, and records completed plain HTTP
+exchanges until Ctrl-C or `--max <N>` exchanges finish. `--host <glob>` (repeatable, e.g.
+`api.local`, `*.example.test`) filters recorded hosts. HTTPS `CONNECT` tunnels are skipped
+with a warning because Rigel does not install a MITM CA; point your app at a local HTTP
+endpoint to record full request and response bodies.
+
+On stop, `rigel record` writes `folder.toml` plus numbered `*.req.toml` files
+(`01-post-orders.req.toml`, `02-get-orders.req.toml`, …) that pass `rigel validate`:
+
+- Strips volatile transport headers (`Host`, `Content-Length`, `Date`, `Connection`,
+  `Keep-Alive`, `Accept-Encoding`, `User-Agent`, `Proxy-Connection`, `Transfer-Encoding`).
+- Extracts the dominant `scheme://host[:port]` origin into `{{base_url}}`.
+- Chains common JSON response IDs/tokens (`id`, `order_id`, `user_id`, `token`,
+  `access_token`, `session_id`, and `data.<key>`) that appear in later steps with
+  `rigel.environment.set(...)` and `{{var}}`.
+- Redacts sensitive headers (`Authorization`, `Cookie`, `X-Api-Key`, `Proxy-Authorization`),
+  credential-shaped query/body fields, and secrets detected by `rigel-secretscan` into
+  `{{var}}` placeholders so no literal secrets are written to disk, and prints the required
+  `{{secret_vars}}` to set before running.
+- Adds starter `rigel.test` status and JSON assertions to each step.
 
 ## Checking the tests themselves
 

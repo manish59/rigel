@@ -14,6 +14,7 @@
 //! * [`services`]: the project's "Test services" (`services/services.toml`).
 //! * [`CaptureHandler`]: the `ScriptHost` backend for `pm.mail`, `pm.oauth` and friends.
 
+pub mod flow_export;
 pub mod html;
 pub mod http;
 pub mod mime;
@@ -28,6 +29,9 @@ pub mod store;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
+pub use flow_export::{
+    ExportOptions, ExportedFlow, ExportedStep, RecordedExchange, exchanges_to_flow, write_flow,
+};
 pub use http::{HttpConfig, WebhookRoute, serve_http};
 pub use model::{Attachment, Channel, Item, Mail, Mailbox, Payload, Sms, Webhook};
 pub use proxy::{HostAction, HostRule, Proxy, ProxyState};
