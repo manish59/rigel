@@ -12,6 +12,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # One weekly PR for every action update (majors included), not one PR per action.
+    groups:
+      actions:
+        patterns: ["*"]
     ignore:
       # The ref of dtolnay/rust-toolchain IS the toolchain version: the MSRV job
       # pins @1.97 on purpose, so a "bump" would silently change the MSRV check.
