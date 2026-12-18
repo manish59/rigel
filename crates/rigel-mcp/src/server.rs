@@ -59,7 +59,7 @@ const MAX_FAILURES: usize = 50;
 /// Error of every tool that needs a project, while the session has none.
 const NO_PROJECT: &str = "no Rigel project here yet: call create_project first";
 /// Error of every tool that needs a collection, in a project that has none.
-const NO_COLLECTION: &str = "this Rigel project has no collection yet: ask the user to run `rigel new collections/my-api` in the project folder (or add a folder with a rigel.toml), then restart the MCP server. validation_guide still works";
+const NO_COLLECTION_BASE: &str = "this Rigel project has no collection yet: ask the user to run `rigel new collections/my-api` in the project folder (or add a folder with a rigel.toml), then restart the MCP server.";
 /// Tools that work without a project.
 const NO_PROJECT_TOOLS: [&str; 2] = ["create_project", "validation_guide"];
 
@@ -84,7 +84,8 @@ pub const CORE_TOOLS: &[&str] = &[
     "verify_change",
 ];
 
-/// Additional tools enabled in the `validation` MCP profile (GxP/SOX validation & reports).
+/// Additional tools enabled in the `validation` MCP profile (GxP/SOX validation, reports,
+/// agent-parity authoring, and folder fixtures).
 pub const VALIDATION_ONLY_TOOLS: &[&str] = &[
     "validation_guide",
     "list_requirements",
@@ -96,6 +97,23 @@ pub const VALIDATION_ONLY_TOOLS: &[&str] = &[
     "protocol_status",
     "verify_evidence",
     "render_report",
+    "set_env_var",
+    "set_folder_order",
+    "delete_item",
+    "summarize",
+    "start_fixtures",
+    "reset_fixtures",
+    "stop_fixtures",
+];
+
+/// Additional tools enabled only in the `all` MCP profile. Every registered MCP tool must
+/// appear in exactly one of `CORE_TOOLS`, `VALIDATION_ONLY_TOOLS`, or `ALL_ONLY_TOOLS`
+/// (enforced by unit tests so new tools never silently fall through).
+pub const ALL_ONLY_TOOLS: &[&str] = &[
+    "create_connection",
+    "test_connection",
+    "history",
+    "coverage",
 ];
 
 /// Which subset of MCP tools the server exposes.
@@ -1538,10 +1556,18 @@ impl RigelMcp {
                 .is_empty()
     }
 
+    fn no_collection_msg(&self) -> String {
+        if self.inner.cfg.profile.allows("validation_guide") {
+            format!("{NO_COLLECTION_BASE} validation_guide still works")
+        } else {
+            NO_COLLECTION_BASE.to_owned()
+        }
+    }
+
     fn resolve_root(&self, name: Option<&str>) -> Result<PathBuf, String> {
         let cols = &self.collections();
         match (name, cols.len()) {
-            (_, 0) if self.inner.cfg.project_root.is_some() => Err(NO_COLLECTION.into()),
+            (_, 0) if self.inner.cfg.project_root.is_some() => Err(self.no_collection_msg()),
             (_, 0) => Err(NO_PROJECT.into()),
             (None, 1) => Ok(cols[0].clone()),
             (None, _) => Err(format!(
@@ -2779,8 +2805,9 @@ impl RigelMcp {
     ) -> Result<Value, String> {
         if let Some(p) = &self.inner.cfg.project_root {
             return Err(format!(
-                "a Rigel project already exists at {} (it has no collection yet); {NO_COLLECTION}",
-                p.display()
+                "a Rigel project already exists at {} (it has no collection yet); {}",
+                p.display(),
+                self.no_collection_msg()
             ));
         }
         if !self.no_project() {
@@ -5222,6 +5249,37 @@ impl ServerHandler for RigelMcp {
         let server_info = Implementation::new("rigel", env!("CARGO_PKG_VERSION"))
             .with_title("Rigel")
             .with_description("AI-native API & cross-service testing MCP server");
+        let base = "Rigel API client. If the tools say there is no Rigel project yet, call \
+             create_project first. Explore: list_requests -> run_request (compact result + \
+             response_id) -> get_response with a jsonpath/grep/range to fetch only the fields you \
+             need. Write tests: read the resource rigel://docs/file-format (or the prompt \
+             write_rigel_tests), call project_overview, then create_item or create_cross_test \
+             (HTTP -> database -> Kafka/Redis steps passing values), validate, run, and \
+             verify_change. The user sees and edits the files in the Rigel app. Credentials are \
+             applied inside Rigel and known secret values are masked in results; refer to \
+             variables as {{name}} and never write secret values. Calls are subject to the user's \
+             agent policy and are logged.";
+        let instructions = match self.inner.cfg.profile {
+            ToolProfile::Core => format!(
+                "{base} Active profile: core. For GxP/SOX validation protocols, requirements, \
+                 traceability, environment/folder edits and fixture tools, ask the user to \
+                 restart with `--profile validation` (or `--profile all` for every tool)."
+            ),
+            ToolProfile::Validation => format!(
+                "{base} Active profile: validation. Validation protocols (GxP / SOX): call the \
+                 tool validation_guide (also a prompt and a resource), then list_requirements, \
+                 add_requirement, create_test_case, set_folder_order, set_env_var, traceability; \
+                 a person reviews the files in a pull request and runs the protocol (run_protocol \
+                 needs the user's approval in the chat). For connections, history and coverage \
+                 tools, restart with `--profile all`."
+            ),
+            ToolProfile::All => format!(
+                "{base} Validation protocols (GxP / SOX): call the tool validation_guide (also a \
+                 prompt and a resource), then list_requirements, add_requirement, \
+                 create_test_case, traceability; a person reviews the files in a pull request and \
+                 runs the protocol (run_protocol needs the user's approval in the chat)."
+            ),
+        };
         ServerConfig::new(
             ServerCapabilities::builder()
                 .enable_tools()
@@ -5231,20 +5289,7 @@ impl ServerHandler for RigelMcp {
                 .build(),
         )
         .with_server_info(server_info)
-        .with_instructions(
-            "Rigel API client. If the tools say there is no Rigel project yet, call create_project \
-             first. Explore: list_requests -> run_request (compact result + response_id) \
-             -> get_response with a jsonpath/grep/range to fetch only the fields you need. \
-             Write tests: read the resource rigel://docs/file-format (or the prompt \
-             write_rigel_tests), call project_overview, then create_item or create_cross_test \
-             (HTTP -> database -> Kafka/Redis steps passing values), validate, and run. The user \
-             sees and edits the files in the Rigel app. Credentials are applied inside Rigel and \
-             known secret values are masked in results; refer to variables as {{name}} and never write secret values. Calls are \
-             subject to the user's agent policy and are logged. Validation protocols (GxP / SOX): \
-             call the tool validation_guide (also a prompt and a resource), then list_requirements, add_requirement, \
-             create_test_case, traceability; a person reviews the files in a pull request and \
-             runs the protocol (run_protocol needs the user's approval in the chat).",
-        )
+        .with_instructions(instructions)
     }
 
     async fn call_tool(
@@ -5307,19 +5352,25 @@ impl ServerHandler for RigelMcp {
         _request: Option<rmcp::model::PaginatedRequestParams>,
         _context: rmcp::service::RequestContext<RoleServer>,
     ) -> Result<rmcp::model::ListResourcesResult, rmcp::ErrorData> {
-        let r = rmcp::model::Resource::new(authoring::GUIDE_URI, "rigel-file-format")
-            .with_title("Rigel file format for AI agents")
-            .with_description(
-                "Every file an agent may write in a Rigel project, with a cross-service example",
-            )
-            .with_mime_type("text/markdown");
-        let v = rmcp::model::Resource::new(guide::VALIDATION_URI, "rigel-validation")
-            .with_title("Validation protocols and evidence")
-            .with_description(
-                "Requirements, [validation] links, manual steps, protocol runs and the evidence folder",
-            )
-            .with_mime_type("text/markdown");
-        Ok(rmcp::model::ListResourcesResult::with_all_items(vec![r, v]))
+        let mut items = vec![
+            rmcp::model::Resource::new(authoring::GUIDE_URI, "rigel-file-format")
+                .with_title("Rigel file format for AI agents")
+                .with_description(
+                    "Every file an agent may write in a Rigel project, with a cross-service example",
+                )
+                .with_mime_type("text/markdown"),
+        ];
+        if self.inner.cfg.profile.allows("validation_guide") {
+            items.push(
+                rmcp::model::Resource::new(guide::VALIDATION_URI, "rigel-validation")
+                    .with_title("Validation protocols and evidence")
+                    .with_description(
+                        "Requirements, [validation] links, manual steps, protocol runs and the evidence folder",
+                    )
+                    .with_mime_type("text/markdown"),
+            );
+        }
+        Ok(rmcp::model::ListResourcesResult::with_all_items(items))
     }
 
     async fn read_resource(
@@ -5329,7 +5380,20 @@ impl ServerHandler for RigelMcp {
     ) -> Result<rmcp::model::ReadResourceResponse, rmcp::ErrorData> {
         let (text, uri) = match request.uri.as_str() {
             authoring::GUIDE_URI => (authoring::GUIDE, authoring::GUIDE_URI),
-            guide::VALIDATION_URI => (guide::VALIDATION_DOC, guide::VALIDATION_URI),
+            guide::VALIDATION_URI => {
+                if !self.inner.cfg.profile.allows("validation_guide") {
+                    return Err(rmcp::ErrorData::resource_not_found(
+                        format!(
+                            "resource {} is not enabled in the `{}` MCP profile; restart the \
+                             server with `--profile validation` (or `--profile all`) to enable it",
+                            request.uri,
+                            self.inner.cfg.profile.as_str()
+                        ),
+                        None,
+                    ));
+                }
+                (guide::VALIDATION_DOC, guide::VALIDATION_URI)
+            }
             _ => {
                 return Err(rmcp::ErrorData::resource_not_found(
                     format!("unknown resource {}", request.uri),
@@ -5348,27 +5412,29 @@ impl ServerHandler for RigelMcp {
         _request: Option<rmcp::model::PaginatedRequestParams>,
         _context: rmcp::service::RequestContext<RoleServer>,
     ) -> Result<rmcp::model::ListPromptsResult, rmcp::ErrorData> {
-        let p = rmcp::model::Prompt::new(
+        let mut items = vec![rmcp::model::Prompt::new(
             "write_rigel_tests",
             Some("How to write Rigel test files (the full file-format guide)"),
             None,
-        );
-        let v = rmcp::model::Prompt::new(
-            "validation_guide",
-            Some(
-                "How to build a validation protocol (requirements, IQ/OQ/PQ tests, manual steps) \
-                 for a data platform, with a request example per platform",
-            ),
-            Some(vec![
-                rmcp::model::PromptArgument::new("platform")
-                    .with_description("databricks, aws, snowflake, postgres or mysql")
-                    .with_required(true),
-                rmcp::model::PromptArgument::new("system")
-                    .with_description("Optional: what the system does, in the user's words")
-                    .with_required(false),
-            ]),
-        );
-        Ok(rmcp::model::ListPromptsResult::with_all_items(vec![p, v]))
+        )];
+        if self.inner.cfg.profile.allows("validation_guide") {
+            items.push(rmcp::model::Prompt::new(
+                "validation_guide",
+                Some(
+                    "How to build a validation protocol (requirements, IQ/OQ/PQ tests, manual steps) \
+                     for a data platform, with a request example per platform",
+                ),
+                Some(vec![
+                    rmcp::model::PromptArgument::new("platform")
+                        .with_description("databricks, aws, snowflake, postgres or mysql")
+                        .with_required(true),
+                    rmcp::model::PromptArgument::new("system")
+                        .with_description("Optional: what the system does, in the user's words")
+                        .with_required(false),
+                ]),
+            ));
+        }
+        Ok(rmcp::model::ListPromptsResult::with_all_items(items))
     }
 
     async fn get_prompt(
@@ -5377,6 +5443,17 @@ impl ServerHandler for RigelMcp {
         _context: rmcp::service::RequestContext<RoleServer>,
     ) -> Result<rmcp::model::GetPromptResponse, rmcp::ErrorData> {
         if request.name == "validation_guide" {
+            if !self.inner.cfg.profile.allows("validation_guide") {
+                return Err(rmcp::ErrorData::invalid_params(
+                    format!(
+                        "prompt `validation_guide` is not enabled in the `{}` MCP profile; \
+                         restart the server with `--profile validation` (or `--profile all`) to \
+                         enable it",
+                        self.inner.cfg.profile.as_str()
+                    ),
+                    None,
+                ));
+            }
             let arg = |k: &str| {
                 request
                     .arguments
@@ -5421,6 +5498,53 @@ impl ServerHandler for RigelMcp {
             .with_description("Rigel file format for AI agents")
             .into(),
         )
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    #[test]
+    fn every_registered_tool_is_explicitly_classified_in_one_profile() {
+        let mut seen = BTreeSet::new();
+        for (bucket, list) in [
+            ("CORE_TOOLS", CORE_TOOLS),
+            ("VALIDATION_ONLY_TOOLS", VALIDATION_ONLY_TOOLS),
+            ("ALL_ONLY_TOOLS", ALL_ONLY_TOOLS),
+        ] {
+            for &name in list {
+                assert!(
+                    seen.insert(name.to_owned()),
+                    "tool `{name}` appears more than once (duplicate in {bucket})"
+                );
+            }
+        }
+        let server = RigelMcp::new(McpConfig::with_defaults(vec![]));
+        let registered: BTreeSet<String> = server
+            .tool_router
+            .list_all()
+            .into_iter()
+            .map(|t| t.name.into_owned())
+            .collect();
+        let missing: Vec<_> = registered.difference(&seen).cloned().collect();
+        let extra: Vec<_> = seen.difference(&registered).cloned().collect();
+        assert!(
+            missing.is_empty() && extra.is_empty(),
+            "tool profile lists out of sync with registered tools: missing={missing:?}, extra={extra:?}"
+        );
+    }
+
+    #[test]
+    fn tool_profile_parse_handles_valid_and_invalid_values() {
+        assert_eq!(ToolProfile::parse("core"), Some(ToolProfile::Core));
+        assert_eq!(
+            ToolProfile::parse(" VALIDATION "),
+            Some(ToolProfile::Validation)
+        );
+        assert_eq!(ToolProfile::parse("All"), Some(ToolProfile::All));
+        assert_eq!(ToolProfile::parse(""), None);
+        assert_eq!(ToolProfile::parse("unknown"), None);
     }
 }
 

@@ -72,9 +72,22 @@ pub struct McpArgs {
     #[arg(long)]
     allow_agent_writes: bool,
     /// MCP tool profile to expose: `core` (default, essential API/E2E tools), `validation`
-    /// (`core` + GxP/SOX validation and report tools), or `all` (every registered tool).
-    #[arg(long, value_enum, default_value_t = CliProfile::Core)]
-    profile: CliProfile,
+    /// (`core` + GxP/SOX validation, authoring and fixture tools), or `all` (every registered
+    /// tool). Falls back to `RIGEL_MCP_PROFILE` when omitted, else `core`.
+    #[arg(long, value_enum)]
+    profile: Option<CliProfile>,
+}
+
+fn resolve_profile(cli: Option<CliProfile>, env_val: Option<&str>) -> Result<ToolProfile> {
+    if let Some(p) = cli {
+        return Ok(p.to_tool_profile());
+    }
+    if let Some(raw) = env_val.map(str::trim).filter(|s| !s.is_empty()) {
+        return ToolProfile::parse(raw).ok_or_else(|| {
+            anyhow::anyhow!("unknown RIGEL_MCP_PROFILE {raw:?}: use core, validation or all")
+        });
+    }
+    Ok(ToolProfile::Core)
 }
 
 #[derive(clap::Subcommand)]
@@ -267,37 +280,14 @@ fn search_path(
     }
 }
 
-/// The program Claude Code is told to start: this running `rigel`, by absolute path, so the
-/// entry works even when the folder is not on Claude's `PATH`.
-fn claude_command() -> String {
-    command_for(
-        std::env::current_exe().ok(),
-        std::env::var_os("PATH").as_deref(),
+/// The program Claude Code is told to start: an installed `rigel` (or this running binary)
+/// by absolute path, so the entry works even when the folder is not on Claude's `PATH`.
+fn claude_command(path_var: Option<&std::ffi::OsStr>, env: &rigel_mcp::install::Env) -> String {
+    rigel_mcp::install::resolve_rigel_command(
+        std::env::current_exe().ok().as_deref(),
+        path_var,
+        env,
     )
-}
-
-/// The first `rigel` on `path_var` that is the same file as `exe` (kept as the PATH spells it,
-/// so a Homebrew or version-manager symlink survives an upgrade); else `exe` itself.
-fn command_for(exe: Option<PathBuf>, path_var: Option<&std::ffi::OsStr>) -> String {
-    let want = exe
-        .as_deref()
-        .and_then(|e| rigel_model::portable::canonicalize(e).ok());
-    if let (Some(want), Some(pv)) = (want, path_var) {
-        let names = rigel_mcp::install::candidate_names("rigel", cfg!(windows));
-        for dir in std::env::split_paths(pv).filter(|d| d.is_absolute()) {
-            for n in &names {
-                let c = dir.join(n);
-                if c.is_file()
-                    && rigel_model::portable::canonicalize(&c).is_ok_and(|x| x == want)
-                    && let Some(s) = c.to_str()
-                {
-                    return s.to_owned();
-                }
-            }
-        }
-    }
-    exe.and_then(|p| p.to_str().map(str::to_owned))
-        .unwrap_or_else(|| "rigel".to_owned())
 }
 
 /// Connect one detected assistant: through the `claude` program for Claude Code's user-level
@@ -315,7 +305,7 @@ fn connect_one(
         .then(|| d.binary.clone())
         .flatten();
     let cmd = if cli.is_some() {
-        claude_command()
+        claude_command(path_var, env)
     } else {
         command_for_install(
             d.client,
@@ -705,7 +695,7 @@ fn install(a: InstallArgs) -> Result<bool> {
         None
     };
     let command = if claude_bin.is_some() {
-        claude_command()
+        claude_command(path_var.as_deref(), &env)
     } else {
         default_cmd
     };
@@ -842,7 +832,10 @@ pub async fn run(args: McpArgs) -> Result<bool> {
         cfg.trusted_roots.extend(trust_roots);
     }
     cfg.allow_agent_writes = args.allow_agent_writes;
-    cfg.profile = args.profile.to_tool_profile();
+    cfg.profile = resolve_profile(
+        args.profile,
+        std::env::var("RIGEL_MCP_PROFILE").ok().as_deref(),
+    )?;
     cfg.create_root = create_root;
     cfg.create_in_home = create_in_home;
     if cfg.collections.is_empty() {
@@ -901,14 +894,21 @@ mod tests {
         std::os::unix::fs::symlink(real.join("rigel"), bin.join("rigel")).unwrap();
         let pv = std::env::join_paths([&other, &bin]).unwrap();
         let exe = real.join("rigel");
+        let env = rigel_mcp::install::Env::bare(std::path::Path::new(""));
         // The first `rigel` on PATH that is this file (not the unrelated one before it).
         assert_eq!(
-            command_for(Some(exe.clone()), Some(&pv)),
+            rigel_mcp::install::resolve_rigel_command(Some(&exe), Some(&pv), &env),
             bin.join("rigel").to_str().unwrap()
         );
         // Not on PATH: the running program's own path.
-        assert_eq!(command_for(Some(exe.clone()), None), exe.to_str().unwrap());
-        assert_eq!(command_for(None, None), "rigel");
+        assert_eq!(
+            rigel_mcp::install::resolve_rigel_command(Some(&exe), None, &env),
+            exe.to_str().unwrap()
+        );
+        assert_eq!(
+            rigel_mcp::install::resolve_rigel_command(None, None, &env),
+            "rigel"
+        );
     }
 
     fn args(dir: &std::path::Path, client: &str) -> InstallArgs {
@@ -1224,7 +1224,7 @@ mod tests {
     }
 
     #[test]
-    fn mcp_cli_profile_defaults_to_core_and_accepts_validation_and_all() {
+    fn mcp_cli_profile_defaults_to_core_and_accepts_validation_all_and_env() {
         use clap::Parser;
         #[derive(Parser)]
         struct Wrap {
@@ -1232,11 +1232,30 @@ mod tests {
             mcp: McpArgs,
         }
         let def = Wrap::try_parse_from(["rigel"]).unwrap();
-        assert_eq!(def.mcp.profile, CliProfile::Core);
+        assert_eq!(def.mcp.profile, None);
+        assert_eq!(
+            resolve_profile(def.mcp.profile, None).unwrap(),
+            ToolProfile::Core
+        );
+        assert_eq!(
+            resolve_profile(def.mcp.profile, Some("validation")).unwrap(),
+            ToolProfile::Validation
+        );
+        assert_eq!(
+            resolve_profile(def.mcp.profile, Some("all")).unwrap(),
+            ToolProfile::All
+        );
+        assert!(resolve_profile(def.mcp.profile, Some("bogus")).is_err());
+
         let val = Wrap::try_parse_from(["rigel", "--profile", "validation"]).unwrap();
-        assert_eq!(val.mcp.profile, CliProfile::Validation);
+        assert_eq!(val.mcp.profile, Some(CliProfile::Validation));
+        // Explicit CLI flag overrides RIGEL_MCP_PROFILE.
+        assert_eq!(
+            resolve_profile(val.mcp.profile, Some("all")).unwrap(),
+            ToolProfile::Validation
+        );
         let all = Wrap::try_parse_from(["rigel", "--profile", "all"]).unwrap();
-        assert_eq!(all.mcp.profile, CliProfile::All);
+        assert_eq!(all.mcp.profile, Some(CliProfile::All));
         assert!(Wrap::try_parse_from(["rigel", "--profile", "bogus"]).is_err());
     }
 

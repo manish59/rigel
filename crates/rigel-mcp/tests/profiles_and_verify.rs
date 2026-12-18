@@ -1,15 +1,18 @@
 //! Integration tests for `serverInfo`, MCP tool profiles (`core`, `validation`, `all`),
-//! `verify_change`, and GUI-safe user-scope `rigel mcp install` resolution.
+//! `verify_change` (including folder-level `save` chains), and GUI-safe user-scope
+//! `rigel mcp install` resolution.
 
 mod common;
 
 use common::{Fixture, TestClient};
-use rigel_mcp::ToolProfile;
 use rigel_mcp::install::{Client, Env, Scope, command_for_install, install_write_env};
+use rigel_mcp::{McpConfig, RigelMcp, ToolProfile};
 use rigel_model::fs::save_request;
 use rigel_model::{Request, Script, ScriptLang};
+use rmcp::ServiceExt;
+use rmcp::model::{GetPromptRequestParams, ReadResourceRequestParams};
 use serde_json::{Value, json};
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, ResponseTemplate};
 
 fn no() -> TestClient {
@@ -89,7 +92,7 @@ async fn server_info_reports_rigel_in_handshake_and_http_initialize() {
 }
 
 #[tokio::test]
-async fn tool_profiles_filter_list_and_guard_call_tool() {
+async fn tool_profiles_filter_list_instructions_prompts_resources_and_call_tool() {
     let f = Fixture::new().await;
 
     let mut core_cfg = f.config();
@@ -125,14 +128,16 @@ async fn tool_profiles_filter_list_and_guard_call_tool() {
     assert!(core_names.contains(&"prove".to_owned()));
     assert!(!core_names.contains(&"add_requirement".to_owned()));
     assert!(!core_names.contains(&"run_protocol".to_owned()));
+    assert!(!core_names.contains(&"set_env_var".to_owned()));
+    assert!(!core_names.contains(&"start_fixtures".to_owned()));
     assert!(!core_names.contains(&"history".to_owned()));
-    assert!(!core_names.contains(&"delete_item".to_owned()));
 
-    // Validation is a strict superset of Core (+10 validation/report tools = 27).
-    assert_eq!(val_names.len(), 27, "{val_names:?}");
+    // Validation is a strict superset of Core (+17 validation & agent-parity tools = 34).
+    assert_eq!(val_names.len(), 34, "{val_names:?}");
     for t in &core_names {
         assert!(val_names.contains(t), "validation missing core tool {t}");
     }
+    // Full agent-parity + validation tool set works under `--profile validation`.
     for t in [
         "validation_guide",
         "list_requirements",
@@ -144,22 +149,122 @@ async fn tool_profiles_filter_list_and_guard_call_tool() {
         "protocol_status",
         "verify_evidence",
         "render_report",
+        "set_env_var",
+        "set_folder_order",
+        "delete_item",
+        "summarize",
+        "start_fixtures",
+        "reset_fixtures",
+        "stop_fixtures",
     ] {
         assert!(val_names.contains(&t.to_owned()), "validation missing {t}");
     }
-    assert!(!val_names.contains(&"history".to_owned()));
-    assert!(!val_names.contains(&"delete_item".to_owned()));
-    assert!(!val_names.contains(&"start_fixtures".to_owned()));
+    for all_only in [
+        "create_connection",
+        "test_connection",
+        "history",
+        "coverage",
+    ] {
+        assert!(
+            !val_names.contains(&all_only.to_owned()),
+            "validation should not expose all-only tool {all_only}"
+        );
+    }
 
-    // All includes every tool (38 total) and Core cuts tools/list bytes significantly.
+    // All includes every tool (38 total).
     assert_eq!(all_names.len(), 38, "{all_names:?}");
     for t in &val_names {
         assert!(all_names.contains(t), "all missing validation tool {t}");
     }
+
+    // Absolute byte ceilings and relative reduction checks.
+    assert!(
+        core_bytes <= 24_000,
+        "core tools/list grew to {core_bytes} bytes (budget <= 24000); trim tool descriptions \
+         and update docs/ai.md"
+    );
+    assert!(
+        all_bytes <= 44_000,
+        "all tools/list grew to {all_bytes} bytes (budget <= 44000); trim tool descriptions \
+         and update docs/ai.md"
+    );
     assert!(
         core_bytes < all_bytes * 60 / 100,
         "expected core ({core_bytes}) to be much smaller than all ({all_bytes})"
     );
+
+    // Instructions are profile-aware.
+    let core_info = core.client.peer_info().unwrap();
+    let core_instr = core_info.instructions.as_deref().unwrap();
+    assert!(
+        core_instr.contains("--profile validation")
+            && !core_instr.contains("call the tool validation_guide"),
+        "core instructions should point to --profile validation instead of hidden tools: {core_instr}"
+    );
+    let val_info = val.client.peer_info().unwrap();
+    let val_instr = val_info.instructions.as_deref().unwrap();
+    assert!(
+        val_instr.contains("validation_guide") && val_instr.contains("--profile all"),
+        "{val_instr}"
+    );
+
+    // Prompts and resources hide validation_guide / rigel://docs/validation in `core`.
+    let core_prompts: Vec<String> = core
+        .client
+        .list_prompts(Default::default())
+        .await
+        .unwrap()
+        .prompts
+        .into_iter()
+        .map(|p| p.name)
+        .collect();
+    assert_eq!(core_prompts, ["write_rigel_tests"]);
+    assert!(
+        core.client
+            .get_prompt(GetPromptRequestParams::new("validation_guide"))
+            .await
+            .is_err()
+    );
+
+    let core_res: Vec<String> = core
+        .client
+        .list_resources(Default::default())
+        .await
+        .unwrap()
+        .resources
+        .into_iter()
+        .map(|r| r.uri.clone())
+        .collect();
+    assert_eq!(core_res, [rigel_mcp::authoring::GUIDE_URI]);
+    assert!(
+        core.client
+            .read_resource(ReadResourceRequestParams::new(
+                rigel_mcp::guide::VALIDATION_URI
+            ))
+            .await
+            .is_err()
+    );
+
+    let val_prompts: Vec<String> = val
+        .client
+        .list_prompts(Default::default())
+        .await
+        .unwrap()
+        .prompts
+        .into_iter()
+        .map(|p| p.name)
+        .collect();
+    assert!(val_prompts.contains(&"validation_guide".to_owned()));
+    let val_res: Vec<String> = val
+        .client
+        .list_resources(Default::default())
+        .await
+        .unwrap()
+        .resources
+        .into_iter()
+        .map(|r| r.uri.clone())
+        .collect();
+    assert!(val_res.contains(&rigel_mcp::guide::VALIDATION_URI.to_owned()));
 
     // Calling a disabled tool returns a clear, actionable profile hint.
     let (msg, err) = core.call("add_requirement", json!({})).await;
@@ -168,6 +273,9 @@ async fn tool_profiles_filter_list_and_guard_call_tool() {
         msg.contains("`core`") && msg.contains("--profile validation"),
         "{msg}"
     );
+
+    let (msg, err) = core.call("set_env_var", json!({})).await;
+    assert!(err && msg.contains("--profile validation"), "{msg}");
 
     let (msg, err) = core.call("history", json!({})).await;
     assert!(err, "{msg}");
@@ -183,13 +291,64 @@ async fn tool_profiles_filter_list_and_guard_call_tool() {
         "{msg}"
     );
 
-    // Core tools themselves work in core profile.
+    // Core tools work in core profile, and agent-parity tools work in validation profile.
     let v = core.call_json("list_collections", json!({})).await;
     assert_eq!(v["collections"][0]["name"], "Test API");
+    let g = val.call_json("validation_guide", json!({})).await;
+    assert!(g["guide"].as_str().unwrap().contains("requirement"));
+    let s = val.call_json("summarize", json!({})).await;
+    assert!(s.get("summary").is_some(), "{s}");
 }
 
 #[tokio::test]
-async fn verify_change_runs_only_matched_items_and_enforces_write_and_policy_guards() {
+async fn core_no_project_and_empty_project_do_not_advertise_validation_guide() {
+    let d = tempfile::tempdir().unwrap();
+    let mut cfg = McpConfig::with_defaults(vec![]);
+    cfg.cache_dir = d.path().join("c");
+    cfg.data_dir = d.path().join("d");
+    cfg.user_policy = None;
+    cfg.profile = ToolProfile::Core;
+    let (st, ct) = tokio::io::duplex(1 << 20);
+    let server = RigelMcp::new(cfg);
+    tokio::spawn(async move {
+        if let Ok(s) = server.serve(st).await {
+            let _ = s.waiting().await;
+        }
+    });
+    let mut s = common::Session {
+        client: no().serve(ct).await.unwrap(),
+        outputs: vec![],
+    };
+    let (msg, err) = s.call("validation_guide", json!({})).await;
+    assert!(err && msg.contains("--profile validation"), "{msg}");
+
+    // Empty project (has project_root, no collection) in `core` does not claim validation_guide works.
+    let work = d.path().join("repo");
+    std::fs::create_dir_all(&work).unwrap();
+    let mut cfg2 = McpConfig::with_defaults(vec![]);
+    cfg2.cache_dir = d.path().join("c2");
+    cfg2.data_dir = d.path().join("d2");
+    cfg2.user_policy = None;
+    cfg2.profile = ToolProfile::Core;
+    cfg2.project_root = Some(work);
+    let (st2, ct2) = tokio::io::duplex(1 << 20);
+    let server2 = RigelMcp::new(cfg2);
+    tokio::spawn(async move {
+        if let Ok(s) = server2.serve(st2).await {
+            let _ = s.waiting().await;
+        }
+    });
+    let mut s2 = common::Session {
+        client: no().serve(ct2).await.unwrap(),
+        outputs: vec![],
+    };
+    let (msg, err) = s2.call("list_requests", json!({})).await;
+    assert!(err && msg.contains("no collection yet"), "{msg}");
+    assert!(!msg.contains("validation_guide"), "{msg}");
+}
+
+#[tokio::test]
+async fn verify_change_runs_matched_folders_and_enforces_write_and_policy_guards() {
     let f = Fixture::new().await;
     let mut s = f.connect(no()).await;
 
@@ -208,18 +367,20 @@ async fn verify_change_runs_only_matched_items_and_enforces_write_and_policy_gua
     );
     assert_eq!(f.api.received_requests().await.unwrap().len(), 0);
 
-    // 2. Read-only match (`pages/html.req.toml`): runs only that request without approval.
+    // 2. Read-only folder match (`auth/echo.req.toml` -> whole `auth` folder of 3 read-only GETs):
+    //    runs without write approval and never touches `items/` or `pages/`.
     let v = s
         .call_json(
             "verify_change",
-            json!({"paths": ["src/components/html.tsx"]}),
+            json!({"paths": ["src/components/echo.tsx"]}),
         )
         .await;
     assert_eq!(v["matched"], true, "{v}");
     assert_eq!(v["ok"], true, "{v}");
-    assert_eq!(v["matched_items"].as_array().unwrap().len(), 1, "{v}");
-    assert_eq!(v["matched_items"][0]["path"], "pages/html.req.toml");
-    assert_eq!(f.api.received_requests().await.unwrap().len(), 1);
+    assert_eq!(v["matched_items"][0]["path"], "auth/echo.req.toml");
+    assert_eq!(v["matched_folders"], json!(["auth"]));
+    assert_eq!(v["run"]["steps"].as_array().unwrap().len(), 3, "{v}");
+    assert_eq!(f.api.received_requests().await.unwrap().len(), 3);
 
     // 3. Match containing writes (`items/` has GET, POST, DELETE): without approval or
     //    `--allow-agent-writes`, write-approval guard refuses before sending!
@@ -228,10 +389,10 @@ async fn verify_change_runs_only_matched_items_and_enforces_write_and_policy_gua
         .await;
     assert!(err, "expected write approval refusal: {msg}");
     assert!(msg.contains("--allow-agent-writes"), "{msg}");
-    // Still only 1 request sent from step 2.
-    assert_eq!(f.api.received_requests().await.unwrap().len(), 1);
+    // Still only the 3 requests from step 2.
+    assert_eq!(f.api.received_requests().await.unwrap().len(), 3);
 
-    // 4. With human approval (elicitation), `items/` runs all 3 matched items and passes.
+    // 4. With human approval (elicitation), `items/` runs all 3 items and passes.
     let mut s_ok = f.connect(approve()).await;
     let v = s_ok
         .call_json(
@@ -250,10 +411,65 @@ async fn verify_change_runs_only_matched_items_and_enforces_write_and_policy_gua
     let (msg, err) = s_ok
         .call(
             "verify_change",
-            json!({"paths": ["src/components/html.tsx"]}),
+            json!({"paths": ["src/components/echo.tsx"]}),
         )
         .await;
     assert!(err && msg.contains("blocked by agent policy"), "{msg}");
+}
+
+#[tokio::test]
+async fn verify_change_preserves_cross_step_save_chains_in_matched_folder() {
+    let f = Fixture::new().await;
+    Mock::given(method("GET"))
+        .and(path("/session"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"token": "tok-42"})))
+        .mount(&f.api)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/ledger"))
+        .and(query_param("token", "tok-42"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"balanced": true})))
+        .mount(&f.api)
+        .await;
+
+    let mut step1 = Request::new("Create session", "GET", "{{base_url}}/session");
+    step1.seq = 1;
+    step1.scripts.tests = Some(Script {
+        lang: ScriptLang::Js,
+        code: "pm.variables.set('session_tok', pm.response.json().token);".into(),
+    });
+    save_request(&f.root.join("checkout/01-session.req.toml"), &step1).unwrap();
+
+    let mut step2 = Request::new(
+        "Verify ledger",
+        "GET",
+        "{{base_url}}/ledger?token={{session_tok}}",
+    );
+    step2.seq = 2;
+    step2.scripts.tests = Some(Script {
+        lang: ScriptLang::Js,
+        code: "pm.test('balanced', () => { pm.response.to.have.status(200); if (!pm.response.json().balanced) throw new Error('unbalanced'); });".into(),
+    });
+    save_request(&f.root.join("checkout/02-ledger.req.toml"), &step2).unwrap();
+
+    // Keyword `ledger` matches ONLY step 2, yet step 1 must run first so `{{session_tok}}` is set!
+    let mut s = f.connect(no()).await;
+    let v = s
+        .call_json(
+            "verify_change",
+            json!({"paths": ["src/services/ledger.rs"], "env": "dev"}),
+        )
+        .await;
+    assert_eq!(v["matched"], true, "{v}");
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["matched_items"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["matched_items"][0]["path"], "checkout/02-ledger.req.toml");
+    assert_eq!(v["matched_folders"], json!(["checkout"]));
+    let steps = v["run"]["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2, "{v}");
+    assert_eq!(steps[0]["path"], "checkout/01-session.req.toml");
+    assert_eq!(steps[1]["path"], "checkout/02-ledger.req.toml");
+    assert_eq!(steps[1]["ok"], true, "{v}");
 }
 
 #[tokio::test]
@@ -322,6 +538,39 @@ async fn verify_change_with_prove_runs_when_trusted_and_skips_when_untrusted_or_
             .unwrap()
             .contains("--trust"),
         "{v_un}"
+    );
+
+    // If `prove` errors (e.g., write approval declined on prove replays), the already-computed
+    // `run` result is preserved alongside the per-folder prove error.
+    let mut writes_once = f.connect_writes(no()).await;
+    // `items/` has POST/DELETE; allow_agent_writes lets `run` pass, then write a policy that
+    // denies nothing on `run`? Better: use a policy with `rate_limit_per_minute = 3` so `run`
+    // (3 items) succeeds and `prove` hits the rate limit error, verifying `run` survives!
+    f.write_policy("rate_limit_per_minute = 3\n");
+    let v_err = writes_once
+        .call_json(
+            "verify_change",
+            json!({"paths": ["src/routes/items.rs"], "env": "dev", "prove": true}),
+        )
+        .await;
+    assert_eq!(v_err["matched"], true, "{v_err}");
+    assert_eq!(v_err["ok"], false, "{v_err}");
+    assert_eq!(
+        v_err["run"]["ok"], true,
+        "run result must be preserved: {v_err}"
+    );
+    assert_eq!(
+        v_err["run"]["steps"].as_array().unwrap().len(),
+        3,
+        "{v_err}"
+    );
+    assert_eq!(v_err["prove"]["ran"], true, "{v_err}");
+    assert_eq!(v_err["prove"]["ok"], false, "{v_err}");
+    assert!(
+        v_err["prove"]["results"]["items"]["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("rate limit")),
+        "{v_err}"
     );
 }
 

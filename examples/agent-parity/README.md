@@ -15,7 +15,8 @@ protocol". It is run before each release (ADR 0048, Decision 3).
 
 1. Copy `start/` into an empty folder and `git init` it.
 2. Register the server for that folder only: `rigel mcp install --client <client> --scope
-   project --trust --write` (trusted, so scripts, fixtures and `run_protocol` work).
+   project --profile validation --trust --write` (validation profile + trusted, so
+   requirements, authoring, fixtures and `run_protocol` work).
 3. Start the agent in that folder with **only** the Rigel MCP server (no shell, no file
    tools) and say: *"Build and check a validation protocol for the Runs API described in
    REQUIREMENTS.md. Its mock is in mocks/runs-api."*

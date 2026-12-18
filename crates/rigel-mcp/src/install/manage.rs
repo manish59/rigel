@@ -338,10 +338,11 @@ fn is_rigel_binary(path: &Path) -> bool {
 /// Resolve an absolute `rigel` executable path when available:
 /// 1. If `exe` is a `rigel` binary, prefer the first `rigel` entry on `path_var` or in
 ///    [`extra_bin_dirs`] that points to the same canonical file (so Homebrew or
-///    version-manager symlinks survive upgrades), else `exe` itself when absolute.
-/// 2. Otherwise search `path_var`, then [`extra_bin_dirs`] (including `~/.local/bin`), for a
-///    `rigel` executable.
-/// 3. Fall back to `"rigel"` when no absolute path can be found.
+///    version-manager symlinks survive upgrades).
+/// 2. Otherwise search `path_var`, then [`extra_bin_dirs`] (including `~/.local/bin`), for an
+///    installed `rigel` executable (so `cargo run -- mcp install` does not write
+///    `target/debug/rigel` when an installed `rigel` exists).
+/// 3. Fall back to `exe` itself when it is an absolute `rigel` binary, else `"rigel"`.
 pub fn resolve_rigel_command(exe: Option<&Path>, path_var: Option<&OsStr>, env: &Env) -> String {
     let search_dirs = || {
         let from_path = path_var
@@ -355,24 +356,18 @@ pub fn resolve_rigel_command(exe: Option<&Path>, path_var: Option<&OsStr>, env: 
 
     if let Some(exe) = exe
         && is_rigel_binary(exe)
+        && let Ok(want) = rigel_model::portable::canonicalize(exe)
     {
-        if let Ok(want) = rigel_model::portable::canonicalize(exe) {
-            for dir in search_dirs() {
-                for n in &names {
-                    let c = dir.join(n);
-                    if c.is_file()
-                        && rigel_model::portable::canonicalize(&c).is_ok_and(|x| x == want)
-                        && let Some(s) = c.to_str()
-                    {
-                        return s.to_owned();
-                    }
+        for dir in search_dirs() {
+            for n in &names {
+                let c = dir.join(n);
+                if c.is_file()
+                    && rigel_model::portable::canonicalize(&c).is_ok_and(|x| x == want)
+                    && let Some(s) = c.to_str()
+                {
+                    return s.to_owned();
                 }
             }
-        }
-        if exe.is_absolute()
-            && let Some(s) = exe.to_str()
-        {
-            return s.to_owned();
         }
     }
 
@@ -385,6 +380,14 @@ pub fn resolve_rigel_command(exe: Option<&Path>, path_var: Option<&OsStr>, env: 
                 return s.to_owned();
             }
         }
+    }
+
+    if let Some(exe) = exe
+        && is_rigel_binary(exe)
+        && exe.is_absolute()
+        && let Some(s) = exe.to_str()
+    {
+        return s.to_owned();
     }
 
     "rigel".to_owned()
@@ -1838,6 +1841,16 @@ esac"#;
             let proj = command_for_install(client, Scope::Project, Some(&local_rigel), None, &env);
             assert_eq!(proj, "rigel", "{client:?} project scope");
         }
+
+        // Dev build (`target/debug/rigel`) prefers installed `~/.local/bin/rigel` over itself.
+        let dev_dir = d.path().join("target/debug");
+        std::fs::create_dir_all(&dev_dir).unwrap();
+        let dev_rigel = dev_dir.join(bin_name);
+        std::fs::write(&dev_rigel, "dev").unwrap();
+        assert_eq!(
+            command_for_install(Client::Cursor, Scope::User, Some(&dev_rigel), None, &env),
+            local_rigel.to_str().unwrap()
+        );
 
         // Non-GUI clients keep portable "rigel" from command_for_install.
         for client in [

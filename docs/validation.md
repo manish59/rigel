@@ -5,9 +5,13 @@ that verify them (automated and manual), and an evidence folder a reviewer can c
 
 ## Set up from an empty folder with your AI assistant
 
-The assistant needs only Rigel's MCP server. Register it once (the entry is just `rigel mcp`,
-no absolute paths; the server finds the project by walking up from the folder the client
-starts it in, like git, and starts without a project when there is none):
+The assistant needs only Rigel's MCP server with `--profile validation` (or `--profile all`;
+`rigel mcp` defaults to `--profile core` to keep tool context small). Register it once
+(project-scope entries keep the portable `rigel mcp` command; user-scope installs for GUI
+clients `antigravity`, `cursor` and `vscode` resolve `rigel` to an absolute path so macOS/desktop
+apps without `~/.local/bin` on `PATH` can start it. The server finds the project by walking up
+from the folder the client starts it in, like git, and starts without a project when there is
+none):
 
 | Client | Command | File written (`--write`) | Applies to |
 |---|---|---|---|

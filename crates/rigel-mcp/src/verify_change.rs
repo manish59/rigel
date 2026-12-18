@@ -393,7 +393,7 @@ fn available_summary(c: &Collection) -> (Vec<String>, Vec<Value>) {
 impl RigelMcp {
     /// Map changed paths/keywords to impacted checks and run them.
     #[tool(
-        description = "Verify a code or schema change: pass changed file paths or endpoint/table/topic keywords (`paths`), and Rigel maps them against saved request paths, names, URLs, SQL and messaging topics, then runs only the matched checks through the same policy, write-approval and governance guard path as `run`. If nothing matches specifically, returns available folders and requests instead of running the whole collection. Set `prove = true` (trusted, non-production only) to also fault-test matched folders."
+        description = "Map changed repo paths or endpoint/table/topic keywords (`paths`) to impacted folders/items and run them through the same policy, write-approval and governance guards as `run` (whole matched folders run so multi-step `save` chains stay intact). Returns available folders/requests without running if nothing matches. With `prove = true` (trusted, non-prod), also fault-tests matched folders."
     )]
     async fn verify_change(
         &self,
@@ -451,13 +451,24 @@ impl RigelMcp {
             }));
         }
 
-        let keep: BTreeSet<String> = matched.iter().map(|m| m.path.clone()).collect();
-        let matched_folders: Vec<String> = matched
-            .iter()
-            .filter_map(|m| m.folder.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
+        let matched_folders_set: BTreeSet<String> =
+            matched.iter().filter_map(|m| m.folder.clone()).collect();
+        let matched_folders: Vec<String> = matched_folders_set.iter().cloned().collect();
+        // Expand folder matches to the whole folder so cross-service `save` chains (step 1
+        // saving a value step 2 reads) stay intact and `run` matches `prove`'s folder scope.
+        let mut keep: BTreeSet<String> = matched.iter().map(|m| m.path.clone()).collect();
+        for (anc, item) in c.flatten() {
+            if item.request.kind == RequestKind::Manual {
+                continue;
+            }
+            if anc
+                .iter()
+                .skip(1)
+                .any(|f| matched_folders_set.contains(&f.path))
+            {
+                keep.insert(item.path.clone());
+            }
+        }
         let all_in_one_folder =
             matched_folders.len() == 1 && matched.iter().all(|m| m.folder.is_some());
 
@@ -531,15 +542,16 @@ impl RigelMcp {
                     "reason": "matched checks did not pass",
                 });
             } else {
-                let targets: Vec<String> = if !matched_folders.is_empty() {
-                    matched_folders.clone()
-                } else {
-                    keep.iter().cloned().collect()
-                };
+                let mut targets: Vec<String> = matched_folders.clone();
+                for m in &matched {
+                    if m.folder.is_none() {
+                        targets.push(m.path.clone());
+                    }
+                }
                 let mut results = BTreeMap::new();
                 let mut prove_ok = true;
                 for target in &targets {
-                    let pr = self
+                    match self
                         .do_prove(
                             peer,
                             call,
@@ -550,10 +562,24 @@ impl RigelMcp {
                                 max_faults: None,
                             },
                         )
-                        .await?;
-                    let target_ok = pr.get("ok").and_then(Value::as_bool).unwrap_or(false);
-                    prove_ok &= target_ok;
-                    results.insert(target.clone(), pr);
+                        .await
+                    {
+                        Ok(pr) => {
+                            let target_ok = pr.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                            prove_ok &= target_ok;
+                            results.insert(target.clone(), pr);
+                        }
+                        Err(err) => {
+                            prove_ok = false;
+                            results.insert(
+                                target.clone(),
+                                json!({
+                                    "ok": false,
+                                    "error": err,
+                                }),
+                            );
+                        }
+                    }
                 }
                 out["ok"] = json!(run_ok && prove_ok);
                 out["prove"] = json!({
@@ -652,6 +678,14 @@ mod tests {
             root,
             environments: vec![],
         }
+    }
+
+    #[test]
+    fn stop_words_are_strictly_sorted_for_binary_search() {
+        assert!(
+            STOP_WORDS.windows(2).all(|w| w[0] < w[1]),
+            "STOP_WORDS must be strictly sorted for binary_search"
+        );
     }
 
     #[test]
