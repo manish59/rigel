@@ -3,7 +3,33 @@
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
-use rigel_mcp::McpConfig;
+use rigel_mcp::{McpConfig, ToolProfile};
+
+/// Tool subset exposed by `rigel mcp`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+enum CliProfile {
+    /// Essential API/E2E tools (~17 tools; lowest context overhead).
+    #[default]
+    Core,
+    /// `core` plus GxP/SOX validation, traceability, protocol run and report tools.
+    Validation,
+    /// Every registered MCP tool (including connections, fixtures, env/folder edits and history).
+    All,
+}
+
+impl CliProfile {
+    fn to_tool_profile(self) -> ToolProfile {
+        match self {
+            Self::Core => ToolProfile::Core,
+            Self::Validation => ToolProfile::Validation,
+            Self::All => ToolProfile::All,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        self.to_tool_profile().as_str()
+    }
+}
 
 #[derive(clap::Args)]
 #[command(args_conflicts_with_subcommands = true)]
@@ -45,6 +71,10 @@ pub struct McpArgs {
     /// MCP config; never on by default.
     #[arg(long)]
     allow_agent_writes: bool,
+    /// MCP tool profile to expose: `core` (default, essential API/E2E tools), `validation`
+    /// (`core` + GxP/SOX validation and report tools), or `all` (every registered tool).
+    #[arg(long, value_enum, default_value_t = CliProfile::Core)]
+    profile: CliProfile,
 }
 
 #[derive(clap::Subcommand)]
@@ -142,6 +172,10 @@ pub struct InstallArgs {
     /// asking you each time (production environments still ask). Off by default.
     #[arg(long)]
     allow_agent_writes: bool,
+    /// Also pass `--profile <core|validation|all>` to `rigel mcp` (when omitted, `rigel mcp`
+    /// defaults to `core`).
+    #[arg(long, value_enum)]
+    profile: Option<CliProfile>,
 }
 
 /// The home folder, canonical, when it can be found.
@@ -273,18 +307,27 @@ fn connect_one(
     scope: rigel_mcp::install::Scope,
     base: &std::path::Path,
     env: &rigel_mcp::install::Env,
+    path_var: Option<&std::ffi::OsStr>,
     args: &[String],
-) -> std::result::Result<rigel_mcp::install::ConnectOutcome, String> {
-    use rigel_mcp::install::{Client, Scope};
+) -> std::result::Result<(rigel_mcp::install::ConnectOutcome, String), String> {
+    use rigel_mcp::install::{Client, Scope, command_for_install};
     let cli = (d.client == Client::Claude && scope == Scope::User)
         .then(|| d.binary.clone())
         .flatten();
     let cmd = if cli.is_some() {
         claude_command()
     } else {
-        "rigel".to_owned()
+        command_for_install(
+            d.client,
+            scope,
+            std::env::current_exe().ok().as_deref(),
+            path_var,
+            env,
+        )
     };
-    rigel_mcp::install::connect_env(d.client, scope, base, env, cli.as_deref(), &cmd, args)
+    let out =
+        rigel_mcp::install::connect_env(d.client, scope, base, env, cli.as_deref(), &cmd, args)?;
+    Ok((out, cmd))
 }
 
 /// `install --client all`: connect every assistant found on this machine.
@@ -299,6 +342,10 @@ fn install_all(a: &InstallArgs) -> Result<bool> {
         );
     }
     let mut args = vec!["mcp".to_owned()];
+    if let Some(p) = a.profile {
+        args.push("--profile".into());
+        args.push(p.as_str().into());
+    }
     if a.trust {
         args.push("--trust-project".into());
     }
@@ -319,6 +366,7 @@ fn install_all(a: &InstallArgs) -> Result<bool> {
     }
     let mut ok = true;
     let mut wrote = false;
+    let mut wrote_bare_rigel = false;
     for d in found {
         let c = d.client;
         let label = c.label();
@@ -344,30 +392,35 @@ fn install_all(a: &InstallArgs) -> Result<bool> {
                 eprintln!("{label}: {why}. Nothing was changed.");
             }
             Status::NotConfigured if !a.write => println!("{label}: would be connected"),
-            Status::NotConfigured => match connect_one(&d, scope, &base, &env, &args) {
-                Ok(o) => {
-                    wrote = true;
-                    if o.changed {
-                        println!("{label}: connected ({})", o.path.display());
-                    } else {
-                        println!("{label}: already connected ({})", o.path.display());
+            Status::NotConfigured => {
+                match connect_one(&d, scope, &base, &env, path_var.as_deref(), &args) {
+                    Ok((o, cmd)) => {
+                        wrote = true;
+                        if cmd == "rigel" {
+                            wrote_bare_rigel = true;
+                        }
+                        if o.changed {
+                            println!("{label}: connected ({})", o.path.display());
+                        } else {
+                            println!("{label}: already connected ({})", o.path.display());
+                        }
+                        if let Some(n) = o.note {
+                            eprintln!("note: {n}");
+                        }
                     }
-                    if let Some(n) = o.note {
-                        eprintln!("note: {n}");
+                    Err(e) => {
+                        ok = false;
+                        eprintln!("{label}: {e}");
                     }
                 }
-                Err(e) => {
-                    ok = false;
-                    eprintln!("{label}: {e}");
-                }
-            },
+            }
         }
     }
     if !a.write {
         println!("Run again with --write to connect them.");
     } else if wrote {
         println!("Restart the assistant (or reload its MCP servers) to pick Rigel up.");
-        if !rigel_on_path() {
+        if wrote_bare_rigel && !rigel_on_path() {
             eprintln!(
                 "note: `rigel` is not on your PATH, so the assistants cannot start it yet. \
                  Install it with the one-line installer, or add its folder to PATH."
@@ -553,16 +606,20 @@ fn install(a: InstallArgs) -> Result<bool> {
         Some("user") => Scope::User,
         Some(o) => bail!("unknown scope {o:?}: use project or user"),
     };
-    // No absolute paths in the entry: the server finds the project from the folder the
-    // client starts it in.
+    // Project-scope entries stay portable (`rigel mcp`); user-scope entries for GUI clients
+    // resolve `rigel` to an absolute path so macOS/desktop apps without `~/.local/bin` on PATH
+    // can launch it reliably.
     let mut args = vec!["mcp".to_owned()];
+    if let Some(p) = a.profile {
+        args.push("--profile".into());
+        args.push(p.as_str().into());
+    }
     if a.trust {
         args.push("--trust-project".into());
     }
     if a.allow_agent_writes {
         args.push("--allow-agent-writes".into());
     }
-    let command = "rigel";
     if a.trust && scope == Scope::User && client != Client::Generic {
         bail!(
             "--trust is refused for a user-level config: it would trust every project you open, \
@@ -576,12 +633,12 @@ fn install(a: InstallArgs) -> Result<bool> {
                 "--write needs a known client ({}). For any other client, add this server \
                  yourself:\n{}",
                 Client::NAMES.replace(", generic", ""),
-                rigel_mcp::install::snippet_text(client, command, &args)
+                rigel_mcp::install::snippet_text(client, "rigel", &args)
             );
         }
         println!(
             "{}",
-            rigel_mcp::install::snippet_text(client, command, &args)
+            rigel_mcp::install::snippet_text(client, "rigel", &args)
         );
         return Ok(true);
     }
@@ -610,6 +667,15 @@ fn install(a: InstallArgs) -> Result<bool> {
             .or_else(home_dir)
             .ok_or_else(|| anyhow::anyhow!("cannot find your home folder (HOME is not set)"))?,
     };
+    let env = rigel_mcp::install::Env::for_base(&base);
+    let path_var = search_path(a.home.as_ref(), &a.path);
+    let default_cmd = rigel_mcp::install::command_for_install(
+        client,
+        scope,
+        std::env::current_exe().ok().as_deref(),
+        path_var.as_deref(),
+        &env,
+    );
     // A symlinked config file (dotfiles managers) is written through to its real file.
     let target = rigel_mcp::install::config_file(client, scope, &base)
         .ok_or_else(|| anyhow::anyhow!("no config file for {}", a.client))?;
@@ -626,7 +692,7 @@ fn install(a: InstallArgs) -> Result<bool> {
         );
         println!(
             "{}",
-            rigel_mcp::install::snippet_text(client, command, &args)
+            rigel_mcp::install::snippet_text(client, &default_cmd, &args)
         );
         if everywhere {
             println!("# This is your user-level config: it applies to every project.");
@@ -634,18 +700,14 @@ fn install(a: InstallArgs) -> Result<bool> {
         return Ok(true);
     }
     let claude_bin = if client == Client::Claude && scope == Scope::User {
-        rigel_mcp::install::find_binary_env(
-            client,
-            search_path(a.home.as_ref(), &a.path).as_deref(),
-            &rigel_mcp::install::Env::for_base(&base),
-        )
+        rigel_mcp::install::find_binary_env(client, path_var.as_deref(), &env)
     } else {
         None
     };
     let command = if claude_bin.is_some() {
         claude_command()
     } else {
-        command.to_owned()
+        default_cmd
     };
     let out =
         rigel_mcp::install::connect(client, scope, &base, claude_bin.as_deref(), &command, &args)
@@ -675,7 +737,7 @@ fn install(a: InstallArgs) -> Result<bool> {
     if everywhere {
         println!("This is your user-level config: it applies to every project, not only this one.");
     }
-    if !rigel_on_path() {
+    if command == "rigel" && !rigel_on_path() {
         eprintln!(
             "note: `rigel` is not on your PATH, so the client cannot start it yet. Install it \
              with the one-line installer, or add its folder to PATH."
@@ -780,6 +842,7 @@ pub async fn run(args: McpArgs) -> Result<bool> {
         cfg.trusted_roots.extend(trust_roots);
     }
     cfg.allow_agent_writes = args.allow_agent_writes;
+    cfg.profile = args.profile.to_tool_profile();
     cfg.create_root = create_root;
     cfg.create_in_home = create_in_home;
     if cfg.collections.is_empty() {
@@ -859,6 +922,7 @@ mod tests {
             write: true,
             trust: false,
             allow_agent_writes: false,
+            profile: None,
         }
     }
 
@@ -1105,7 +1169,75 @@ mod tests {
             write: true,
             trust: false,
             allow_agent_writes: false,
+            profile: None,
         }
+    }
+
+    #[test]
+    fn gui_user_scope_resolves_local_bin_while_project_scope_stays_portable() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let local_bin = home.join(".local/bin");
+        std::fs::create_dir_all(&local_bin).unwrap();
+        let bin_name = if cfg!(windows) { "rigel.exe" } else { "rigel" };
+        let fake_rigel = local_bin.join(bin_name);
+        std::fs::write(&fake_rigel, "").unwrap();
+
+        for (client, rel, key) in [
+            (
+                "antigravity",
+                ".gemini/config/mcp_config.json",
+                "mcpServers",
+            ),
+            ("cursor", ".cursor/mcp.json", "mcpServers"),
+            (
+                "vscode",
+                rigel_mcp::install::Client::Vscode
+                    .config_path(rigel_mcp::install::Scope::User)
+                    .unwrap(),
+                "servers",
+            ),
+        ] {
+            let mut u = args(d.path(), client);
+            u.scope = Some("user".into());
+            install(u).unwrap();
+            let v = read_json(&home.join(rel));
+            assert_eq!(
+                v[key]["rigel"]["command"],
+                fake_rigel.to_str().unwrap(),
+                "{client} user scope should resolve absolute rigel path"
+            );
+        }
+
+        // Project scope stays portable ("rigel").
+        let mut p = args(d.path(), "cursor");
+        p.scope = Some("project".into());
+        install(p).unwrap();
+        let v = read_json(&d.path().join(".cursor/mcp.json"));
+        assert_eq!(v["mcpServers"]["rigel"]["command"], "rigel");
+
+        let mut pv = args(d.path(), "vscode");
+        pv.scope = Some("project".into());
+        install(pv).unwrap();
+        let v = read_json(&d.path().join(".vscode/mcp.json"));
+        assert_eq!(v["servers"]["rigel"]["command"], "rigel");
+    }
+
+    #[test]
+    fn mcp_cli_profile_defaults_to_core_and_accepts_validation_and_all() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Wrap {
+            #[command(flatten)]
+            mcp: McpArgs,
+        }
+        let def = Wrap::try_parse_from(["rigel"]).unwrap();
+        assert_eq!(def.mcp.profile, CliProfile::Core);
+        let val = Wrap::try_parse_from(["rigel", "--profile", "validation"]).unwrap();
+        assert_eq!(val.mcp.profile, CliProfile::Validation);
+        let all = Wrap::try_parse_from(["rigel", "--profile", "all"]).unwrap();
+        assert_eq!(all.mcp.profile, CliProfile::All);
+        assert!(Wrap::try_parse_from(["rigel", "--profile", "bogus"]).is_err());
     }
 
     #[test]

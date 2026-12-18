@@ -20,10 +20,10 @@ mod manage;
 
 pub use manage::{
     ConnectOutcome, Detected, Env, RemoveOutcome, Status, Via, candidate_names, check_owner,
-    config_file, config_file_env, connect, connect_env, detect, detect_env, detect_system,
-    disconnect, disconnect_env, extra_bin_dirs, find_binary, find_binary_env, home_dir,
-    install_write, install_write_env, remove, remove_env, remove_text, status, status_env,
-    user_config_path, write_keeping_mode,
+    command_for_install, config_file, config_file_env, connect, connect_env, detect, detect_env,
+    detect_system, disconnect, disconnect_env, extra_bin_dirs, find_binary, find_binary_env,
+    home_dir, install_write, install_write_env, remove, remove_env, remove_text,
+    resolve_rigel_command, status, status_env, user_config_path, write_keeping_mode,
 };
 
 use serde_json::{Map, Value, json};
@@ -132,6 +132,14 @@ impl Client {
     /// `--client antigravity`.
     pub fn auto_connect(self) -> bool {
         !matches!(self, Self::Antigravity | Self::Generic)
+    }
+
+    /// Whether this client is a desktop GUI application whose environment on macOS/desktop
+    /// often omits user-local `PATH` directories such as `~/.local/bin`. User-scope installs
+    /// for these clients resolve `rigel` to an absolute executable path; project-scope configs
+    /// stay portable (`"rigel"`).
+    pub fn is_gui(self) -> bool {
+        matches!(self, Self::Antigravity | Self::Cursor | Self::Vscode)
     }
 
     /// The scope used when none is asked for: the client's user-level file when that is its

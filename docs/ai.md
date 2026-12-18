@@ -9,7 +9,9 @@ it does, and what it measured.
 ## Setup
 
 ```sh
-rigel mcp                          # the project found from the current folder (like git), or none yet
+rigel mcp                          # the project found from the current folder (like git), default --profile core
+rigel mcp --profile validation     # core + GxP/SOX validation, traceability, protocol run and report tools
+rigel mcp --profile all            # every registered MCP tool
 rigel mcp --trust-project          # same, trusted to run scripts and protocols
 rigel mcp ~/work/my-api            # stdio (default), one or more collections
 rigel mcp ~/work/shop --trust ~/work/shop   # a project root: every collection; trusted runs scripts and db/messages
@@ -48,6 +50,18 @@ HTTP and the bearer token is the only protection (put TLS in front of it). Prefe
 
 ## Tools
 
+### Tool profiles (`--profile core|validation|all`)
+
+`rigel mcp` supports three tool profiles to keep `tools/list` context overhead small:
+
+| Profile | Tools | `tools/list` size | Included tools |
+|---|---:|---:|---|
+| `core` (CLI default) | 17 | 22,904 bytes (~5,726 tokens) | `create_project`, `project_overview`, `list_collections`, `list_requests`, `describe_request`, `list_environments`, `run_request`, `send_request`, `get_response`, `run`, `run_collection`, `create_item`, `update_item`, `create_cross_test`, `validate`, `prove`, `verify_change` |
+| `validation` | 27 | 33,209 bytes (~8,302 tokens) | `core` + `validation_guide`, `list_requirements`, `add_requirement`, `update_requirement`, `create_test_case`, `traceability`, `run_protocol`, `protocol_status`, `verify_evidence`, `render_report` |
+| `all` | 38 | 42,919 bytes (~10,730 tokens) | `validation` + `delete_item`, `create_connection`, `test_connection`, `set_env_var`, `set_folder_order`, `history`, `summarize`, `coverage`, `start_fixtures`, `reset_fixtures`, `stop_fixtures` |
+
+`core` cuts `tools/list` by **46.6%** (20,015 bytes / ~5,004 tokens) compared to `all`. Calling a tool outside the active profile returns an error naming the `--profile` flag that enables it. Library callers using `McpConfig::with_defaults` default to `ToolProfile::All` for backwards compatibility.
+
 | Tool | What it does |
 |---|---|
 | `list_collections` | Served collections with request and environment counts. |
@@ -70,6 +84,7 @@ HTTP and the bearer token is the only protection (put TLS in front of it). Prefe
 | `run` | Run an item or folder; one compact entry per step: ok, status, what was sent, failing assertions, output lines, end-to-end timeline; plus `what_this_tests` (the plain-English summary). |
 | `summarize` | What a folder or item tests, in plain English (as `rigel summary`): one line per check, `no check` warnings, `custom logic, review the code` for code it does not recognise. |
 | `prove` | Re-run a folder with deliberate faults (altered response, changed expected value, skipped step) and list every test that cannot fail (as `rigel prove`). Trusted projects only; refused in production environments. |
+| `verify_change` | Map changed repository file paths or endpoint/table/topic keywords (`paths`) against saved request paths, names, URLs, SQL and messaging topics, then run only the matched items through the same policy, write-approval and governance guard path as `run`. If nothing matches specifically, returns available folders and requests instead of running the whole collection. With `prove = true` (trusted, non-production only), also runs `prove` on matched folders. |
 | `coverage` | Endpoints (OpenAPI or requests), tables, topics and keys: checked, called only, never touched (as `rigel coverage`). |
 | `list_requirements` | The project's `requirements.toml`: id, text, risk, source. |
 | `add_requirement` / `update_requirement` | Add a requirement (`risk` required, unique id, default the next `REQ-###`) or change one. Tools never delete a requirement: that stays a human action in review. Text that looks like a credential is refused. |
@@ -132,7 +147,7 @@ Everything an agent starts outside `run_protocol` that **changes data** asks the
 through MCP elicitation, exactly like `run_protocol` does: HTTP methods other than `GET`,
 `HEAD` and `OPTIONS`, database writes (SQL the write classifier does not call read-only),
 message and Kafka publishes, e-mail, gRPC calls and WebSocket sends. This covers `run_request`,
-`send_request`, `run`, `run_collection` and `prove`. Read-only actions are unchanged.
+`send_request`, `run`, `run_collection`, `prove` and `verify_change`. Read-only actions are unchanged.
 
 - The prompt names the method, the target host and path and the environment, never a body, a
   query string or a secret. A run of a folder or collection asks **once** and says how many
@@ -194,13 +209,17 @@ writes and project trust are never enabled from the page.
 
 ```sh
 rigel mcp install --client claude|vscode|gemini|cursor|codex|copilot|antigravity|generic
-                  [--project <dir>] [--scope project|user] [--write] [--trust]
-                  [--allow-agent-writes]
+                  [--project <dir>] [--scope project|user] [--profile core|validation|all]
+                  [--write] [--trust] [--allow-agent-writes]
 ```
 
 Prints the config snippet (the default), or with `--write` merges it into the client's file
-and prints the full path written. The entry is `rigel mcp` (plus `--trust-project` with
-`--trust`): no absolute paths, so the file can be committed or live in the home folder.
+and prints the full path written. Project-scope entries stay portable (`rigel mcp`, plus
+`--trust-project` with `--trust`), with no absolute paths, so the file can be committed.
+User-scope installs for desktop GUI clients (`antigravity`, `cursor`, `vscode`) resolve
+`command` to the absolute `rigel` executable path (e.g. `~/.local/bin/rigel` or
+`/opt/homebrew/bin/rigel`) so GUI apps launched without user `PATH` entries can start
+Rigel reliably.
 `rigel mcp` with no path finds the project by walking up from the current folder (never above
 a git root); with none it starts in a no-project mode that offers `create_project` and
 `validation_guide` only, and switches to the new project in the same session.
@@ -388,7 +407,7 @@ off, and review what a run will do before you approve it.
 
 The agent policy is on top of the project's governance policy, not instead of it: every
 tool that sends or connects (`run`, `run_request`, `run_collection`, `send_request`,
-`test_connection`, `run_protocol`) also applies the governance policy, loaded as `rigel run`
+`verify_change`, `test_connection`, `run_protocol`) also applies the governance policy, loaded as `rigel run`
 loads it (`RIGEL_POLICY`, and the project's `.rigel/policy.toml` when
 `RIGEL_TRUST_POLICY_FILES=1` or an explicit policy's `[discovery] collection_policy = true`).
 Its rules are checked before anything is sent (for `run_request` and `send_request`, on the
@@ -489,8 +508,10 @@ an approximation, not a tokenizer count. Last run: 2026-12-14 on commit
 | 4. Find one passage in a 150 KB HTML page | 181,113 | 45,279 | 813 | 204 | 99.6% | no / no |
 | 5. Debug a 500 error (small body) | 347 | 87 | 458 | 115 | -32.0% | no / no |
 
-One-time cost: the tool definitions (`tools/list`) are 37,211 bytes (~9,300
-tokens by the same bytes / 4 rule) in the agent's context for the session.
+One-time cost: the tool definitions (`tools/list`) are **22,904 bytes (~5,726 tokens)**
+in the default `core` profile (17 tools), **33,209 bytes (~8,302 tokens)** in `validation`
+(27 tools), and **42,919 bytes (~10,730 tokens)** in `all` (38 tools) — a **46.6% reduction**
+for `core` vs `all` by the same bytes / 4 rule.
 
 Reading it honestly:
 
@@ -505,10 +526,10 @@ Reading it honestly:
 - **Small responses cost more** (tasks 3 and 5: +20-30%) because the result is
   JSON with extra fields (`response_id`, `time_ms`, ...), and the tool-call
   envelope is larger than a short `curl` line.
-- **The fixed cost is large.** At ~9,300 tokens of tool definitions, a session
-  needs to read responses totalling roughly 40 KB or more through Rigel
-  before it saves anything overall; a session of small calls costs more than
-  `curl`.
+- **The fixed cost scales with the profile.** At ~5,726 tokens for the default `core`
+  profile (~10,730 tokens for `all`), a session needs to read responses totalling roughly
+  23 KB or more through Rigel before it saves anything overall; a session of tiny calls
+  costs more than `curl`.
 - The secret column: in task 3 the token is typed in the agent's `curl`
   command (and so sits in its context and transcripts); with Rigel the agent
   runs the saved request, auth is applied inside Rigel, and the value is not in

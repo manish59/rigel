@@ -57,6 +57,7 @@ async fn lists_every_tool() {
             "update_requirement",
             "validate",
             "validation_guide",
+            "verify_change",
             "verify_evidence"
         ]
     );

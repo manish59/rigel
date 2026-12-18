@@ -18,7 +18,7 @@ use rigel_script::{Engines, TestStatus, VarMap, VariableScopes};
 use rigel_workspace::{ResponseCache, ResponseMeta, ResponseRef};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock, ServerCapabilities, ServerConfig};
+use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
 use rmcp::service::ElicitationError;
 use rmcp::{Peer, RoleServer, ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
@@ -37,6 +37,8 @@ use crate::writes::{self, ScriptWrites, WriteAction, WriteScope};
 
 #[path = "freeze.rs"]
 mod freeze;
+#[path = "verify_change.rs"]
+mod verify_change;
 
 /// Default cap on bytes of content returned by `get_response`.
 const DEFAULT_MAX_RESPONSE_BYTES: usize = 16 * 1024;
@@ -60,6 +62,97 @@ const NO_PROJECT: &str = "no Rigel project here yet: call create_project first";
 const NO_COLLECTION: &str = "this Rigel project has no collection yet: ask the user to run `rigel new collections/my-api` in the project folder (or add a folder with a rigel.toml), then restart the MCP server. validation_guide still works";
 /// Tools that work without a project.
 const NO_PROJECT_TOOLS: [&str; 2] = ["create_project", "validation_guide"];
+
+/// Tools exposed in the `core` MCP profile (essential API/E2E workflow).
+pub const CORE_TOOLS: &[&str] = &[
+    "create_project",
+    "project_overview",
+    "list_collections",
+    "list_requests",
+    "describe_request",
+    "list_environments",
+    "run_request",
+    "send_request",
+    "get_response",
+    "run",
+    "run_collection",
+    "create_item",
+    "update_item",
+    "create_cross_test",
+    "validate",
+    "prove",
+    "verify_change",
+];
+
+/// Additional tools enabled in the `validation` MCP profile (GxP/SOX validation & reports).
+pub const VALIDATION_ONLY_TOOLS: &[&str] = &[
+    "validation_guide",
+    "list_requirements",
+    "add_requirement",
+    "update_requirement",
+    "create_test_case",
+    "traceability",
+    "run_protocol",
+    "protocol_status",
+    "verify_evidence",
+    "render_report",
+];
+
+/// Which subset of MCP tools the server exposes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolProfile {
+    /// Essential API exploration, authoring, execution and change verification tools.
+    Core,
+    /// `Core` plus GxP/SOX validation, traceability, protocol run and report tools.
+    Validation,
+    /// Every registered tool (default for [`McpConfig::with_defaults`] for library compatibility).
+    #[default]
+    All,
+}
+
+impl ToolProfile {
+    /// Parse a profile name (`core`, `validation`, `all`).
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "core" => Some(Self::Core),
+            "validation" => Some(Self::Validation),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+
+    /// Lowercase profile name (`"core"`, `"validation"`, `"all"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Core => "core",
+            Self::Validation => "validation",
+            Self::All => "all",
+        }
+    }
+
+    /// Smallest profile that includes `tool`.
+    pub fn min_profile_for(tool: &str) -> Self {
+        if CORE_TOOLS.contains(&tool) {
+            Self::Core
+        } else if VALIDATION_ONLY_TOOLS.contains(&tool) {
+            Self::Validation
+        } else {
+            Self::All
+        }
+    }
+
+    /// Whether `tool` is enabled under this profile.
+    pub fn allows(self, tool: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Validation => {
+                matches!(Self::min_profile_for(tool), Self::Core | Self::Validation)
+            }
+            Self::Core => Self::min_profile_for(tool) == Self::Core,
+        }
+    }
+}
 
 /// Server configuration.
 #[derive(Debug, Clone)]
@@ -93,6 +186,9 @@ pub struct McpConfig {
     /// A person set `--allow-agent-writes`: data-changing agent actions run without asking.
     /// Writes in a production environment still ask every time. Never on by default.
     pub allow_agent_writes: bool,
+    /// Which subset of MCP tools to advertise and allow (`All` by default for library callers;
+    /// `rigel mcp` CLI defaults to `Core`).
+    pub profile: ToolProfile,
 }
 
 impl McpConfig {
@@ -121,6 +217,7 @@ impl McpConfig {
             create_in_home: false,
             project_root: None,
             allow_agent_writes: false,
+            profile: ToolProfile::All,
         }
     }
 
@@ -1412,7 +1509,7 @@ impl RigelMcp {
         };
         Self {
             inner: Arc::new(inner),
-            tool_router: Self::tool_router() + Self::freeze_router(),
+            tool_router: Self::tool_router() + Self::freeze_router() + Self::verify_change_router(),
         }
     }
 
@@ -5122,6 +5219,9 @@ fn parse_range(s: &str, total: usize) -> Result<(usize, usize), String> {
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for RigelMcp {
     fn get_info(&self) -> ServerConfig {
+        let server_info = Implementation::new("rigel", env!("CARGO_PKG_VERSION"))
+            .with_title("Rigel")
+            .with_description("AI-native API & cross-service testing MCP server");
         ServerConfig::new(
             ServerCapabilities::builder()
                 .enable_tools()
@@ -5130,6 +5230,7 @@ impl ServerHandler for RigelMcp {
                 .enable_prompts()
                 .build(),
         )
+        .with_server_info(server_info)
         .with_instructions(
             "Rigel API client. If the tools say there is no Rigel project yet, call create_project \
              first. Explore: list_requests -> run_request (compact result + response_id) \
@@ -5151,8 +5252,23 @@ impl ServerHandler for RigelMcp {
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        let name = request.name.as_ref();
+        if self.tool_router.has_route(name) && !self.inner.cfg.profile.allows(name) {
+            let needed = ToolProfile::min_profile_for(name);
+            let enable_hint = match needed {
+                ToolProfile::Validation => "`--profile validation` (or `--profile all`)",
+                ToolProfile::All => "`--profile all`",
+                ToolProfile::Core => "`--profile core`",
+            };
+            let msg = format!(
+                "tool `{name}` is not enabled in the `{}` MCP profile; restart the server with \
+                 {enable_hint} to enable it",
+                self.inner.cfg.profile.as_str(),
+            );
+            return Ok(CallToolResult::error(vec![ContentBlock::text(msg)]).into());
+        }
         // The gate runs before any tool body.
-        if self.no_project() && !NO_PROJECT_TOOLS.contains(&request.name.as_ref()) {
+        if self.no_project() && !NO_PROJECT_TOOLS.contains(&name) {
             return Ok(CallToolResult::error(vec![ContentBlock::text(NO_PROJECT)]).into());
         }
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
@@ -5167,9 +5283,15 @@ impl ServerHandler for RigelMcp {
         let supports_cache_hints = context
             .protocol_version()
             .is_some_and(|version| version >= rmcp::model::ProtocolVersion::V_2026_07_28);
-        // Always every tool: a client that ignores tools/list_changed must still see them.
-        // Without a project the others answer with a clear error (see `call_tool`).
-        let tools = self.tool_router.list_all();
+        // Every tool in the active profile is listed: a client that ignores tools/list_changed
+        // still sees them. Without a project the others answer with a clear error (see `call_tool`).
+        let profile = self.inner.cfg.profile;
+        let tools = self
+            .tool_router
+            .list_all()
+            .into_iter()
+            .filter(|t| profile.allows(t.name.as_ref()))
+            .collect();
         Ok(rmcp::model::ListToolsResult {
             result_type: Some(rmcp::model::ResultType::COMPLETE),
             tools,
