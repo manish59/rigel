@@ -3319,6 +3319,15 @@ impl RigelMcp {
             ))
         });
         let gov_dyn: Option<Arc<dyn SendGuard>> = gov.clone().map(|g| g as Arc<dyn SendGuard>);
+        if let Some(g) = &gov {
+            // OAuth token URLs too, before the agent policy may ask (RIGEL-AUDIT-071, -101).
+            for u in auth_urls(&auth::resolve(eff_auth, &scopes.vars)) {
+                g.check_token(&u).map_err(|e| {
+                    call.decision = format!("deny: {e}");
+                    format!("refused by policy: {e}")
+                })?;
+            }
+        }
         let decision = policy.decide_url(env_arg, &prepared.method, &prepared.url);
         self.enforce(peer, call, decision).await?;
         let headers: Vec<(String, String)> = prepared
@@ -3343,13 +3352,6 @@ impl RigelMcp {
             }
             let d = policy.decide_url(env_arg, "POST", &u);
             self.enforce(peer, call, d).await?;
-            if let Some(g) = &gov {
-                // Judged as the policy judges a token fetch (RIGEL-AUDIT-071).
-                g.check_token(&u).map_err(|e| {
-                    call.decision = format!("deny: {e}");
-                    format!("refused by policy: {e}")
-                })?;
-            }
         }
         self.take_rate(&policy, 1)
             .inspect_err(|e| call.decision = format!("deny: {e}"))?;

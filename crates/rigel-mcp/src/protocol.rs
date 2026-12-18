@@ -138,7 +138,7 @@ pub(crate) fn refuse_findings(
     }
     if findings.iter().all(|f| f.severity == Severity::Confirm) {
         msg.push_str(
-            "\n  (an agent cannot confirm this: run `rigel protocol run --policy-approve` yourself)",
+            "\n  (an agent cannot confirm this: run it yourself with `--policy-approve`, e.g. `rigel run` or `rigel protocol run`)",
         );
     }
     Err(msg)
