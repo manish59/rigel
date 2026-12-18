@@ -81,6 +81,9 @@ assistant as the `traceability` tool.
   from your `requirements.toml` (unknown ids show in red), set risk, phase and expected.
 * **Manual step.** New item, then **Manual step**, creates a `*.manual.toml` file with an
   instructions editor.
-* **Requirements screen.** Project menu, **Requirements...**: add, edit and delete
+* **Requirements screen.** Open it with the **Requirements** button on the left rail (the
+  list-with-checkmarks icon, below Runs), **View > Requirements & Traceability** in the menu
+  bar on macOS, Ctrl+Alt+V (Cmd+Option+V on macOS), or right-click the project tree and choose
+  **Requirements...**. On it you add, edit and delete
   requirements, and see for each one its tests (click to open), its status from the latest
   protocol run (Untested, Not run, Passed, Failed) and any problems.

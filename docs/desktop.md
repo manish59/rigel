@@ -161,8 +161,10 @@ the title bar's Save all count shows only while something is unsaved).
 - **Manual step.** New item > "Manual step" creates `<name>.manual.toml`. Opening it shows
   `panels/manual.rs` instead of the request bar and panels: name, Instructions and the
   Validation panel. Send is off for it; a tester does the step when a protocol runs (see Protocol runs below).
-- **Requirements screen.** Project menu > "Requirements..." (or the command palette,
-  "Requirements: list and traceability"). `panels/requirements/`: a table you can add, edit
+- **Requirements screen.** The rail's Requirements button (`rail-requirements`, icon
+  `list-checks`), View > "Requirements & Traceability" (macOS menu bar), `ToggleRequirements`
+  (secondary-alt-v), the project menu > "Requirements..." or the command palette
+  ("Requirements: list and traceability"). `panels/requirements/`: a table you can add, edit
   (the id is fixed once created) and delete, written with `save_requirements`; beside it the
   traceability of each requirement (its tests, click to open; status "Untested", "Not run",
   "Passed" or "Failed" from the latest protocol run, labeled with its time) and the problems from `rigel_assure::trace`. The files are read
@@ -176,7 +178,8 @@ the title bar's Save all count shows only while something is unsaved).
   with the reason) and when the environment is production (read-only). The run happens off
   the UI thread (`rigel_assure::protocol::run_protocol`, trust Full) and opens the evidence:
   a verdict banner (PASS, FAIL, INCOMPLETE: N manual pending, DRY RUN: NOT EVIDENCE with the
-  reason), the folder with Open folder, the fingerprint with Copy, Verify, steps grouped
+  reason), the folder with Open folder, the fingerprint with Copy, Verify, Export PDF (`add_report` with the built-in template on a
+  blocking thread; the new fingerprint replaces the shown one and the PDF opens), steps grouped
   Automated and Manual (result chip, verified ids, expected, actual), deviations and the
   setup steps (collapsed). A pending manual step shows its instructions, a comment, Attach
   screenshot and Pass / Fail; Record calls `sign_step` on a blocking thread, then the step is

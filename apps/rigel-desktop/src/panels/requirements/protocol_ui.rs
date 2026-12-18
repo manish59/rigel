@@ -13,8 +13,9 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputState};
 use rigel_assure::protocol::{
-    Evidence, GitState, ManualResult, PolicyHook, ProtocolOptions, SignOptions, Step, StepResult,
-    VerifyReport, fingerprint, git_state, run_protocol, sign_step, verify,
+    Evidence, GitState, ManualResult, PolicyHook, ProtocolOptions, ReportOptions, ReportOutcome,
+    SignOptions, Step, StepResult, VerifyReport, add_report, fingerprint, git_state, run_protocol,
+    sign_step, verify,
 };
 use rigel_assure::protocol_policy::GovernanceHook;
 use rigel_assure::protocols::Protocols;
@@ -94,6 +95,13 @@ pub(crate) enum VerifyState {
     Done(Box<Result<VerifyReport, String>>),
 }
 
+/// Result of "Export PDF".
+pub(crate) enum PdfState {
+    Idle,
+    Running,
+    Done(Box<Result<ReportOutcome, String>>),
+}
+
 /// The evidence of one run.
 pub(crate) struct EvView {
     pub(crate) dir: PathBuf,
@@ -101,6 +109,8 @@ pub(crate) struct EvView {
     pub(crate) fingerprint: String,
     pub(crate) forms: HashMap<String, StepForm>,
     pub(crate) verify: VerifyState,
+    /// The last "Export PDF".
+    pub(crate) pdf: PdfState,
     /// Sends the project's governance policy refused during the run, one line each.
     pub(crate) denied: Vec<String>,
     setup_open: bool,
@@ -117,6 +127,7 @@ impl EvView {
             fingerprint,
             forms: HashMap::new(),
             verify: VerifyState::Idle,
+            pdf: PdfState::Idle,
             denied: Vec::new(),
             setup_open: false,
             copied: false,
@@ -544,6 +555,57 @@ impl RequirementsView {
         cx.notify();
     }
 
+    /// Add a PDF report (the built-in template) to the evidence on screen, provably (ADR 0045:
+    /// the folder's history keeps the previous state), then open it.
+    pub fn export_pdf(&mut self, cx: &mut Context<Self>) {
+        let Screen::Evidence(v) = &mut self.screen else {
+            return;
+        };
+        if matches!(v.pdf, PdfState::Running) {
+            return;
+        }
+        v.pdf = PdfState::Running;
+        let dir = v.dir.clone();
+        let d = dir.clone();
+        let job = runtime().spawn_blocking(move || {
+            add_report(
+                &d,
+                ReportOptions {
+                    template: None,
+                    pdfa: false,
+                },
+            )
+        });
+        cx.spawn(async move |this, cx| {
+            let res = job
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r)
+                .map_err(|e| plain_error(&e));
+            this.update(cx, |t, cx| {
+                // The screen may show another run by now.
+                if let Screen::Evidence(v) = &mut t.screen
+                    && v.dir == dir
+                {
+                    if let Ok(out) = &res {
+                        // The report is a new file: the folder's fingerprint changed.
+                        v.fingerprint = out.fingerprint.clone();
+                        v.verify = VerifyState::Idle;
+                        v.copied = false;
+                        if let Ok(u) = url::Url::from_file_path(dir.join(&out.output)) {
+                            cx.open_url(u.as_str());
+                        }
+                    }
+                    v.pdf = PdfState::Done(Box::new(res));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Back to the requirements.
     pub(crate) fn close_protocol(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.screen, Screen::Running(_)) {
@@ -899,6 +961,7 @@ impl RequirementsView {
         let dir = v.dir.clone();
         let fp = v.fingerprint.clone();
         let verify_busy = matches!(v.verify, VerifyState::Running);
+        let pdf_busy = matches!(v.pdf, PdfState::Running);
         col = col.child(
             div()
                 .flex()
@@ -949,6 +1012,18 @@ impl RequirementsView {
                                 p,
                             )
                             .on_click(cx.listener(|t, _, _, cx| t.verify_evidence(cx))),
+                        )
+                        .child(
+                            button(
+                                "ev-pdf",
+                                "Export PDF",
+                                Some("file-down"),
+                                BtnKind::Secondary,
+                                BtnSize::Sm,
+                                pdf_busy,
+                                p,
+                            )
+                            .on_click(cx.listener(|t, _, _, cx| t.export_pdf(cx))),
                         ),
                 )
                 .child(
@@ -995,6 +1070,64 @@ impl RequirementsView {
                         .child("Record the fingerprint outside the folder (a ticket or a commit)."),
                 ),
         );
+        match &v.pdf {
+            PdfState::Idle => {}
+            PdfState::Running => {
+                col = col.child(
+                    div()
+                        .text_size(s(font::S))
+                        .text_color(p.c(p.muted))
+                        .child("Writing the PDF report…"),
+                );
+            }
+            PdfState::Done(res) => match res.as_ref() {
+                Err(e) => {
+                    col = col.child(crate::qa::idiv("ev-pdf-err").child(note(
+                        "circle-alert",
+                        p.c(p.err),
+                        format!("Could not write the PDF: {e}"),
+                        p,
+                    )));
+                }
+                Ok(out) => {
+                    let path = v.dir.join(&out.output);
+                    col = col.child(
+                        crate::qa::idiv("ev-pdf-ok")
+                            .flex()
+                            .items_center()
+                            .gap(s(8.))
+                            .child(div().flex_1().min_w_0().child(note(
+                                "circle-check",
+                                p.c(p.ok),
+                                format!(
+                                    "Saved {} in the evidence folder. The fingerprint above \
+                                     changed; record the new one.",
+                                    out.output
+                                ),
+                                p,
+                            )))
+                            .child(
+                                button(
+                                    "ev-pdf-open",
+                                    "Open PDF",
+                                    Some("file-text"),
+                                    BtnKind::Secondary,
+                                    BtnSize::Sm,
+                                    false,
+                                    p,
+                                )
+                                .on_click(cx.listener(
+                                    move |_, _, _, cx| {
+                                        if let Ok(u) = url::Url::from_file_path(&path) {
+                                            cx.open_url(u.as_str());
+                                        }
+                                    },
+                                )),
+                            ),
+                    );
+                }
+            },
+        }
         match &v.verify {
             VerifyState::Idle => {}
             VerifyState::Running => {
@@ -1501,6 +1634,32 @@ impl RequirementsView {
         match &self.screen {
             Screen::Evidence(v) => match &v.verify {
                 VerifyState::Done(r) => Some(matches!(r.as_ref(), Ok(r) if r.ok())),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The fingerprint shown with the evidence on screen.
+    #[cfg(test)]
+    pub fn shown_fingerprint(&self) -> Option<String> {
+        match &self.screen {
+            Screen::Evidence(v) => Some(v.fingerprint.clone()),
+            _ => None,
+        }
+    }
+
+    /// Once "Export PDF" has answered: the file it added, or why it failed.
+    #[cfg(test)]
+    pub fn pdf_result(&self) -> Option<Result<String, String>> {
+        match &self.screen {
+            Screen::Evidence(v) => match &v.pdf {
+                PdfState::Done(r) => Some(
+                    r.as_ref()
+                        .as_ref()
+                        .map(|o| o.output.clone())
+                        .map_err(Clone::clone),
+                ),
                 _ => None,
             },
             _ => None,

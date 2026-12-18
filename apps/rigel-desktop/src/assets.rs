@@ -78,6 +78,7 @@ icons!(
     "layers",
     "layout-dashboard",
     "link",
+    "list-checks",
     "list-tree",
     "loader-circle",
     "lock",

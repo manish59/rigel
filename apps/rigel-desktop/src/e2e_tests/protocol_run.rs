@@ -181,6 +181,32 @@ fn a_protocol_is_run_signed_and_verified(cx: &mut TestAppContext) {
         view.read_with(c, |r, _| r.verified() == Some(true))
     });
 
+    // Export PDF adds report.pdf to the folder through its history, and the folder still
+    // verifies with the new fingerprint.
+    let fp_before = view.read_with(cx, |r, _| r.shown_fingerprint().unwrap());
+    cx.update(|_, a| view.update(a, |r, cx| r.export_pdf(cx)));
+    wait_until(cx, "the PDF", |c| {
+        view.read_with(c, |r, _| r.pdf_result().is_some())
+    });
+    let out = view
+        .read_with(cx, |r, _| r.pdf_result())
+        .unwrap()
+        .expect("the PDF is written");
+    assert_eq!(out, "report.pdf");
+    let dir = view.read_with(cx, |r, _| r.data().runs[0].dir.clone());
+    let pdf = std::fs::read(dir.join(&out)).unwrap();
+    assert!(pdf.starts_with(b"%PDF"));
+    assert_ne!(
+        view.read_with(cx, |r, _| r.shown_fingerprint().unwrap()),
+        fp_before,
+        "the fingerprint on screen follows the folder"
+    );
+    assert_eq!(view.read_with(cx, |r, _| r.verified()), None);
+    cx.update(|_, a| view.update(a, |r, cx| r.verify_evidence(cx)));
+    wait_until(cx, "the verification after the PDF", |c| {
+        view.read_with(c, |r, _| r.verified() == Some(true))
+    });
+
     // Back on the list, and the past run opens again from disk.
     cx.update(|_, a| view.update(a, |r, cx| r.close_protocol(cx)));
     assert!(view.read_with(cx, |r, _| r.shown_evidence().is_none()));

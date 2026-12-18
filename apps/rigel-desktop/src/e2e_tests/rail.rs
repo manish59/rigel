@@ -103,6 +103,7 @@ fn rail_switches_sections_and_the_active_item_collapses(cx: &mut TestAppContext)
         "rail-connections",
         "rail-history",
         "rail-runs",
+        "rail-requirements",
         "rail-load",
         "rail-mocks",
         "rail-more",
@@ -193,7 +194,7 @@ fn rail_switches_sections_and_the_active_item_collapses(cx: &mut TestAppContext)
     assert_eq!(section(&view, cx), (Section::Environments, true));
 }
 
-/// Runs, Load tests and Mocks open their tool windows (a second click closes); More lists
+/// Runs, Requirements, Load tests and Mocks open their tool windows (a second click closes); More lists
 /// the other tools and opens one; Settings opens the Rigel settings.
 #[gpui::test]
 fn rail_opens_tools_and_rigel_settings(cx: &mut TestAppContext) {
@@ -207,6 +208,30 @@ fn rail_opens_tools_and_rigel_settings(cx: &mut TestAppContext) {
     assert_eq!(open(&view, cx), Some(Tool::Runs));
     click(cx, "rail-runs");
     assert_eq!(open(&view, cx), None, "the active tool closes");
+    click(cx, "rail-requirements");
+    assert_eq!(open(&view, cx), Some(Tool::Requirements));
+    click(cx, "rail-requirements");
+    assert_eq!(open(&view, cx), None);
+    // View > Requirements & Traceability dispatches the same toggle.
+    let view_menu = crate::menus()
+        .into_iter()
+        .find(|m| m.name == "View")
+        .expect("View menu");
+    assert!(view_menu.items.iter().any(|i| matches!(
+        i,
+        gpui::MenuItem::Action { name, action, .. }
+            if name.as_ref() == "Requirements & Traceability"
+                && action
+                    .as_any()
+                    .downcast_ref::<crate::actions::ToggleRequirements>()
+                    .is_some()
+    )));
+    cx.update(|w, a| view.update(a, |v, _| w.focus(&v.focus)));
+    cx.dispatch_action(crate::actions::ToggleRequirements);
+    assert_eq!(open(&view, cx), Some(Tool::Requirements));
+    view.update(cx, |v, cx| {
+        v.close_tool(cx);
+    });
     click(cx, "rail-mocks");
     assert_eq!(open(&view, cx), Some(Tool::Mock));
     view.update(cx, |v, cx| {

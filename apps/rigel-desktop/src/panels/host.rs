@@ -1403,7 +1403,7 @@ impl AppView {
                         Tool::NetLog => "rows-2",
                         Tool::ConnEdit => "link",
                         Tool::Services => "cloud",
-                        Tool::Requirements => "shield-check",
+                        Tool::Requirements => "list-checks",
                         _ => "panel-top",
                     },
                     16.0,

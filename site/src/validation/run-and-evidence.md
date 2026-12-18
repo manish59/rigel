@@ -67,6 +67,21 @@ rigel protocol verify .rigel/evidence/<folder>
 prints `OK` and the fingerprint, or every `MISMATCH`, `MISSING`, `EXTRA` and `UNSAFE` file
 and exits 1. The app has a **Verify** button.
 
+## PDF report
+
+In the app, open a run (Requirements screen, **Run protocol** or **Past runs**) and click
+**Export PDF** next to **Verify**. Rigel writes `report.pdf` into the evidence folder and
+opens it. From the command line:
+
+```sh
+rigel protocol report .rigel/evidence/<folder> [--template reports/<name>.typ] [--pdfa]
+```
+
+The PDF is added the way a signed step is: the previous state goes to `history/`, a line goes
+to `log.jsonl`, and `SHA256SUMS` is rewritten. A report never changes a result, but the folder's
+fingerprint changes, so record the new one. Exporting again adds a new file
+(`report-NNN.pdf`); it never replaces one.
+
 ## Where to store the evidence
 
 * **The fingerprint outside the folder.** Write it into the change ticket, a commit message
@@ -76,7 +91,7 @@ and exits 1. The app has a **Verify** button.
 * **The folder in a controlled store**: your quality system, a document management system, or
   a write-once (WORM) bucket. `.rigel/` is not part of the project's git history; do not
   treat the working copy as the archive.
-* Keep `report.html` (print to PDF if your system needs it) next to `evidence.json`, so a
+* Keep `report.html` or `report.pdf` next to `evidence.json`, so a
   reviewer can read the first and a script can check the second.
 
 ## What a reviewer checks

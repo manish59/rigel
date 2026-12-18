@@ -144,6 +144,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Hidden Folders…", ShowHiddenFolders),
                 MenuItem::separator(),
                 MenuItem::action("Runs", ToggleRuns),
+                MenuItem::action("Requirements & Traceability", ToggleRequirements),
                 MenuItem::action("Load Test", ToggleLoad),
                 MenuItem::action("Capture Inbox", ToggleInbox),
                 MenuItem::action("Database", ToggleDatabase),
