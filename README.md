@@ -18,12 +18,12 @@ Electron, no paid edition.
   <img src="docs/desktop-light.png" alt="Rigel desktop app, light theme" width="49%">
 </p>
 
-> **Status: beta.** The latest published release is
-> [0.9.0-beta.5](https://github.com/manish59/rigel/releases/tag/v0.9.0-beta.5)
-> ([release notes](docs/release/0.9.0-beta.5.md)).
+> **Status: release candidate.** The latest published release is
+> [1.0.0-rc.1](https://github.com/manish59/rigel/releases/tag/v1.0.0-rc.1)
+> ([release notes](docs/release/1.0.0-rc.1.md)), the first candidate for 1.0.
 > The desktop app, CLI, importers and protocol clients work
-> and are tested (4,200+ tests on Windows, macOS and Linux, plus click-through UI tests). Expect rough edges and some
-> breaking changes before 1.0; please [report problems](https://github.com/manish59/rigel/issues)
+> and are tested (4,200+ tests on Windows, macOS and Linux, plus click-through UI tests). Only fixes go in before 1.0;
+> please [report problems](https://github.com/manish59/rigel/issues)
 > (the command palette's "Report a problem…" attaches a redacted log).
 
 ## Why Rigel
@@ -91,7 +91,7 @@ This installs the desktop app and the `rigel` CLI for your user: `~/Applications
 `%LOCALAPPDATA%\Programs\Rigel` plus a Start menu entry and your `PATH` on Windows. Every
 download is checked against the release's `SHA256SUMS` first (a mismatch stops the install).
 Files fetched by the script are not quarantined, so the unsigned beta opens without a
-Gatekeeper or SmartScreen prompt. Options: `sh -s -- --version 0.9.0-beta.5`,
+Gatekeeper or SmartScreen prompt. Options: `sh -s -- --version 1.0.0-rc.1`,
 `--channel beta`, `--cli-only`, `--uninstall` (PowerShell: `-Version`, `-Channel`, `-CliOnly`,
 `-Uninstall`; or `RIGEL_VERSION` / `RIGEL_CHANNEL`). Details for Windows:
 [docs/install-windows.md](docs/install-windows.md).

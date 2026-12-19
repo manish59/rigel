@@ -131,7 +131,9 @@ shop/                                ← project = one app = one git repo
 
 - **Released:** v0.9.0-beta.1 (2026-12-04), v0.9.0-beta.2 (2026-12-10), v0.9.0-beta.3
   (2026-12-14, the pre-1.0 security audit; notes `docs/release/0.9.0-beta.3.md`), v0.9.0-beta.4
-  (2026-12-16, crash and scroll fixes; notes `docs/release/0.9.0-beta.4.md`).
+  (2026-12-16, crash and scroll fixes; notes `docs/release/0.9.0-beta.4.md`), v0.9.0-beta.5
+  (2026-12-17; notes `docs/release/0.9.0-beta.5.md`), v1.0.0-rc.1 (2026-12-18, the first 1.0
+  release candidate; notes `docs/release/1.0.0-rc.1.md`).
 - **Before 1.0:** the owner verifies every feature on Windows, macOS and Linux; open audit
   items are tracked in `docs/audits/1.0/STATUS.md`.
 - **Scorecard** (`python3 -I scripts/feature_report.py`): 327 catalogued features, about 79%
