@@ -416,8 +416,11 @@ loads it (`RIGEL_POLICY`, and the project's `.rigel/policy.toml` when
 Its rules are checked before anything is sent (for `run_request` and `send_request`, on the
 one request with its real URL, timeout, proxy, TLS and auth), then on every send, redirect hop
 and OAuth token fetch, with its address rules on the address dialed. A rule that needs
-confirmation refuses: an agent cannot confirm it. Not applied: the policy's `[limits]`
-(response-size and timeout caps; the agent policy's own caps apply instead).
+confirmation refuses: an agent cannot confirm it, and `execution` location rules apply too
+(a policy that allows only `runner:*` refuses agent sends). A request whose own timeout exceeds
+`max_timeout_ms` is refused; not applied are the clamping of the default timeout and the
+response-size ceiling (`max_timeout_ms`, `max_response_bytes`): the agent policy's own caps
+apply instead.
 
 Looked up in `<collection>/.rigel/agent-policy.toml`, the project's
 `<project>/.rigel/agent-policy.toml` (next to its governance `policy.toml`) and

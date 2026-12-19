@@ -327,3 +327,9 @@ require_breaking_change_gate = true
 rules and every decision is made there, so denials carry rule ids such as
 `local/f0.denied_methods.0`. An allow-list entry that is not a valid host pattern
 makes the file invalid, and tool calls that need the policy are refused (it fails closed).
+
+The governance policy described on this page applies to the agent as well, on top of its
+`agent-policy.toml`: every MCP tool that sends or connects (`run`, `run_request`,
+`run_collection`, `send_request`, `test_connection`, `run_protocol`) loads it as `rigel run`
+does and refuses what it refuses, before anything is sent. A `confirm` rule refuses, since an
+agent cannot confirm. See [ai.md](ai.md#guardrails-agent-policytoml) for what is checked when.
