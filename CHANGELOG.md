@@ -6,6 +6,48 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.0-rc.1] - 2026-12-18
+
+The first release candidate for 1.0. From here only fixes go in before 1.0.0.
+
+### Added
+- Desktop: **Requirements** is one click away: a button on the left rail (below Runs), View >
+  Requirements & Traceability in the macOS menu bar, and Cmd/Ctrl+Alt+V. Before, it was only
+  in the project tree's right-click menu and the command palette.
+- Desktop: **Export PDF** on a protocol run's evidence (next to Verify) writes `report.pdf`
+  into the evidence folder through its change history (ADR 0045) and opens it.
+- Desktop: **Agent Activity** panel: a live list of the MCP tool calls agents make, filtered by
+  assistant, decision (allow, deny, confirm), errors and text; Open jumps to the request, Copy
+  gives a secret-masked summary to paste back to the agent.
+- Runs: **cross-service run diff** (status, assertion flips, database/Kafka/Redis/message steps,
+  published evidence, latency regressions) in Run Compare, and **Copy Failure Packet for
+  Agent**: a compact, secret-masked Markdown summary of what failed.
+- CLI: **`rigel record --out <dir>`** runs a local proxy and writes the traffic as a clean,
+  numbered flow of `.req.toml` files: the base URL as `{{base_url}}`, credentials as `{{var}}`
+  placeholders (no secret is written), reused IDs and tokens chained between steps, and
+  starter tests. The proxy hint is printed for sh, PowerShell and cmd.
+- MCP: **tool profiles** (ADR 0049): `rigel mcp --profile core|validation|all`
+  (or `RIGEL_MCP_PROFILE`). `core` (17 tools) keeps an agent's context small; `validation`
+  adds the GxP/SOX tools; `all` has every tool. The desktop Connect button and the install
+  scripts register `--profile all`; an entry on `core` shows "Connected (core tools only)".
+- MCP: **`verify_change`** maps changed files or keywords to the saved requests, SQL, topics
+  and services they touch and runs only those, through the same policy and approval guards.
+- MCP: the server reports itself as `rigel` with Rigel's version; user-level installs for
+  GUI assistants (Cursor, VS Code, Antigravity) use the absolute path of `rigel`.
+- Performance: binary-size and CLI start-up budgets (`scripts/bench-binary.sh --check`,
+  `docs/perf/budgets.toml`).
+
+### Changed
+- MCP: bare `rigel mcp` now serves the `core` profile. A hand-written config that needs the
+  validation tools adds `--profile validation` (or `all`).
+
+### Security
+- MCP: a token URL the governance policy forbids is refused before the agent policy asks you
+  to approve the request (RIGEL-AUDIT-101 follow-up). The policy docs say that the governance
+  policy applies to every agent tool that sends or connects.
+- Run diff and failure packets mask URL credentials, sensitive query parameters, credential
+  headers, tokens and published or credential JSON paths before anything is copied.
+
 ## [0.9.0-beta.5] - 2026-12-17
 
 ### Added
