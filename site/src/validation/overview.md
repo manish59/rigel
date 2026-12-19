@@ -34,7 +34,8 @@ AI assistant --MCP--> requirements.toml + test cases --pull request--> approved 
 
 | File | What it is |
 |---|---|
-| `report.html` | One self-contained page you can print to PDF: verdict, traceability matrix, every step with expected and actual result, deviations |
+| `report.html` | One self-contained page: verdict, traceability matrix, every step with expected and actual result, deviations |
+| `report.pdf` | The same report as a PDF, added on request (**Export PDF** in the app, or `rigel protocol report`) |
 | `evidence.json` | The same facts as data: commit, whether the tree was clean, environment, tester, tool version, steps, deviations |
 | `captures/` | The request and response of every automated step, with secrets masked |
 | `log.jsonl` | Append-only record of every change to the folder (who, when) |
