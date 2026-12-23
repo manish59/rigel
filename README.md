@@ -1,13 +1,13 @@
 # Rigel
 
-**AI agents ship features in 10 minutes. Rigel verifies the whole stack.** One native,
-open-source desktop app and CLI to test an application the way it really runs—HTTP, GraphQL,
-gRPC, WebSocket, databases, Kafka, Redis, message brokers, storage, logs, and traces—in a
-single end-to-end flow. Record live HTTP traffic into chained, best-effort secret-redacted
-flows with `rigel record`, and prove your tests can actually fail with `rigel prove`. Git-native TOML
-collections, Postman-compatible scripts, every auth scheme. No forced login, no telemetry (the
-desktop app's only automatic network call is a daily update check, which you can turn off), no
-Electron, no paid edition.
+**Test your whole backend in one run: API, database, Kafka, email.**
+
+Rigel is a fast, native, open-source desktop app and CLI for end-to-end testing. One test calls
+your API, checks the row it wrote, and waits for the event it published. That covers HTTP,
+GraphQL, gRPC, WebSocket, databases, Kafka, Redis and other brokers, storage, logs and traces.
+AI assistants can write and run the tests too, through the built-in MCP server.
+
+No login, no telemetry, no Electron, no paid edition. Apache-2.0.
 
 [![CI](https://github.com/manish59/rigel/actions/workflows/ci.yml/badge.svg)](https://github.com/manish59/rigel/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
@@ -17,6 +17,44 @@ Electron, no paid edition.
   <img src="docs/desktop-dark.png" alt="Rigel desktop app, dark theme" width="49%">
   <img src="docs/desktop-light.png" alt="Rigel desktop app, light theme" width="49%">
 </p>
+
+**Install in one line** (no Rust, no admin; more options in [Install](#install)):
+
+```sh
+# macOS and Linux
+curl -fsSL https://raw.githubusercontent.com/manish59/rigel/main/scripts/install.sh | sh
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/manish59/rigel/main/scripts/install.ps1 | iex
+```
+
+## One test, the whole stack
+
+Create an order through the API, then check that the database has it and that the app
+announced it on Kafka:
+
+```js
+// pre-request: start listening before the request is sent
+rigel.messages.listen("kafka:order-events");
+
+// tests: run after POST /orders returns
+rigel.test("order is created", () => rigel.response.to.have.status(201));
+const id = rigel.response.json().id;
+
+const row = await rigel.db.one("orders-db", "SELECT status FROM orders WHERE id = $1", [id]);
+rigel.expect(row.status).to.equal("pending");                    // the row was written
+
+await rigel.messages.waitFor({                                    // the event was published
+  source: "kafka:order-events",
+  match: { json: { path: "$.order_id", value: id } },
+});
+```
+
+Database connections are read-only by default, and production connections stay read-only.
+The same test runs in the desktop app, in CI with `rigel run`, and from an AI assistant
+through `rigel mcp`.
 
 > **Status: release candidate.** The latest published release is
 > [1.0.0-rc.1](https://github.com/manish59/rigel/releases/tag/v1.0.0-rc.1)
@@ -153,11 +191,12 @@ every command is in the command palette (Ctrl+K or Ctrl+Shift+P).
 ## Quick start
 
 ```sh
-./target/release/rigel new my-api                 # scaffold a collection
-./target/release/rigel run my-api -e local        # run it
-cargo run -p rigel-desktop --release -- my-api    # open it in the desktop app
-cargo run -p rigel-desktop --release -- --demo    # or try the built-in demo API
+rigel new my-api                 # scaffold a project
+rigel run my-api -e local        # run it
 ```
+
+Then open the `my-api` folder in the desktop app. From a source checkout,
+`cargo run -p rigel-desktop --release -- --demo` opens a built-in offline demo API.
 
 ```
 Rigel · my-api · env: local
