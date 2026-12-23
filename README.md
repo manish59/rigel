@@ -9,6 +9,11 @@ AI assistants can write and run the tests too, through the built-in MCP server.
 
 No login, no telemetry, no Electron, no paid edition. Apache-2.0.
 
+<p align="center">
+  <img src="docs/media/agent-demo.gif" alt="An AI assistant uses rigel mcp to build and run one test across an API, a database and a Kafka topic" width="100%">
+  <br><sub>An AI assistant builds and runs one API → database → Kafka test through <code>rigel mcp</code> (a scripted demo).</sub>
+</p>
+
 [![CI](https://github.com/manish59/rigel/actions/workflows/ci.yml/badge.svg)](https://github.com/manish59/rigel/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![MSRV 1.97](https://img.shields.io/badge/rust-1.97%2B-orange.svg)](Cargo.toml)
