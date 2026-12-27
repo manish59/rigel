@@ -332,6 +332,159 @@ impl DynamoDb {
     }
 }
 
+/// How the attribute is compared in [`find_by_attribute`](DynamoDb::find_by_attribute).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AttrMatch {
+    /// `attribute = value`.
+    #[default]
+    Equals,
+    /// `contains(attribute, value)` (strings; also set members).
+    Contains,
+    /// `begins_with(attribute, value)` (strings).
+    BeginsWith,
+}
+
+/// A bounded search for items by one attribute value, done with `Scan`.
+#[derive(Debug, Clone)]
+pub struct AttrSearch {
+    /// Table name.
+    pub table: String,
+    /// Attribute (top-level name; sent as a placeholder, so any name is safe).
+    pub attribute: String,
+    /// Value to compare: a string, number or boolean in plain JSON.
+    pub value: Value,
+    /// Comparison.
+    pub op: AttrMatch,
+    /// Stop after reading this many items (the cost cap; also capped per page by `page_size`).
+    pub max_scanned: u64,
+    /// Stop after this many Scan requests.
+    pub max_pages: usize,
+    /// Items read per request (`Limit`, applied before the filter).
+    pub page_size: u64,
+}
+
+impl AttrSearch {
+    /// A search with conservative caps (1,000 items read, 10 requests).
+    pub fn new(table: &str, attribute: &str, value: Value) -> Self {
+        Self {
+            table: table.to_owned(),
+            attribute: attribute.to_owned(),
+            value,
+            op: AttrMatch::Equals,
+            max_scanned: 1_000,
+            max_pages: 10,
+            page_size: 100,
+        }
+    }
+}
+
+/// Outcome of [`DynamoDb::find_by_attribute`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AttrSearchResult {
+    /// Matching items (plain JSON), up to the connection's row and byte caps.
+    pub items: Vec<Value>,
+    /// Items DynamoDB read, which is what the request is billed on.
+    pub scanned: u64,
+    /// Scan requests made.
+    pub pages: usize,
+    /// A cap stopped the search before the table ended.
+    pub truncated: bool,
+    /// Where to continue (`start_key` of a later scan), when truncated.
+    pub next_page: Option<Value>,
+}
+
+/// Build the `Scan` request body (DynamoDB JSON) for a search page; pure and validated.
+pub fn attr_scan_request(s: &AttrSearch, limit: u64) -> Result<Map<String, Value>> {
+    if s.table.is_empty() || s.attribute.is_empty() {
+        bail!("a table and an attribute are needed");
+    }
+    let scalar = matches!(
+        s.value,
+        Value::String(_) | Value::Number(_) | Value::Bool(_)
+    );
+    if !scalar {
+        bail!("the value must be a string, number or boolean");
+    }
+    if s.op != AttrMatch::Equals && !s.value.is_string() {
+        bail!("contains and begins_with need a string value");
+    }
+    let filter = match s.op {
+        AttrMatch::Equals => "#a = :v",
+        AttrMatch::Contains => "contains(#a, :v)",
+        AttrMatch::BeginsWith => "begins_with(#a, :v)",
+    };
+    let mut req = Map::new();
+    req.insert("TableName".into(), json!(s.table));
+    req.insert("FilterExpression".into(), json!(filter));
+    req.insert(
+        "ExpressionAttributeNames".into(),
+        json!({"#a": s.attribute}),
+    );
+    req.insert(
+        "ExpressionAttributeValues".into(),
+        json!({":v": to_dynamo(&s.value)?}),
+    );
+    req.insert("Limit".into(), json!(limit));
+    Ok(req)
+}
+
+impl DynamoDb {
+    /// Find items whose `attribute` matches a value, by scanning the table.
+    ///
+    /// **Cost warning.** DynamoDB has no way to look up a non-key attribute: this runs
+    /// `Scan`, which reads items one page at a time and applies the filter *after* reading,
+    /// so read capacity is consumed (and billed) for every item read, matching or not. On a
+    /// large table, prefer a query on a key or index. The search is bounded by
+    /// `max_scanned`, `max_pages` and the connection's row and byte caps, and reports
+    /// `scanned` so the cost is visible. Read-only: allowed on read-only connections.
+    pub async fn find_by_attribute(&self, s: &AttrSearch) -> Result<AttrSearchResult> {
+        let mut out = AttrSearchResult::default();
+        let mut col = Collector::new(self.limits);
+        let mut next: Option<Value> = None;
+        loop {
+            let budget = s.max_scanned.saturating_sub(out.scanned);
+            if budget == 0 || out.pages >= s.max_pages.max(1) {
+                out.truncated = next.is_some();
+                break;
+            }
+            let mut req = attr_scan_request(s, budget.min(s.page_size.max(1)))?;
+            if let Some(k) = &next {
+                req.insert("ExclusiveStartKey".into(), k.clone());
+            }
+            let resp = self.call("Scan", &Value::Object(req)).await?;
+            out.pages += 1;
+            out.scanned += resp["ScannedCount"].as_u64().unwrap_or(0);
+            if let Some(items) = resp["Items"].as_array() {
+                for it in items {
+                    let row = Value::Object(from_dynamo_map(
+                        it.as_object().context("item must be an object")?,
+                    )?);
+                    if !col.push(row) {
+                        break;
+                    }
+                }
+            }
+            next = resp
+                .get("LastEvaluatedKey")
+                .filter(|k| !k.is_null())
+                .cloned();
+            if next.is_none() {
+                break;
+            }
+            if col.truncated {
+                out.truncated = true;
+                break;
+            }
+        }
+        if let Some(Value::Object(k)) = &next {
+            out.next_page = Some(Value::Object(from_dynamo_map(k)?));
+            out.truncated = true;
+        }
+        out.items = col.finish(0, Instant::now()).rows;
+        Ok(out)
+    }
+}
+
 impl Engine for DynamoDb {
     async fn query(&self, q: &Query) -> Result<ResultSet> {
         let op = q.op.to_ascii_lowercase();
@@ -576,6 +729,82 @@ mod tests {
             },
         })
         .unwrap()
+    }
+
+    #[test]
+    fn attribute_scan_request_is_a_parameterised_filter() {
+        let mut s = AttrSearch::new("T", "weird name", json!("x"));
+        let r = attr_scan_request(&s, 50).unwrap();
+        assert_eq!(r["FilterExpression"], "#a = :v");
+        assert_eq!(r["ExpressionAttributeNames"]["#a"], "weird name");
+        assert_eq!(r["ExpressionAttributeValues"][":v"], json!({"S": "x"}));
+        assert_eq!(r["Limit"], 50);
+        s.op = AttrMatch::BeginsWith;
+        assert_eq!(
+            attr_scan_request(&s, 1).unwrap()["FilterExpression"],
+            "begins_with(#a, :v)"
+        );
+        s.value = json!(5);
+        assert!(attr_scan_request(&s, 1).is_err());
+        s.op = AttrMatch::Equals;
+        assert_eq!(
+            attr_scan_request(&s, 1).unwrap()["ExpressionAttributeValues"][":v"],
+            json!({"N": "5"})
+        );
+        s.value = json!({"a": 1});
+        assert!(attr_scan_request(&s, 1).is_err());
+        assert!(attr_scan_request(&AttrSearch::new("", "a", json!("x")), 1).is_err());
+    }
+
+    #[tokio::test]
+    async fn find_by_attribute_pages_within_the_scan_budget() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(header("x-amz-target", "DynamoDB_20120810.Scan"))
+            .respond_with(Verified(|b| {
+                assert_eq!(b["FilterExpression"], "#a = :v");
+                if b.get("ExclusiveStartKey").is_none() {
+                    assert_eq!(b["Limit"], json!(2));
+                    json!({"Items": [{"id": {"S": "1"}}], "ScannedCount": 2,
+                        "LastEvaluatedKey": {"id": {"S": "9"}}})
+                } else {
+                    json!({"Items": [{"id": {"S": "3"}}], "ScannedCount": 2,
+                        "LastEvaluatedKey": {"id": {"S": "10"}}})
+                }
+            }))
+            .mount(&server)
+            .await;
+        // Read-only connection: a scan is a read.
+        let d = driver(&server, true, 100);
+        let mut s = AttrSearch::new("T", "email", json!("a@x.io"));
+        s.page_size = 2;
+        s.max_scanned = 4;
+        let r = d.find_by_attribute(&s).await.unwrap();
+        assert_eq!(r.items, [json!({"id": "1"}), json!({"id": "3"})]);
+        assert_eq!((r.scanned, r.pages), (4, 2));
+        assert!(r.truncated);
+        assert_eq!(r.next_page, Some(json!({"id": "10"})));
+
+        s.max_scanned = 1000;
+        s.max_pages = 1;
+        let r = d.find_by_attribute(&s).await.unwrap();
+        assert_eq!((r.pages, r.truncated), (1, true));
+    }
+
+    #[tokio::test]
+    async fn find_by_attribute_finishes_when_the_table_ends() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(Verified(|_| json!({"Items": [], "ScannedCount": 7})))
+            .mount(&server)
+            .await;
+        let d = driver(&server, true, 100);
+        let r = d
+            .find_by_attribute(&AttrSearch::new("T", "a", json!(true)))
+            .await
+            .unwrap();
+        assert!(r.items.is_empty() && !r.truncated && r.next_page.is_none());
+        assert_eq!(r.scanned, 7);
     }
 
     #[test]

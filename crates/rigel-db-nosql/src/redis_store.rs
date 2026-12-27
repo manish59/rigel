@@ -259,6 +259,229 @@ impl RedisStore {
     }
 }
 
+/// Hard ceiling on keys one search may return, whatever the caller asks.
+pub const MAX_SEARCH_KEYS: usize = 10_000;
+/// Longest SCAN `MATCH` pattern accepted.
+pub const MAX_PATTERN_CHARS: usize = 512;
+/// Most slow-log entries one read returns.
+pub const MAX_SLOWLOG_ENTRIES: usize = 128;
+
+/// A bounded key search (`SCAN MATCH`); never `KEYS`, which blocks the server.
+#[derive(Debug, Clone)]
+pub struct KeySearch {
+    /// Glob pattern (`user:*`); empty means every key.
+    pub pattern: String,
+    /// Only keys of this type (`string`, `hash`, ...); needs Redis 6 or later.
+    pub key_type: Option<String>,
+    /// Stop after this many keys (also capped by [`MAX_SEARCH_KEYS`] and the connection's row cap).
+    pub max_keys: usize,
+    /// Stop after this many SCAN calls: a rare pattern walks the whole keyspace, so this
+    /// bounds the work the server does for one search.
+    pub max_pages: usize,
+    /// `COUNT` hint per SCAN call.
+    pub count: usize,
+}
+
+impl Default for KeySearch {
+    fn default() -> Self {
+        Self {
+            pattern: String::new(),
+            key_type: None,
+            max_keys: 200,
+            max_pages: 100,
+            count: 500,
+        }
+    }
+}
+
+/// Keys found by a search.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeyScan {
+    /// Distinct keys, in scan order.
+    pub keys: Vec<String>,
+    /// A cap stopped the scan before the keyspace was exhausted.
+    pub truncated: bool,
+    /// SCAN calls made.
+    pub pages: usize,
+}
+
+/// Expiry of a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ttl {
+    /// The key exists and never expires.
+    Persistent,
+    /// The key does not exist (or expired meanwhile).
+    Missing,
+    /// Milliseconds left.
+    Millis(u64),
+}
+
+/// A key and its expiry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyTtl {
+    /// Key name.
+    pub key: String,
+    /// Expiry.
+    pub ttl: Ttl,
+}
+
+/// One slow-log entry, with sensitive arguments removed (see [`redact_argv`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlowlogEntry {
+    /// Entry id.
+    pub id: i64,
+    /// Unix time the command started, in seconds.
+    pub started_at: i64,
+    /// Execution time in microseconds.
+    pub micros: i64,
+    /// The command, redacted.
+    pub command: Vec<String>,
+    /// Client address, when the server reports one.
+    pub client: Option<String>,
+}
+
+/// Commands whose arguments are credentials; everything after the name is hidden.
+const SECRET_COMMANDS: &[&str] = &["AUTH", "HELLO", "MIGRATE", "CONFIG", "ACL"];
+
+/// Reduce a logged command to its name and first argument (usually the key); other
+/// arguments, which are often values, become a count. Credential commands lose all arguments.
+pub fn redact_argv(argv: &[String]) -> Vec<String> {
+    let clip = |s: &str| -> String {
+        if s.chars().count() > 128 {
+            let head: String = s.chars().take(128).collect();
+            format!("{head}...")
+        } else {
+            s.to_owned()
+        }
+    };
+    let Some(name) = argv.first() else {
+        return Vec::new();
+    };
+    let mut out = vec![clip(name)];
+    if argv.len() == 1 {
+        return out;
+    }
+    if SECRET_COMMANDS.contains(&name.to_ascii_uppercase().as_str()) {
+        out.push("***".into());
+        return out;
+    }
+    out.push(clip(&argv[1]));
+    if argv.len() > 2 {
+        out.push(format!("(+{} more)", argv.len() - 2));
+    }
+    out
+}
+
+/// Parse a `SLOWLOG GET` reply into redacted entries; malformed entries are skipped.
+pub fn parse_slowlog(reply: &Value) -> Vec<SlowlogEntry> {
+    let Some(entries) = reply.as_array() else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter_map(|e| {
+            let f = e.as_array()?;
+            let argv: Vec<String> = f
+                .get(3)?
+                .as_array()?
+                .iter()
+                .map(|a| a.as_str().unwrap_or_default().to_owned())
+                .collect();
+            Some(SlowlogEntry {
+                id: f.first()?.as_i64()?,
+                started_at: f.get(1)?.as_i64()?,
+                micros: f.get(2)?.as_i64()?,
+                command: redact_argv(&argv),
+                client: f
+                    .get(4)
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+            })
+        })
+        .collect()
+}
+
+/// Order keys by time left (soonest first), then persistent keys, then missing ones.
+pub fn sort_by_expiry(items: &mut [KeyTtl]) {
+    items.sort_by_key(|k| match k.ttl {
+        Ttl::Millis(ms) => (0, ms),
+        Ttl::Persistent => (1, 0),
+        Ttl::Missing => (2, 0),
+    });
+}
+
+impl RedisStore {
+    /// Find keys matching `search.pattern` with `SCAN`, within the search's caps. Read-only
+    /// whatever the connection's write setting.
+    pub async fn search_keys(&self, search: &KeySearch) -> Result<KeyScan> {
+        if search.pattern.chars().count() > MAX_PATTERN_CHARS {
+            bail!("the key pattern is longer than {MAX_PATTERN_CHARS} characters");
+        }
+        let pattern = Some(search.pattern.as_str()).filter(|p| !p.is_empty() && *p != "*");
+        let cap = search
+            .max_keys
+            .min(MAX_SEARCH_KEYS)
+            .min(self.limits.max_rows)
+            .max(1);
+        let count = search.count.clamp(1, 1000);
+        let mut seen = std::collections::HashSet::new();
+        let mut out = KeyScan::default();
+        let mut cursor = "0".to_owned();
+        loop {
+            if out.pages >= search.max_pages.max(1) {
+                out.truncated = true;
+                break;
+            }
+            let (next, keys) = self
+                .scan_page(&cursor, pattern, count, search.key_type.as_deref())
+                .await?;
+            out.pages += 1;
+            for k in keys {
+                if seen.insert(k.clone()) {
+                    if out.keys.len() >= cap {
+                        out.truncated = true;
+                        return Ok(out);
+                    }
+                    out.keys.push(k);
+                }
+            }
+            if next == "0" {
+                break;
+            }
+            cursor = next;
+        }
+        Ok(out)
+    }
+
+    /// Keys matching the search and their remaining time to live (`PTTL`), soonest expiry
+    /// first. One extra command per key, so keep `max_keys` modest.
+    pub async fn key_ttls(&self, search: &KeySearch) -> Result<(Vec<KeyTtl>, bool)> {
+        let found = self.search_keys(search).await?;
+        let mut out = Vec::with_capacity(found.keys.len());
+        for key in found.keys {
+            let v = self.cmd(&["PTTL".into(), key.clone()]).await?;
+            let ttl = match v.as_i64() {
+                Some(-1) => Ttl::Persistent,
+                Some(n) if n >= 0 => Ttl::Millis(n as u64),
+                _ => Ttl::Missing,
+            };
+            out.push(KeyTtl { key, ttl });
+        }
+        sort_by_expiry(&mut out);
+        Ok((out, found.truncated))
+    }
+
+    /// The latest `count` slow-log entries (newest first), arguments redacted.
+    pub async fn slowlog(&self, count: usize) -> Result<Vec<SlowlogEntry>> {
+        let n = count.clamp(1, MAX_SLOWLOG_ENTRIES);
+        let v = self
+            .cmd(&["SLOWLOG".into(), "GET".into(), n.to_string()])
+            .await?;
+        Ok(parse_slowlog(&v))
+    }
+}
+
 impl Engine for RedisStore {
     async fn query(&self, q: &Query) -> Result<ResultSet> {
         authorize(&q.op, self.read_only)?;
@@ -373,6 +596,17 @@ mod tests {
                                 )
                             }
                             "TTL" => ":-1\r\n".into(),
+                            "PTTL" if cmd[1] == "k1" => ":-1\r\n".into(),
+                            "PTTL" if cmd[1] == "k2" => ":-2\r\n".into(),
+                            "PTTL" => ":4500\r\n".into(),
+                            "SLOWLOG" => format!(
+                                "*1\r\n*6\r\n:14\r\n:1700000000\r\n:20000\r\n*3\r\n{}{}{}{}{}",
+                                bulk("SET"),
+                                bulk("k1"),
+                                bulk("hunter2"),
+                                bulk("127.0.0.1:5000"),
+                                bulk("")
+                            ),
                             "TYPE" => "+string\r\n".into(),
                             "SET" => "+OK\r\n".into(),
                             "DEL" => ":1\r\n".into(),
@@ -494,5 +728,126 @@ mod tests {
         let q = Query::new("hget", Some("h")).with_args(json!(["f", 3]));
         assert_eq!(argv(&q).unwrap(), ["HGET", "h", "f", "3"]);
         assert!(argv(&Query::new("x", None).with_args(json!({"a": 1}))).is_err());
+    }
+
+    #[tokio::test]
+    async fn search_follows_scan_dedupes_and_caps() {
+        let (s, log) = store(true, 100).await;
+        let r = s
+            .search_keys(&KeySearch {
+                pattern: "k*".into(),
+                key_type: Some("string".into()),
+                ..KeySearch::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(r.keys, ["k1", "k2", "k3"]);
+        assert!(!r.truncated);
+        assert_eq!(r.pages, 2);
+        let first = log
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|c| c[0] == "SCAN")
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            first,
+            ["SCAN", "0", "MATCH", "k*", "COUNT", "500", "TYPE", "string"]
+        );
+
+        let r = s
+            .search_keys(&KeySearch {
+                max_pages: 1,
+                ..KeySearch::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!((r.keys.len(), r.truncated, r.pages), (2, true, 1));
+
+        let r = s
+            .search_keys(&KeySearch {
+                max_keys: 2,
+                ..KeySearch::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!((r.keys.len(), r.truncated), (2, true));
+        let too_long = KeySearch {
+            pattern: "x".repeat(MAX_PATTERN_CHARS + 1),
+            ..KeySearch::default()
+        };
+        assert!(s.search_keys(&too_long).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn ttl_listing_sorts_soonest_first_and_never_writes() {
+        let (s, log) = store(true, 100).await;
+        let (items, truncated) = s.key_ttls(&KeySearch::default()).await.unwrap();
+        assert!(!truncated);
+        let got: Vec<_> = items.iter().map(|k| (k.key.as_str(), k.ttl)).collect();
+        assert_eq!(
+            got,
+            [
+                ("k3", Ttl::Millis(4500)),
+                ("k1", Ttl::Persistent),
+                ("k2", Ttl::Missing)
+            ]
+        );
+        assert!(
+            log.lock()
+                .unwrap()
+                .iter()
+                .all(|c| matches!(c[0].as_str(), "SCAN" | "PTTL" | "CLIENT" | "HELLO"))
+        );
+    }
+
+    #[tokio::test]
+    async fn slowlog_is_read_and_redacted() {
+        let (s, log) = store(true, 100).await;
+        let e = s.slowlog(10).await.unwrap();
+        assert_eq!(e.len(), 1);
+        assert_eq!((e[0].id, e[0].micros), (14, 20000));
+        assert_eq!(e[0].command, ["SET", "k1", "(+1 more)"]);
+        assert_eq!(e[0].client.as_deref(), Some("127.0.0.1:5000"));
+        assert!(!format!("{e:?}").contains("hunter2"));
+        assert!(
+            log.lock()
+                .unwrap()
+                .iter()
+                .any(|c| c == &["SLOWLOG", "GET", "10"])
+        );
+    }
+
+    #[test]
+    fn redaction_hides_values_and_credentials() {
+        let v = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(redact_argv(&v(&["auth", "pw"])), ["auth", "***"]);
+        assert_eq!(redact_argv(&v(&["GET", "k"])), ["GET", "k"]);
+        assert_eq!(redact_argv(&v(&["PING"])), ["PING"]);
+        assert_eq!(
+            redact_argv(&v(&["HSET", "h", "f", "secret"])),
+            ["HSET", "h", "(+2 more)"]
+        );
+        assert!(redact_argv(&[]).is_empty());
+        assert!(parse_slowlog(&json!("nope")).is_empty());
+        assert!(parse_slowlog(&json!([[1, 2]])).is_empty());
+    }
+
+    #[test]
+    fn expiry_order() {
+        let k = |key: &str, ttl| KeyTtl {
+            key: key.into(),
+            ttl,
+        };
+        let mut v = vec![
+            k("a", Ttl::Missing),
+            k("b", Ttl::Millis(9)),
+            k("c", Ttl::Persistent),
+            k("d", Ttl::Millis(2)),
+        ];
+        sort_by_expiry(&mut v);
+        let order: Vec<_> = v.iter().map(|k| k.key.as_str()).collect();
+        assert_eq!(order, ["d", "b", "c", "a"]);
     }
 }
