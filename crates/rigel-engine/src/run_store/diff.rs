@@ -161,6 +161,48 @@ impl IgnorePath {
     fn matches(&self, path: &[Seg]) -> bool {
         match_toks(&self.0, path)
     }
+
+    /// Every node of `root` this path selects (read-only JSONPath evaluation).
+    pub fn select<'a>(&self, root: &'a Value) -> Vec<&'a Value> {
+        let mut cur = vec![root];
+        for tok in &self.0 {
+            let mut next = Vec::new();
+            for v in cur {
+                match tok {
+                    Tok::Child(sel) => children(v, sel, &mut next),
+                    Tok::Descend(sel) => descend(v, sel, &mut next, 0),
+                }
+            }
+            cur = next;
+            if cur.len() > 10_000 {
+                cur.truncate(10_000);
+            }
+        }
+        cur
+    }
+}
+
+fn children<'a>(v: &'a Value, sel: &Sel, out: &mut Vec<&'a Value>) {
+    match (v, sel) {
+        (Value::Object(m), Sel::Key(k)) => out.extend(m.get(k)),
+        (Value::Object(m), Sel::Any) => out.extend(m.values()),
+        (Value::Array(a), Sel::Index(i)) => out.extend(a.get(*i)),
+        (Value::Array(a), Sel::Any) => out.extend(a.iter()),
+        _ => {}
+    }
+}
+
+/// Apply `sel` to `v` and every node below it (depth-bounded).
+fn descend<'a>(v: &'a Value, sel: &Sel, out: &mut Vec<&'a Value>, depth: usize) {
+    if depth > 64 {
+        return;
+    }
+    children(v, sel, out);
+    match v {
+        Value::Object(m) => m.values().for_each(|c| descend(c, sel, out, depth + 1)),
+        Value::Array(a) => a.iter().for_each(|c| descend(c, sel, out, depth + 1)),
+        _ => {}
+    }
 }
 
 fn find_bracket_end(s: &str, open: usize) -> Option<usize> {
