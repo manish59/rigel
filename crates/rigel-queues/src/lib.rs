@@ -6,6 +6,8 @@
 pub mod aws;
 pub mod pubsub;
 pub mod redis_client;
+pub mod redrive;
+pub mod search;
 pub mod servicebus;
 pub mod sns;
 pub mod sqs;
