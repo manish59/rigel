@@ -478,6 +478,54 @@ impl KafkaClient {
         Ok(info)
     }
 
+    /// Every non-sensitive config entry of a topic with its source, without reading partitions.
+    pub async fn topic_configs(
+        &self,
+        topic: &str,
+    ) -> Result<Vec<crate::insight::TopicConfigEntry>> {
+        let admin = self.admin()?;
+        let res = admin
+            .describe_configs(
+                &[ResourceSpecifier::Topic(topic)],
+                &AdminOptions::new().request_timeout(Some(META_TIMEOUT)),
+            )
+            .await;
+        drop_blocking(admin).await;
+        let res = res.context("describing topic configs")?;
+        match res.into_iter().next() {
+            Some(Ok(r)) => {
+                let mut out: Vec<_> = r
+                    .entries
+                    .into_iter()
+                    .filter(|e| !e.is_sensitive)
+                    .filter_map(|e| {
+                        Some(crate::insight::TopicConfigEntry {
+                            source: crate::insight::source_label(&format!("{:?}", e.source)),
+                            value: e.value?,
+                            name: e.name,
+                            is_default: e.is_default,
+                            read_only: e.is_read_only,
+                        })
+                    })
+                    .collect();
+                out.sort_by(|a, b| a.name.cmp(&b.name));
+                Ok(out)
+            }
+            _ => Err(crate::insight::no_config(topic)),
+        }
+    }
+
+    /// Retention and cleanup settings of a topic.
+    pub async fn topic_retention(&self, topic: &str) -> Result<crate::insight::Retention> {
+        let map: BTreeMap<String, String> = self
+            .topic_configs(topic)
+            .await?
+            .into_iter()
+            .map(|e| (e.name, e.value))
+            .collect();
+        Ok(crate::insight::Retention::from_configs(&map))
+    }
+
     fn admin(&self) -> Result<AdminClient<KafkaCtx>> {
         let admin: AdminClient<KafkaCtx> = self
             .cfg

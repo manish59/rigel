@@ -3,6 +3,7 @@
 
 pub mod config;
 pub mod filter;
+pub mod insight;
 pub mod kafka;
 pub mod localhost;
 pub mod msk_iam;
