@@ -12,6 +12,9 @@
 pub mod classify;
 pub mod config;
 pub mod core;
+pub mod diff;
+pub mod explain;
+pub mod find;
 pub mod mssql;
 pub mod mysql;
 pub mod postgres;
@@ -37,6 +40,9 @@ pub use core::{
     Column, DbConnection, DbDriver, DbError, DbResult, DbValue, QueryOptions, QueryResult,
     RowStream, SchemaInfo,
 };
+pub use diff::{CellChange, ChangedRow, ResultDiff, diff_results};
+pub use explain::{PlanFormat, QueryPlan, explain};
+pub use find::{FindHit, FindOptions, FindReport, MatchMode, find_value};
 pub use registry::Registry;
 pub use script::{OnError, ScriptOptions, StatementOutcome, StatementStatus, run_script};
 pub use session::{ConfirmHook, Database, WritePolicy, WriteRequest, confirm_write};

@@ -106,6 +106,11 @@ impl Database {
         self.defaults
     }
 
+    /// The SQL dialect of this connection.
+    pub fn dialect(&self) -> Dialect {
+        self.dialect
+    }
+
     /// The raw connection (bypasses the write guard; for schema browsing and plugins).
     pub fn raw(&self) -> &Arc<dyn DbConnection> {
         &self.conn
