@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use lapin::options::{
-    BasicAckOptions, BasicConsumeOptions, BasicPublishOptions, BasicQosOptions,
-    ConfirmSelectOptions, ExchangeDeclareOptions, QueueBindOptions, QueueDeclareOptions,
+    BasicAckOptions, BasicConsumeOptions, BasicGetOptions, BasicNackOptions, BasicPublishOptions,
+    BasicQosOptions, ConfirmSelectOptions, ExchangeDeclareOptions, QueueBindOptions,
+    QueueDeclareOptions,
 };
 use lapin::protocol::BasicProperties;
 use lapin::tcp::{OwnedIdentity, OwnedTLSConfig};
@@ -545,6 +546,85 @@ impl AmqpClient {
     pub async fn close(self) {
         let _ = self.channel.close(200, "bye".into()).await;
         let _ = self.conn.close(200, "bye".into()).await;
+    }
+}
+
+/// Most messages one [`AmqpClient::peek_get`] reads.
+pub const MAX_PEEK: u32 = 100;
+
+/// Depth and consumer count of a queue, from a passive declare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct QueueStatus {
+    /// Messages ready for delivery.
+    pub messages: u32,
+    /// Active consumers.
+    pub consumers: u32,
+}
+
+impl AmqpClient {
+    /// Queue depth and consumer count via a passive declare: never creates or changes
+    /// the queue. A missing queue is an error (and the broker closes the channel).
+    pub async fn queue_status(&self, name: &str) -> Result<QueueStatus> {
+        let q = self
+            .channel
+            .queue_declare(
+                name.into(),
+                QueueDeclareOptions {
+                    passive: true,
+                    ..Default::default()
+                },
+                FieldTable::default(),
+            )
+            .await
+            .map_err(transport)?;
+        Ok(QueueStatus {
+            messages: q.message_count(),
+            consumers: q.consumer_count(),
+        })
+    }
+
+    /// Look at up to `max` messages (at most [`MAX_PEEK`]) with `basic.get`, then requeue
+    /// all of them with `basic.nack`. Nothing is removed, but the broker marks them
+    /// `redelivered`, and requeued messages may change position in the queue.
+    pub async fn peek_get(&self, queue: &str, max: u32) -> Result<Vec<Received>> {
+        let max = max.clamp(1, MAX_PEEK);
+        let mut held = Vec::new();
+        let mut failure = None;
+        while held.len() < max as usize {
+            match self
+                .channel
+                .basic_get(queue.into(), BasicGetOptions { no_ack: false })
+                .await
+            {
+                Ok(Some(m)) => held.push(m.delivery),
+                Ok(None) => break,
+                Err(e) => {
+                    failure = Some(transport(e));
+                    break;
+                }
+            }
+        }
+        let out: Vec<Received> = held.iter().map(convert).collect();
+        let mut requeue_failed = 0usize;
+        for d in &held {
+            let nack = BasicNackOptions {
+                multiple: false,
+                requeue: true,
+            };
+            if d.nack(nack).await.is_err() {
+                requeue_failed += 1;
+            }
+        }
+        if requeue_failed > 0 {
+            // They return to the queue when the channel closes anyway.
+            return Err(MessagingError::Transport(format!(
+                "could not requeue {requeue_failed} peeked message(s); the broker restores them when the connection closes"
+            )));
+        }
+        match failure {
+            Some(e) if out.is_empty() => Err(e),
+            _ => Ok(out),
+        }
     }
 }
 

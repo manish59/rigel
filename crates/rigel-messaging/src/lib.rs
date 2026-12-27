@@ -6,12 +6,15 @@
 
 pub mod amqp;
 pub mod buffer;
+pub mod management;
 pub mod model;
 pub mod mqtt;
 pub mod nats;
 pub mod payload;
+pub mod search;
 pub mod smtp;
 pub mod tls;
+pub mod wildcard;
 
 pub use buffer::MessageBuffer;
 pub use payload::{PayloadFormat, Received};
