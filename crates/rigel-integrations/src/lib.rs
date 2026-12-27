@@ -12,8 +12,11 @@
 pub mod browser;
 pub mod cdp;
 pub mod config;
+pub mod correlate;
 pub mod hub;
+pub mod objects;
 pub mod observability;
+pub mod preview;
 pub mod storage;
 
 pub use hub::{Integrations, Settings};

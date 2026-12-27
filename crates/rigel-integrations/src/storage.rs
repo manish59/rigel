@@ -290,6 +290,13 @@ impl S3 {
                 {
                     q.push(("prefix", p.to_owned()));
                 }
+                if let Some(after) = arg
+                    .get("start_after")
+                    .and_then(Value::as_str)
+                    .filter(|p| !p.is_empty())
+                {
+                    q.push(("start-after", after.to_owned()));
+                }
                 q.sort_by(|a, b| a.0.cmp(b.0));
                 let res = self
                     .send(
