@@ -127,11 +127,36 @@ fn placeholder(dialect: Dialect) -> &'static str {
     }
 }
 
-fn text_cast(dialect: Dialect, col: &str) -> String {
-    let c = quote_ident(dialect, col);
+/// Character types the server compares with a string as they are.
+const PLAIN_TEXT_TOKENS: &[&str] = &[
+    "char",
+    "varchar",
+    "nvarchar",
+    "nchar",
+    "text",
+    "tinytext",
+    "mediumtext",
+    "longtext",
+    "clob",
+    "character",
+    "citext",
+];
+
+/// The column as text. Character columns stay bare, so an index on them can serve the probe.
+fn text_of(dialect: Dialect, col: &ColumnInfo) -> String {
+    let c = quote_ident(dialect, &col.name);
+    let lower = col.data_type.to_ascii_lowercase();
+    let base = lower
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .find(|t| !t.is_empty())
+        .unwrap_or("");
+    let legacy = dialect == Dialect::MsSql && base == "text";
+    if PLAIN_TEXT_TOKENS.contains(&base) && !lower.contains('[') && !legacy {
+        return c;
+    }
     match dialect {
         Dialect::MySql => format!("CAST({c} AS CHAR)"),
-        Dialect::MsSql => format!("CAST({c} AS NVARCHAR(4000))"),
+        Dialect::MsSql => format!("CAST({c} AS NVARCHAR(MAX))"),
         _ => format!("CAST({c} AS TEXT)"),
     }
 }
@@ -218,7 +243,7 @@ fn probe_sql(
     dialect: Dialect,
     schema: &str,
     table: &str,
-    col: &str,
+    col: &ColumnInfo,
     mode: MatchMode,
     cap: u32,
 ) -> String {
@@ -231,7 +256,7 @@ fn probe_sql(
             quote_ident(dialect, table)
         )
     };
-    let cast = text_cast(dialect, col);
+    let cast = text_of(dialect, col);
     let ph = placeholder(dialect);
     let cond = match mode {
         MatchMode::Exact => format!("{cast} = {ph}"),
@@ -316,7 +341,7 @@ fn probe_for(
             dialect,
             schema,
             &t.name,
-            &c.name,
+            c,
             opts.mode,
             opts.max_matches_per_column.max(1),
         ),
@@ -328,6 +353,7 @@ fn probe_for(
 ///
 /// Read-only (only `SELECT COUNT(*)` probes) but potentially slow: see the module docs.
 pub async fn find_value(db: &Database, needle: &str, opts: &FindOptions) -> DbResult<FindReport> {
+    let started = Instant::now();
     let schema = db.schema().await?;
     let (probes, skipped, cap_hit) = plan_probes(db.dialect(), &schema, needle, opts)?;
     let mut report = FindReport {
@@ -335,17 +361,25 @@ pub async fn find_value(db: &Database, needle: &str, opts: &FindOptions) -> DbRe
         truncated: cap_hit,
         ..FindReport::default()
     };
-    let started = Instant::now();
     let cap = u64::from(opts.max_matches_per_column.max(1));
     let mut q = opts.query.unwrap_or_else(|| db.defaults());
     q.max_rows = 1;
     for p in probes {
-        if started.elapsed() >= opts.total_timeout {
+        let left = opts.total_timeout.saturating_sub(started.elapsed());
+        if left.is_zero() {
             report.truncated = true;
             break;
         }
+        // The last probe may not run past the total budget.
+        let limits = QueryOptions {
+            timeout: q.timeout.min(left),
+            ..q
+        };
         report.columns_searched += 1;
-        match db.query(&p.sql, &[DbValue::Text(p.param)], Some(q)).await {
+        match db
+            .query(&p.sql, &[DbValue::Text(p.param)], Some(limits))
+            .await
+        {
             Ok(r) => {
                 let n = r
                     .rows
@@ -364,6 +398,11 @@ pub async fn find_value(db: &Database, needle: &str, opts: &FindOptions) -> DbRe
                     });
                 }
             }
+            // Cut off by the total budget, not by the column's own limit.
+            Err(DbError::Timeout(_)) if left < q.timeout => {
+                report.truncated = true;
+                break;
+            }
             Err(_) => report.columns_failed += 1,
         }
     }
@@ -374,7 +413,7 @@ pub async fn find_value(db: &Database, needle: &str, opts: &FindOptions) -> DbRe
 mod tests {
     use super::*;
     use crate::config::ConnectionSpec;
-    use crate::core::{IndexInfo, SchemaNode};
+    use crate::core::{BoxFuture, DbConnection, IndexInfo, RowStream, SchemaNode};
     use crate::registry::Registry;
     use crate::session::WritePolicy;
 
@@ -455,7 +494,7 @@ mod tests {
     #[test]
     fn sql_is_parameterised_and_quoted_per_dialect() {
         let o = FindOptions::default();
-        let sql = |d| probe_sql(d, "s", "t\"x", "c", MatchMode::Exact, 5);
+        let sql = |d| probe_sql(d, "s", "t\"x", &col("c", "int"), MatchMode::Exact, 5);
         assert_eq!(
             sql(Dialect::Postgres),
             "SELECT COUNT(*) FROM (SELECT 1 AS x FROM \"s\".\"t\"\"x\" WHERE CAST(\"c\" AS TEXT) = $1 LIMIT 5) AS q"
@@ -464,13 +503,36 @@ mod tests {
         assert!(sql(Dialect::MySql).contains("CAST(\u{60}c\u{60} AS CHAR) = ?"));
         assert!(sql(Dialect::MsSql).contains("SELECT TOP 5 1 AS x FROM [s].[t\"x]"));
         assert!(sql(Dialect::MsSql).contains("= @P1"));
-        let like = probe_sql(Dialect::Sqlite, "main", "t", "c", MatchMode::Contains, 3);
+        let like = probe_sql(
+            Dialect::Sqlite,
+            "main",
+            "t",
+            &col("c", "int"),
+            MatchMode::Contains,
+            3,
+        );
         assert!(like.contains("LIKE ? ESCAPE '!'") && like.ends_with("LIMIT 3) AS q"));
         // The needle never reaches the SQL text.
         let (p, _, _) =
             plan_probes(Dialect::Postgres, &schema(), "'; DROP TABLE users; --", &o).unwrap();
         assert!(p.iter().all(|p| !p.sql.contains("DROP")));
         assert_eq!(quote_ident(Dialect::MsSql, "a]b"), "[a]]b]");
+    }
+
+    #[test]
+    fn character_columns_are_compared_without_a_cast() {
+        let sql = |d, ty: &str| probe_sql(d, "s", "t", &col("c", ty), MatchMode::Exact, 5);
+        for d in [Dialect::Postgres, Dialect::MySql, Dialect::MsSql] {
+            assert!(!sql(d, "varchar(20)").contains("CAST"), "{d:?}");
+            assert!(sql(d, "int").contains("CAST"), "{d:?}");
+        }
+        // Types that cannot be compared with a string as they are.
+        assert!(sql(Dialect::Postgres, "uuid").contains("CAST"));
+        assert!(sql(Dialect::Postgres, "text[]").contains("CAST"));
+        // SQL Server's legacy text types have no `=`, and a shorter cast would cut the value.
+        for ty in ["ntext", "text", "xml", ""] {
+            assert!(sql(Dialect::MsSql, ty).contains("NVARCHAR(MAX)"), "{ty}");
+        }
     }
 
     #[test]
@@ -492,6 +554,50 @@ mod tests {
         assert!(!column_can_hold("interval", "12"));
         assert!(column_can_hold("", "abc"));
         assert!(!column_can_hold("jsonb", "abc"));
+    }
+
+    /// One text column, and a server that never answers a probe.
+    struct Hangs;
+
+    impl DbConnection for Hangs {
+        fn query<'a>(
+            &'a self,
+            _sql: &'a str,
+            _params: &'a [DbValue],
+            _opts: &'a QueryOptions,
+        ) -> BoxFuture<'a, DbResult<Box<dyn RowStream>>> {
+            Box::pin(std::future::pending())
+        }
+        fn execute<'a>(&'a self, _: &'a str, _: &'a [DbValue]) -> BoxFuture<'a, DbResult<u64>> {
+            Box::pin(async { Ok(0) })
+        }
+        fn schema<'a>(&'a self) -> BoxFuture<'a, DbResult<SchemaInfo>> {
+            Box::pin(async { Ok(schema()) })
+        }
+        fn cancel<'a>(&'a self) -> BoxFuture<'a, DbResult<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn ping<'a>(&'a self) -> BoxFuture<'a, DbResult<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn close<'a>(&'a self) -> BoxFuture<'a, DbResult<()>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_last_probe_stops_at_the_total_budget() {
+        let spec = ConnectionSpec::new("postgres");
+        let db = Database::new(std::sync::Arc::new(Hangs), &spec, WritePolicy::default());
+        let o = FindOptions {
+            total_timeout: Duration::from_millis(100),
+            ..FindOptions::default()
+        };
+        let started = Instant::now();
+        let r = find_value(&db, "x", &o).await.unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(r.truncated);
+        assert_eq!(r.columns_failed, 0);
     }
 
     async fn sqlite_db(dir: &std::path::Path) -> Database {

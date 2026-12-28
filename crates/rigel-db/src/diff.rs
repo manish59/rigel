@@ -4,6 +4,7 @@
 //! both results share. Errors name columns, never values.
 
 use indexmap::IndexMap;
+use indexmap::map::Entry;
 use serde::Serialize;
 
 use crate::core::{DbError, DbResult, DbValue, QueryResult};
@@ -54,9 +55,11 @@ pub struct ResultDiff {
 }
 
 impl ResultDiff {
-    /// True when nothing differs (columns included).
+    /// True when nothing differs (columns included) and every row could be compared: rows
+    /// with a repeated key are not compared, so their presence is not "no difference".
     pub fn is_empty(&self) -> bool {
-        self.added.is_empty()
+        self.duplicate_keys == 0
+            && self.added.is_empty()
             && self.removed.is_empty()
             && self.changed.is_empty()
             && self.only_left_columns.is_empty()
@@ -68,28 +71,73 @@ fn index_of(r: &QueryResult, name: &str) -> Option<usize> {
     r.columns.iter().position(|c| c.name == name)
 }
 
-/// A hashable identity for a key tuple (type-tagged so `1` and `'1'` differ).
-fn key_id(row: &[DbValue], idx: &[usize]) -> String {
-    let mut s = String::new();
-    for &i in idx {
-        match row.get(i) {
-            Some(v) => s.push_str(&format!("{v:?}")),
-            None => s.push_str("<missing>"),
-        }
-        s.push('\u{1f}');
-    }
-    s
+/// Every column as (name, which of that name it is, position), so repeated names (two joined
+/// `id` columns) stay apart.
+fn occurrences(r: &QueryResult) -> IndexMap<(&str, usize), usize> {
+    let mut seen: IndexMap<&str, usize> = IndexMap::new();
+    r.columns
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let n = seen.entry(c.name.as_str()).or_default();
+            *n += 1;
+            ((c.name.as_str(), *n), i)
+        })
+        .collect()
 }
 
+/// Equality of two cells, where NaN equals NaN.
+fn same(l: &DbValue, r: &DbValue) -> bool {
+    match (l, r) {
+        (DbValue::Float(a), DbValue::Float(b)) => a == b || (a.is_nan() && b.is_nan()),
+        (DbValue::Array(a), DbValue::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
+        }
+        _ => l == r,
+    }
+}
+
+/// Append a type-tagged identity of one cell (`1` and `'1'` differ, `-0.0` and `0.0` do not).
+fn push_id(s: &mut String, v: Option<&DbValue>) {
+    match v {
+        Some(DbValue::Float(f)) if *f == 0.0 => s.push_str("Float(0.0)"),
+        Some(v) => s.push_str(&format!("{v:?}")),
+        None => s.push_str("<missing>"),
+    }
+    s.push('\u{1f}');
+}
+
+/// Rows by identity; the first row of a repeated key wins.
+///
+/// A key containing NULL identifies nothing (NULL is not equal to NULL), so such rows are never
+/// duplicates of each other: they pair only with a row that also agrees on every compared column.
 fn keyed<'a>(
     r: &'a QueryResult,
     idx: &[usize],
+    compared: &[usize],
     dups: &mut usize,
 ) -> IndexMap<String, &'a Vec<DbValue>> {
     let mut m = IndexMap::with_capacity(r.rows.len());
+    let mut null_rows: IndexMap<String, usize> = IndexMap::new();
     for row in &r.rows {
-        if m.insert(key_id(row, idx), row).is_some() {
-            *dups += 1;
+        let mut id = String::new();
+        for &i in idx {
+            push_id(&mut id, row.get(i));
+        }
+        if idx.iter().any(|&i| row.get(i) == Some(&DbValue::Null)) {
+            for &i in compared {
+                push_id(&mut id, row.get(i));
+            }
+            let n = null_rows.entry(id.clone()).or_default();
+            *n += 1;
+            // `\u{1e}` keeps these apart from every ordinary identity.
+            id.push_str(&format!("\u{1e}{n}"));
+        }
+        match m.entry(id) {
+            Entry::Vacant(e) => {
+                e.insert(row);
+            }
+            Entry::Occupied(_) => *dups += 1,
         }
     }
     m
@@ -121,33 +169,31 @@ pub fn diff_results(
             }
         }
     }
-    let compared: Vec<(String, usize, usize)> = left
-        .columns
+    let lcols = occurrences(left);
+    let rcols = occurrences(right);
+    let compared: Vec<(String, usize, usize)> = lcols
         .iter()
-        .enumerate()
-        .filter(|(_, c)| !keys.contains(&c.name))
-        .filter_map(|(li, c)| index_of(right, &c.name).map(|ri| (c.name.clone(), li, ri)))
+        .filter(|((name, _), _)| !keys.iter().any(|k| k == name))
+        .filter_map(|(id, &li)| rcols.get(id).map(|&ri| (id.0.to_owned(), li, ri)))
         .collect();
+    let only = |a: &IndexMap<(&str, usize), usize>, b: &IndexMap<(&str, usize), usize>| {
+        a.keys()
+            .filter(|id| !b.contains_key(*id))
+            .map(|id| id.0.to_owned())
+            .collect()
+    };
     let mut diff = ResultDiff {
         key_columns: keys.to_vec(),
         compared_columns: compared.iter().map(|(n, _, _)| n.clone()).collect(),
-        only_left_columns: left
-            .columns
-            .iter()
-            .filter(|c| index_of(right, &c.name).is_none())
-            .map(|c| c.name.clone())
-            .collect(),
-        only_right_columns: right
-            .columns
-            .iter()
-            .filter(|c| index_of(left, &c.name).is_none())
-            .map(|c| c.name.clone())
-            .collect(),
+        only_left_columns: only(&lcols, &rcols),
+        only_right_columns: only(&rcols, &lcols),
         incomplete: left.truncated || right.truncated,
         ..ResultDiff::default()
     };
-    let lmap = keyed(left, &lk, &mut diff.duplicate_keys);
-    let rmap = keyed(right, &rk, &mut diff.duplicate_keys);
+    let lc: Vec<usize> = compared.iter().map(|c| c.1).collect();
+    let rc: Vec<usize> = compared.iter().map(|c| c.2).collect();
+    let lmap = keyed(left, &lk, &lc, &mut diff.duplicate_keys);
+    let rmap = keyed(right, &rk, &rc, &mut diff.duplicate_keys);
     for (id, lrow) in &lmap {
         let Some(rrow) = rmap.get(id) else {
             diff.removed.push((*lrow).clone());
@@ -157,7 +203,7 @@ pub fn diff_results(
             .iter()
             .filter_map(|(name, li, ri)| {
                 let (l, r) = (lrow.get(*li)?, rrow.get(*ri)?);
-                (l != r).then(|| CellChange {
+                (!same(l, r)).then(|| CellChange {
                     column: name.clone(),
                     left: l.clone(),
                     right: r.clone(),
@@ -278,6 +324,77 @@ mod tests {
         assert_eq!(d.duplicate_keys, 1);
         assert!(d.incomplete);
         assert_eq!(d.unchanged, 1);
+    }
+
+    #[test]
+    fn the_first_of_a_repeated_key_is_compared_and_the_diff_is_not_empty() {
+        let l = result(
+            &["id", "v"],
+            vec![vec![DbValue::Int(1), t("a")], vec![DbValue::Int(1), t("b")]],
+        );
+        let r = result(&["id", "v"], vec![vec![DbValue::Int(1), t("a")]]);
+        let d = diff_results(&l, &r, &keys(&["id"])).unwrap();
+        assert_eq!((d.unchanged, d.changed.len(), d.duplicate_keys), (1, 0, 1));
+        assert!(!d.is_empty());
+    }
+
+    #[test]
+    fn repeated_column_names_are_paired_in_order() {
+        let l = result(
+            &["id", "v", "v"],
+            vec![vec![DbValue::Int(1), t("a"), t("b")]],
+        );
+        let d = diff_results(&l, &l.clone(), &keys(&["id"])).unwrap();
+        assert_eq!((d.unchanged, d.changed.len()), (1, 0));
+        let r = result(&["id", "v"], vec![vec![DbValue::Int(1), t("a")]]);
+        let d = diff_results(&l, &r, &keys(&["id"])).unwrap();
+        assert_eq!(d.only_left_columns, ["v"]);
+        assert_eq!((d.unchanged, d.changed.len()), (1, 0));
+    }
+
+    #[test]
+    fn nan_and_negative_zero_equal_themselves() {
+        let l = result(
+            &["id", "v"],
+            vec![
+                vec![DbValue::Float(0.0), DbValue::Float(f64::NAN)],
+                vec![DbValue::Float(f64::NAN), DbValue::Float(1.0)],
+            ],
+        );
+        let mut r = l.clone();
+        r.rows[0][0] = DbValue::Float(-0.0);
+        let d = diff_results(&l, &r, &keys(&["id"])).unwrap();
+        assert_eq!(d.unchanged, 2);
+        assert!(d.is_empty(), "{d:?}");
+    }
+
+    #[test]
+    fn null_keys_never_collapse_into_one_row() {
+        let l = result(
+            &["id", "v"],
+            vec![
+                vec![DbValue::Null, t("a")],
+                vec![DbValue::Null, t("b")],
+                vec![DbValue::Null, t("b")],
+            ],
+        );
+        let d = diff_results(&l, &l.clone(), &keys(&["id"])).unwrap();
+        assert_eq!((d.unchanged, d.duplicate_keys), (3, 0));
+        assert!(d.is_empty());
+        let r = result(
+            &["id", "v"],
+            vec![vec![DbValue::Null, t("b")], vec![DbValue::Null, t("c")]],
+        );
+        let d = diff_results(&l, &r, &keys(&["id"])).unwrap();
+        assert_eq!(
+            (
+                d.unchanged,
+                d.removed.len(),
+                d.added.len(),
+                d.duplicate_keys
+            ),
+            (1, 2, 1, 0)
+        );
     }
 
     #[test]
