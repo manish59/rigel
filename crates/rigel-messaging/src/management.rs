@@ -2,6 +2,8 @@
 //! `/api/bindings/<vhost>`). AMQP 0-9-1 itself cannot list exchanges or bindings, so the
 //! caller fetches the JSON over HTTP (read-only GETs) and hands it here. Pure functions.
 
+use std::collections::{HashSet, VecDeque};
+
 use serde::{Deserialize, Serialize};
 
 use crate::wildcard::{self, WildcardKind};
@@ -76,23 +78,38 @@ pub fn bindings_for_queue<'a>(all: &'a [BindingInfo], queue: &str) -> Vec<&'a Bi
         .collect()
 }
 
-/// Destination names a publish to `exchange` with `routing_key` would reach, using the
-/// exchange list for each exchange's type. Unknown exchanges route nowhere.
+/// Queues a publish to `exchange` with `routing_key` would reach, each once, following
+/// exchange-to-exchange bindings and using the exchange list for each exchange's type.
+/// Unknown exchanges route nowhere. Alternate exchanges are not followed (the listing does
+/// not show them).
 pub fn would_route(
     exchanges: &[ExchangeInfo],
     bindings: &[BindingInfo],
     exchange: &str,
     routing_key: &str,
 ) -> Vec<String> {
-    let Some(ex) = exchanges.iter().find(|e| e.name == exchange) else {
-        return Vec::new();
-    };
-    let mut out: Vec<String> = bindings
-        .iter()
-        .filter(|b| b.source == exchange && b.routes(&ex.kind, routing_key))
-        .map(|b| b.destination.clone())
-        .collect();
-    out.dedup();
+    let mut out = Vec::new();
+    let mut queues = HashSet::new();
+    let mut visited = HashSet::from([exchange]);
+    let mut todo = VecDeque::from([exchange]);
+    while let Some(name) = todo.pop_front() {
+        let Some(ex) = exchanges.iter().find(|e| e.name == name) else {
+            continue;
+        };
+        for b in bindings
+            .iter()
+            .filter(|b| b.source == name && b.routes(&ex.kind, routing_key))
+        {
+            let dest = b.destination.as_str();
+            if b.destination_type == "exchange" {
+                if visited.insert(dest) {
+                    todo.push_back(dest);
+                }
+            } else if queues.insert(dest) {
+                out.push(dest.to_owned());
+            }
+        }
+    }
     out
 }
 
@@ -144,5 +161,23 @@ mod tests {
         assert!(would_route(&ex, &b, "orders", "refund.x").is_empty());
         assert_eq!(would_route(&ex, &b, "events", "ignored"), ["audit"]);
         assert!(would_route(&ex, &b, "missing", "k").is_empty());
+    }
+
+    #[test]
+    fn would_route_lists_each_queue_once_and_follows_exchange_bindings() {
+        let ex =
+            parse_exchanges(r#"[{"name":"in","type":"topic"},{"name":"mid","type":"fanout"}]"#)
+                .unwrap();
+        let b = parse_bindings(
+            r##"[
+            {"source":"in","destination":"q1","destination_type":"queue","routing_key":"a.#"},
+            {"source":"in","destination":"q2","destination_type":"queue","routing_key":"a.b"},
+            {"source":"in","destination":"q1","destination_type":"queue","routing_key":"#"},
+            {"source":"in","destination":"mid","destination_type":"exchange","routing_key":"a.*"},
+            {"source":"mid","destination":"q3","destination_type":"queue","routing_key":""},
+            {"source":"mid","destination":"in","destination_type":"exchange","routing_key":""}]"##,
+        )
+        .unwrap();
+        assert_eq!(would_route(&ex, &b, "in", "a.b"), ["q1", "q2", "q3"]);
     }
 }

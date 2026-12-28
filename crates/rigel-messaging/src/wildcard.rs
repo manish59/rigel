@@ -8,6 +8,8 @@ use crate::{MessagingError, Result};
 
 /// Longest pattern or name accepted (the MQTT limit).
 const MAX_LEN: usize = 65_535;
+/// AMQP routing and binding keys are short strings on the wire.
+const AMQP_MAX_LEN: usize = 255;
 
 /// Which broker's wildcard rules to apply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +37,13 @@ impl WildcardKind {
             Self::Amqp => "AMQP binding key",
         }
     }
+
+    fn max_len(self) -> usize {
+        match self {
+            Self::Amqp => AMQP_MAX_LEN,
+            Self::Mqtt | Self::Nats => MAX_LEN,
+        }
+    }
 }
 
 /// Which names a pattern catches, in input order.
@@ -52,7 +61,7 @@ pub fn validate(kind: WildcardKind, pattern: &str) -> Result<()> {
     if pattern.is_empty() {
         return bad("must not be empty");
     }
-    if pattern.len() > MAX_LEN {
+    if pattern.len() > kind.max_len() {
         return bad("is too long");
     }
     if pattern.contains('\0')
@@ -87,17 +96,27 @@ pub fn validate(kind: WildcardKind, pattern: &str) -> Result<()> {
     Ok(())
 }
 
-/// True when `name` matches `pattern` under `kind`'s rules. Invalid patterns and, for MQTT,
-/// topic names that contain wildcards never match.
+/// True when `name` matches `pattern` under `kind`'s rules. Invalid patterns never match, and
+/// neither do names that cannot be published: MQTT topics with wildcards or NUL, NATS
+/// subjects with empty or wildcard tokens, whitespace or NUL, AMQP keys over 255 bytes. Only
+/// AMQP allows the empty name (the empty routing key).
 pub fn matches(kind: WildcardKind, pattern: &str, name: &str) -> bool {
-    if validate(kind, pattern).is_err() || name.is_empty() || name.len() > MAX_LEN {
+    if validate(kind, pattern).is_err()
+        || name.len() > kind.max_len()
+        || name.is_empty() && kind != WildcardKind::Amqp
+    {
         return false;
     }
     let p: Vec<&str> = pattern.split(kind.sep()).collect();
-    let n: Vec<&str> = name.split(kind.sep()).collect();
+    // The empty routing key has no words, not one empty word.
+    let n: Vec<&str> = if name.is_empty() {
+        Vec::new()
+    } else {
+        name.split(kind.sep()).collect()
+    };
     match kind {
         WildcardKind::Mqtt => {
-            if n.iter().any(|l| l.contains('+') || l.contains('#')) {
+            if name.contains(['+', '#', '\0']) {
                 return false;
             }
             // `$SYS/...` topics are not matched by a leading wildcard.
@@ -106,40 +125,72 @@ pub fn matches(kind: WildcardKind, pattern: &str, name: &str) -> bool {
             }
             mqtt_levels(&p, &n)
         }
-        WildcardKind::Nats => nats_tokens(&p, &n),
+        WildcardKind::Nats => {
+            !name.contains(|c: char| c == '\0' || c.is_whitespace())
+                && !n.iter().any(|t| matches!(*t, "" | "*" | ">"))
+                && nats_tokens(&p, &n)
+        }
         WildcardKind::Amqp => amqp_words(&p, &n),
     }
 }
 
+// All three matchers are iterative: names come from brokers and users, and recursing per level
+// overflows the stack.
+
 fn mqtt_levels(p: &[&str], n: &[&str]) -> bool {
-    match (p.first(), n.first()) {
-        (Some(&"#"), _) => true,
-        (Some(&"+"), Some(_)) => mqtt_levels(&p[1..], &n[1..]),
-        (Some(a), Some(b)) if a == b => mqtt_levels(&p[1..], &n[1..]),
-        // "a/#" also matches "a".
-        (Some(a), None) => *a == "#",
-        (None, None) => true,
-        _ => false,
+    for (i, level) in p.iter().enumerate() {
+        // Also matches the parent: "a/#" matches "a".
+        if *level == "#" {
+            return true;
+        }
+        if !n.get(i).is_some_and(|name| *level == "+" || level == name) {
+            return false;
+        }
     }
+    p.len() == n.len()
 }
 
 fn nats_tokens(p: &[&str], n: &[&str]) -> bool {
-    match (p.first(), n.first()) {
-        (Some(&">"), Some(_)) => true,
-        (Some(&"*"), Some(_)) => nats_tokens(&p[1..], &n[1..]),
-        (Some(a), Some(b)) if a == b => nats_tokens(&p[1..], &n[1..]),
-        (None, None) => true,
-        _ => false,
+    for (i, token) in p.iter().enumerate() {
+        let Some(name) = n.get(i) else {
+            return false;
+        };
+        if *token == ">" {
+            return true;
+        }
+        if *token != "*" && token != name {
+            return false;
+        }
     }
+    p.len() == n.len()
 }
 
+/// Greedy glob match over words: only the last `#` ever needs to take more, so the work is at
+/// most pattern words times name words.
 fn amqp_words(p: &[&str], n: &[&str]) -> bool {
-    match p.first() {
-        None => n.is_empty(),
-        Some(&"#") => (0..=n.len()).any(|skip| amqp_words(&p[1..], &n[skip..])),
-        Some(&"*") => !n.is_empty() && amqp_words(&p[1..], &n[1..]),
-        Some(a) => n.first() == Some(a) && amqp_words(&p[1..], &n[1..]),
+    let (mut i, mut j) = (0, 0);
+    // Pattern position after the last `#`, and the name position it has consumed up to.
+    let mut retry: Option<(usize, usize)> = None;
+    while j < n.len() {
+        match p.get(i) {
+            Some(&"#") => {
+                i += 1;
+                retry = Some((i, j));
+            }
+            Some(&word) if word == "*" || word == n[j] => {
+                i += 1;
+                j += 1;
+            }
+            _ => {
+                let Some((after, taken)) = retry else {
+                    return false;
+                };
+                (i, j) = (after, taken + 1);
+                retry = Some((after, taken + 1));
+            }
+        }
     }
+    p[i.min(p.len())..].iter().all(|word| *word == "#")
 }
 
 /// Split `names` into those `pattern` matches and those it does not. Fails when the pattern
@@ -259,5 +310,34 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains("last level"), "{e}");
+    }
+
+    #[test]
+    fn repeated_hashes_do_not_backtrack_exponentially() {
+        let pattern = format!("{}z", "#.".repeat(12));
+        let name = vec!["a"; 100].join(".");
+        let t = std::time::Instant::now();
+        assert!(!matches(Amqp, &pattern, &name));
+        assert!(t.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn very_deep_names_do_not_overflow_the_stack() {
+        let deep = vec!["a"; 32_000].join(".");
+        assert!(matches(Nats, &deep, &deep));
+        let topic = vec!["a"; 32_000].join("/");
+        assert!(matches(Mqtt, &topic, &topic));
+    }
+
+    #[test]
+    fn published_names_are_checked() {
+        for name in ["a b", "a.*", "a.>", "a..b", ".a", "a.", "a\0"] {
+            assert!(!matches(Nats, ">", name), "{name:?}");
+        }
+        assert!(matches(Nats, "a.*", "a.b*"), "not a whole-token wildcard");
+        assert!(!matches(Mqtt, "#", "a/\0"));
+        assert!(matches(Amqp, "#", ""));
+        assert!(!matches(Amqp, "*", ""));
+        assert!(!matches(Amqp, "a.#", ""));
     }
 }

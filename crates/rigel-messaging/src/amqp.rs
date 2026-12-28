@@ -563,10 +563,11 @@ pub struct QueueStatus {
 
 impl AmqpClient {
     /// Queue depth and consumer count via a passive declare: never creates or changes
-    /// the queue. A missing queue is an error (and the broker closes the channel).
+    /// the queue. A missing queue is an error. Uses its own short-lived channel, because
+    /// the broker closes the channel on that error.
     pub async fn queue_status(&self, name: &str) -> Result<QueueStatus> {
-        let q = self
-            .channel
+        let channel = self.temporary_channel().await?;
+        let q = channel
             .queue_declare(
                 name.into(),
                 QueueDeclareOptions {
@@ -583,24 +584,35 @@ impl AmqpClient {
         })
     }
 
+    /// A channel for one operation. Dropping it (on return, error or cancellation) closes
+    /// it, and the broker then requeues whatever it delivered and was not settled.
+    async fn temporary_channel(&self) -> Result<Channel> {
+        self.conn.create_channel().await.map_err(transport)
+    }
+
     /// Look at up to `max` messages (at most [`MAX_PEEK`]) with `basic.get`, then requeue
     /// all of them with `basic.nack`. Nothing is removed, but the broker marks them
-    /// `redelivered`, and requeued messages may change position in the queue.
+    /// `redelivered`, and requeued messages may change position in the queue. On a quorum
+    /// queue each requeue can also count toward the message's delivery count, so repeated
+    /// peeks can reach a `delivery-limit`, after which the broker drops or dead-letters it.
+    /// A read that fails part way is an error; what was already read goes back to the queue.
     pub async fn peek_get(&self, queue: &str, max: u32) -> Result<Vec<Received>> {
         let max = max.clamp(1, MAX_PEEK);
+        let channel = self.temporary_channel().await?;
         let mut held = Vec::new();
-        let mut failure = None;
         while held.len() < max as usize {
-            match self
-                .channel
+            match channel
                 .basic_get(queue.into(), BasicGetOptions { no_ack: false })
                 .await
             {
                 Ok(Some(m)) => held.push(m.delivery),
                 Ok(None) => break,
+                // Dropping the channel requeues what was read.
                 Err(e) => {
-                    failure = Some(transport(e));
-                    break;
+                    return Err(MessagingError::Transport(format!(
+                        "peek failed after {} message(s), which the broker returns to the queue: {e}",
+                        held.len()
+                    )));
                 }
             }
         }
@@ -615,16 +627,14 @@ impl AmqpClient {
                 requeue_failed += 1;
             }
         }
-        if requeue_failed > 0 {
-            // They return to the queue when the channel closes anyway.
+        // Anything not nacked is requeued by the close.
+        let closed = channel.close(200, "peek done".into()).await;
+        if requeue_failed > 0 && closed.is_err() {
             return Err(MessagingError::Transport(format!(
                 "could not requeue {requeue_failed} peeked message(s); the broker restores them when the connection closes"
             )));
         }
-        match failure {
-            Some(e) if out.is_empty() => Err(e),
-            _ => Ok(out),
-        }
+        Ok(out)
     }
 }
 

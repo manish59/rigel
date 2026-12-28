@@ -74,17 +74,44 @@ fn fold(s: &str, case_sensitive: bool) -> String {
     if case_sensitive {
         s.to_owned()
     } else {
-        s.to_lowercase()
+        lower(s)
     }
+}
+
+/// Lowercase one character at a time, so [`original_range`] can walk the same mapping.
+fn lower(s: &str) -> String {
+    s.chars().flat_map(char::to_lowercase).collect()
+}
+
+/// The byte range of `hay` whose lowercase form covers `at..end` of `lower(hay)`. Lowercasing
+/// can change lengths ('İ' becomes two characters), so offsets cannot be reused as they are.
+fn original_range(hay: &str, at: usize, end: usize) -> (usize, usize) {
+    let mut folded = 0;
+    let mut start = None;
+    for (i, c) in hay.char_indices() {
+        folded += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+        if start.is_none() && folded > at {
+            start = Some(i);
+        }
+        if folded >= end {
+            return (start.unwrap_or(i), i + c.len_utf8());
+        }
+    }
+    (start.unwrap_or(hay.len()), hay.len())
 }
 
 /// The snippet around the first match of `needle` (already folded) in `text`.
 fn find(text: &str, needle: &str, case_sensitive: bool) -> Option<String> {
     let hay = fold(text, case_sensitive);
     let at = hay.find(needle)?;
-    // Count in characters so the cut lands on a boundary of the original text too.
-    let start_char = hay[..at].chars().count();
-    let len_char = needle.chars().count();
+    let (start, end) = if case_sensitive {
+        (at, at + needle.len())
+    } else {
+        original_range(text, at, at + needle.len())
+    };
+    // Count in characters so the cut lands on a boundary.
+    let start_char = text[..start].chars().count();
+    let len_char = text[start..end].chars().count();
     let chars: Vec<char> = text.chars().collect();
     let from = start_char.saturating_sub(CONTEXT).min(chars.len());
     let to = (start_char + len_char + CONTEXT).min(chars.len());
@@ -188,5 +215,12 @@ mod tests {
     fn hits_are_capped() {
         let ms: Vec<_> = (0..MAX_HITS + 50).map(|_| msg("a", "hit", &[])).collect();
         assert_eq!(search_received(&ms, &q("hit")).len(), MAX_HITS);
+    }
+
+    #[test]
+    fn lowercasing_that_grows_text_keeps_the_snippet_on_the_match() {
+        let body = format!("{}NEEDLE{}", "\u{130}".repeat(100), "z".repeat(100));
+        let h = search_received(&[msg("a", &body, &[])], &q("needle"));
+        assert!(h[0].snippet.contains("NEEDLE"), "{}", h[0].snippet);
     }
 }
