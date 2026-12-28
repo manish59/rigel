@@ -40,6 +40,7 @@ rigel-app-core.workspace = true
 rigel-codegen.workspace = true
 rigel-capture.workspace = true
 rigel-db.workspace = true
+rigel-k8s.workspace = true
 rigel-integrations.workspace = true
 rigel-db-nosql = { path = "../../crates/rigel-db-nosql" }
 rigel-hubs = { path = "../../crates/rigel-hubs" }

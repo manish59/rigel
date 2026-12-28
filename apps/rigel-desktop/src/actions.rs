@@ -47,6 +47,7 @@ actions!(
         ToggleExport,
         ToggleCodegen,
         ToggleInbox,
+        ToggleKubernetes,
         ToggleDatabase,
         ZoomWindow,
         ToggleFullScreen,

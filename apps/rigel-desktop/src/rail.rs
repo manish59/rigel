@@ -111,7 +111,7 @@ pub enum MoreItem {
 
 /// The More menu: (item, element id, icon, title, shortcut). The same tools as the View
 /// menu, minus those with their own rail button.
-pub const MORE_ITEMS: [(MoreItem, &str, &str, &str, &str); 15] = [
+pub const MORE_ITEMS: [(MoreItem, &str, &str, &str, &str); 16] = [
     (
         MoreItem::Tool(Tool::Database),
         "more-database",
@@ -160,6 +160,13 @@ pub const MORE_ITEMS: [(MoreItem, &str, &str, &str, &str); 15] = [
         "inbox",
         "Capture inbox",
         "⌥⌘M",
+    ),
+    (
+        MoreItem::Tool(Tool::Kubernetes),
+        "more-kubernetes",
+        "cloud",
+        "Kubernetes",
+        "",
     ),
     (
         MoreItem::Tool(Tool::NetCheck),

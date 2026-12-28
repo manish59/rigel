@@ -42,6 +42,11 @@ impl AppView {
         if self.close_proto_menu(cx) {
             return;
         }
+        if self.tools.open == Some(crate::panels::host::Tool::Kubernetes)
+            && self.tools.kube.update(cx, |v, cx| v.dismiss(cx))
+        {
+            return;
+        }
         if self.close_tool(cx) {
             window.focus(&self.focus);
             return;
@@ -481,6 +486,11 @@ impl Render for AppView {
             )
             .on_action(cx.listener(|t, _: &ToggleInbox, w, cx| t.toggle_tool(Tool::Inbox, w, cx)))
             .on_action(cx.listener(|t, _: &ToggleMock, w, cx| t.toggle_tool(Tool::Mock, w, cx)))
+            .on_action(
+                cx.listener(|t, _: &ToggleKubernetes, w, cx| {
+                    t.toggle_tool(Tool::Kubernetes, w, cx)
+                }),
+            )
             .on_action(cx.listener(|t, _: &ToggleProxy, w, cx| t.toggle_tool(Tool::Proxy, w, cx)))
             .on_action(
                 cx.listener(|t, _: &ToggleNetCheck, w, cx| t.toggle_tool(Tool::NetCheck, w, cx)),

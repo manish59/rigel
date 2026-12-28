@@ -29,18 +29,35 @@ Kubernetes context flag is `--kube-context`.
 exec, shell and port-forward. Against a real cluster (reads only):
 `RIGEL_K8S_TEST_KUBECONFIG=<file> cargo test -p rigel-k8s -- --ignored`.
 
-## Lane 2: desktop (later)
-A Kubernetes screen in the rail on top of `rigel-k8s`:
-- profile picker and "Add profile" (file dialog, imported or linked, the program consent dialog,
-  insecure-TLS warning), context and namespace switchers;
-- pods, deployments, services and events tables with refresh; pod detail;
-- log viewer (`Session::logs`: follow, grep, context) with bounded scrollback;
-- exec, and a shell only with a real terminal emulator widget (the stream is raw);
-- port-forward list with stop buttons; restart, scale, delete behind a confirmation;
-- permissions shown and changed per profile.
+## Lane 2: desktop (done)
+A Kubernetes window (rail More menu, View menu, command palette) on top of `rigel-k8s`.
 
-`ProfileStore` calls block (files, keychain): run them off the UI thread. Connect with
-`interactive_auth: false`.
+### Files owned
+`apps/rigel-desktop/**`, this file, `k8s.*` rows in `docs/features.toml`. The workspace crate
+`rigel-k8s` is added to the desktop app's dependencies.
+
+### What it does
+- profile, context and namespace choosers; add (file chooser, import or link, warnings and the
+  exact programs before anything is saved), remove, approve changed programs, "Allow exec" and
+  "Allow changes" switches (off by default);
+- pods (filter, label selector), pod details and events, logs (follow, since, last N, previous,
+  container, grep, several pods by selector), commands with exit code, port forwards with a
+  status bar indicator, deployments (restart, scale), delete pod, services, events; changes are
+  confirmed.
+
+Code: `apps/rigel-desktop/src/panels/kube/`. Profile calls run on blocking threads; sessions
+use `interactive_auth: false`. Logs and command output keep at most 10,000 lines / 4 MiB.
+
+### Tests
+`cargo test -p rigel-desktop kube` (fake API server, in-memory secrets).
+
+### Left out
+- No embedded terminal: the UI stack has no terminal emulator, so the window copies the
+  `rigel k8s shell` command.
+- No all-namespaces pod list, grep context lines, log timestamps, or keyboard shortcut.
+- Permissions changed with the CLI are picked up when the window is opened again.
+- Not yet looked at on a screen (layout is checked by element bounds in tests) or used against
+  a real cluster. Exec output is covered by the library's tests only, not by a window test.
 
 ## Not in lane 1
 - MCP and agent tools (ADR 0050).

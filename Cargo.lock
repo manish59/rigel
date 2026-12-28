@@ -10011,6 +10011,7 @@ dependencies = [
  "rigel-hubs",
  "rigel-import",
  "rigel-integrations",
+ "rigel-k8s",
  "rigel-mcp",
  "rigel-messaging",
  "rigel-mock",

@@ -744,6 +744,36 @@ impl AppView {
     }
 
     /// Render the status bar.
+    /// Running Kubernetes port forwards, visible while their window is closed.
+    fn forward_indicator(
+        &self,
+        p: crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let n = self.tools.kube.read(cx).forwards.len();
+        (n > 0).then(|| {
+            crate::qa::idiv("status-forwards")
+                .cursor_pointer()
+                .text_color(p.c(p.ok))
+                .tooltip(crate::ui::tip(
+                    "Kubernetes port forwards: open to stop them",
+                ))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.tools.kube.update(cx, |v, cx| {
+                        v.show_tab(crate::panels::kube::Tab::Forwards, cx)
+                    });
+                    if this.tools.open != Some(crate::panels::host::Tool::Kubernetes) {
+                        this.toggle_tool(crate::panels::host::Tool::Kubernetes, window, cx);
+                    }
+                }))
+                .child(format!(
+                    "{n} port forward{} running",
+                    if n == 1 { "" } else { "s" }
+                ))
+                .into_any_element()
+        })
+    }
+
     pub fn render_statusbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
         let (env, branch, count, project) = match &self.ws {
@@ -805,6 +835,7 @@ impl AppView {
                 p,
             ))
             .child(div().flex_1())
+            .children(self.forward_indicator(p, cx))
             .children(self.reval_indicator(p))
             .children(self.update_indicator(p, cx))
             .child(

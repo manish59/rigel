@@ -154,6 +154,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Messaging (Redis, MQTT…)", ToggleMessaging),
                 MenuItem::action("Safety (policy, secrets, plugins…)", ToggleSafety),
                 MenuItem::action("Mock Servers", ToggleMock),
+                MenuItem::action("Kubernetes", ToggleKubernetes),
                 MenuItem::action("Proxy & Interceptor", ToggleProxy),
                 MenuItem::action("Network Checks", ToggleNetCheck),
                 MenuItem::action("Network Log", ToggleNetLog),
