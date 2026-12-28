@@ -204,14 +204,11 @@ pub fn filter_to_window(lines: Vec<Value>, window: &RunWindow) -> WindowFiltered
 /// nanoseconds, told apart by size), a numeric string, or an RFC 3339 string.
 pub fn timestamp_ms(v: &Value) -> Option<u64> {
     match v {
-        Value::Number(n) => n
-            .as_u64()
-            .or_else(|| {
-                n.as_f64()
-                    .filter(|f| f.is_finite() && *f >= 0.0)
-                    .map(|f| f as u64)
-            })
-            .map(scale_epoch),
+        Value::Number(n) => n.as_u64().map(scale_epoch).or_else(|| {
+            n.as_f64()
+                .filter(|f| f.is_finite() && *f >= 0.0)
+                .map(float_epoch_ms)
+        }),
         Value::String(s) => {
             let s = s.trim();
             if let Ok(n) = s.parse::<u64>() {
@@ -221,6 +218,15 @@ pub fn timestamp_ms(v: &Value) -> Option<u64> {
             }
         }
         _ => None,
+    }
+}
+
+/// Like [`scale_epoch`], keeping the fraction of an epoch given in seconds.
+fn float_epoch_ms(f: f64) -> u64 {
+    if f < 100_000_000_000.0 {
+        (f * 1000.0).round() as u64
+    } else {
+        scale_epoch(f as u64)
     }
 }
 
@@ -239,7 +245,13 @@ fn parse_rfc3339_ms(s: &str) -> Option<u64> {
     if b.len() < 20 || !s.is_ascii() {
         return None;
     }
-    let num = |a: usize, z: usize| -> Option<i64> { s.get(a..z)?.parse::<i64>().ok() };
+    let num = |a: usize, z: usize| -> Option<i64> {
+        let t = s.get(a..z)?;
+        // `parse` alone would accept a sign.
+        t.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| t.parse().ok())?
+    };
     if b[4] != b'-'
         || b[7] != b'-'
         || !matches!(b[10], b'T' | b't' | b' ')
@@ -250,7 +262,8 @@ fn parse_rfc3339_ms(s: &str) -> Option<u64> {
     }
     let (y, mo, d) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
     let (h, mi, sec) = (num(11, 13)?, num(14, 16)?, num(17, 19)?);
-    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || sec > 60 {
+    if !(1..=12).contains(&mo) || d < 1 || d > days_in_month(y, mo) || h > 23 || mi > 59 || sec > 60
+    {
         return None;
     }
     let mut i = 19;
@@ -270,7 +283,11 @@ fn parse_rfc3339_ms(s: &str) -> Option<u64> {
     let offset_min = match b.get(i)? {
         b'Z' | b'z' if i + 1 == b.len() => 0,
         b'+' | b'-' if i + 6 == b.len() && b[i + 3] == b':' => {
-            let off = num(i + 1, i + 3)? * 60 + num(i + 4, i + 6)?;
+            let (oh, om) = (num(i + 1, i + 3)?, num(i + 4, i + 6)?);
+            if oh > 23 || om > 59 {
+                return None;
+            }
+            let off = oh * 60 + om;
             if b[i] == b'-' { -off } else { off }
         }
         _ => return None,
@@ -278,6 +295,15 @@ fn parse_rfc3339_ms(s: &str) -> Option<u64> {
     let days = days_from_civil(y, mo, d);
     let secs = days * 86_400 + h * 3600 + mi * 60 + sec - offset_min * 60;
     u64::try_from(secs * 1000 + millis).ok()
+}
+
+fn days_in_month(y: i64, m: i64) -> i64 {
+    match m {
+        4 | 6 | 9 | 11 => 30,
+        2 if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) => 29,
+        2 => 28,
+        _ => 31,
+    }
 }
 
 /// Days since 1970-01-01 of a proleptic Gregorian date.
@@ -360,16 +386,27 @@ fn from_header(name: &str, value: &str) -> Option<TraceRef> {
             source: "x-b3-traceid",
         }),
         "b3" => {
-            let mut p = value.split('-');
-            let t = p.next()?;
-            if t.len() != 16 && t.len() != 32 {
+            // {trace}[-{span}[-{sampling}[-{parent span}]]]
+            let p: Vec<&str> = value.split('-').collect();
+            if p.len() > 4 || (p[0].len() != 16 && p[0].len() != 32) {
                 return None;
             }
-            let span = p.next().and_then(norm_span);
-            let sampled = p.next().map(|s| matches!(s, "1" | "d"));
+            let span_id = match p.get(1) {
+                Some(s) => Some(norm_span(s)?),
+                None => None,
+            };
+            let sampled = match p.get(2) {
+                Some(&("1" | "d")) => Some(true),
+                Some(&"0") => Some(false),
+                Some(_) => return None,
+                None => None,
+            };
+            if p.get(3).is_some_and(|s| !is_hex(s, 16)) {
+                return None;
+            }
             Some(TraceRef {
-                trace_id: norm_trace(t)?,
-                span_id: span,
+                trace_id: norm_trace(p[0])?,
+                span_id,
                 sampled,
                 source: "b3",
             })
@@ -378,7 +415,7 @@ fn from_header(name: &str, value: &str) -> Option<TraceRef> {
             let mut root = None;
             let mut parent = None;
             let mut sampled = None;
-            for kv in value.split(';') {
+            for kv in value.split(';').filter(|kv| !kv.trim().is_empty()) {
                 let (k, v) = kv.split_once('=')?;
                 match k.trim().to_ascii_lowercase().as_str() {
                     "root" => root = Some(v.trim()),
@@ -400,11 +437,12 @@ fn from_header(name: &str, value: &str) -> Option<TraceRef> {
             })
         }
         "x-cloud-trace-context" => {
-            let (t, rest) = value.split_once('/').map_or((value, ""), |(t, r)| (t, r));
+            // TRACE_ID[/SPAN_ID][;o=OPTIONS]
+            let (ids, opts) = value.split_once(';').unwrap_or((value, ""));
+            let (t, span) = ids.split_once('/').unwrap_or((ids, ""));
             if !is_hex(t, 32) {
                 return None;
             }
-            let (span, opts) = rest.split_once(';').unwrap_or((rest, ""));
             let span_id = span
                 .parse::<u64>()
                 .ok()
@@ -467,10 +505,22 @@ pub fn trace_lookup(kind: &str, base: &str, trace_id: &str) -> Result<TraceLooku
     if !is_hex(trace_id, 32) && !is_hex(trace_id, 16) {
         return Err("a trace id is 16 or 32 hex digits".into());
     }
-    let base = base.trim().trim_end_matches('/');
+    let base = base.trim();
     if !(base.starts_with("http://") || base.starts_with("https://")) {
         return Err("the trace server address must start with http:// or https://".into());
     }
+    // The address is never echoed: it may hold credentials.
+    let parsed = url::Url::parse(base)
+        .ok()
+        .filter(|u| {
+            u.host_str().is_some_and(|h| !h.is_empty())
+                && u.query().is_none()
+                && u.fragment().is_none()
+                && u.username().is_empty()
+                && u.password().is_none()
+        })
+        .ok_or("the trace server address is not a plain URL (no user, query or fragment)")?;
+    let base = parsed.as_str().trim_end_matches('/');
     match kind.to_ascii_lowercase().as_str() {
         "jaeger" | "tempo" => Ok(TraceLookup {
             method: "GET",
@@ -578,7 +628,7 @@ mod tests {
         assert_eq!(timestamp_ms(&json!(ms.to_string())), Some(ms));
         assert_eq!(
             timestamp_ms(&json!(1_709_209_845.5f64)),
-            Some(1_709_209_845_000)
+            Some(1_709_209_845_500)
         );
         assert_eq!(timestamp_ms(&json!(null)), None);
         assert_eq!(timestamp_ms(&json!("soon")), None);
@@ -707,5 +757,80 @@ mod tests {
         assert!(trace_lookup("tempo", "https://t", "../x").is_err());
         assert!(trace_lookup("zipkin", "https://t", id).is_err());
         assert!(trace_lookup("tempo", "ftp://t", id).is_err());
+    }
+
+    #[test]
+    fn rfc3339_rejects_signs_and_impossible_dates() {
+        for bad in [
+            "2024-01-01T-5:-1:-9Z",
+            "2024-01-01T+5:00:00Z",
+            "2024-01-01T00:00:00+99:99",
+            "2024-01-01T00:00:00+-1:00",
+            "2024-02-31T00:00:00Z",
+            "2023-02-29T00:00:00Z",
+            "1900-02-29T00:00:00Z",
+            "2024-04-31T00:00:00Z",
+        ] {
+            assert_eq!(parse_rfc3339_ms(bad), None, "{bad}");
+        }
+        assert!(parse_rfc3339_ms("2000-02-29T00:00:00Z").is_some());
+    }
+
+    #[test]
+    fn float_epochs_keep_milliseconds() {
+        assert_eq!(
+            timestamp_ms(&json!(1_709_209_845.123f64)),
+            Some(1_709_209_845_123)
+        );
+        assert_eq!(
+            timestamp_ms(&json!(1_709_209_845_123.0f64)),
+            Some(1_709_209_845_123)
+        );
+    }
+
+    #[test]
+    fn header_edge_cases() {
+        let one = |n: &str, v: &str| trace_refs_from_headers([(n, v)]).pop();
+        let amz = one(
+            "x-amzn-trace-id",
+            "Root=1-5759e988-bd862e3fe1be46a994272793;Sampled=1;",
+        )
+        .unwrap();
+        assert_eq!(amz.sampled, Some(true));
+        let id = "105445aa7843bc8bf206b12000100000";
+        let g = one("x-cloud-trace-context", &format!("{id};o=1")).unwrap();
+        assert_eq!((g.span_id, g.sampled), (None, Some(true)));
+        let t = "80f198ee56343ba864fe8b2a57d3eff7";
+        let s = "e457b5a2e4d86bd1";
+        for bad in [
+            format!("{t}-garbage-1"),
+            format!("{t}-{s}-yes"),
+            format!("{t}-{s}-1-nothex"),
+            format!("{t}-{s}-1-{s}-x"),
+            format!("{t}-"),
+        ] {
+            assert!(one("b3", &bad).is_none(), "{bad}");
+        }
+        assert!(one("b3", &format!("{t}-{s}-d-{s}")).is_some());
+    }
+
+    #[test]
+    fn trace_lookup_rejects_malformed_addresses() {
+        let id = "0af7651916cd43dd8448eb211c80319c";
+        for bad in [
+            "http://",
+            "http://h?x=1",
+            "http://h#frag",
+            "http://user:pw@h",
+            "http://h h",
+            "http://h:99999",
+        ] {
+            let e = trace_lookup("tempo", bad, id).unwrap_err();
+            assert!(!e.contains("pw"), "{e}");
+        }
+        assert_eq!(
+            trace_lookup("tempo", "https://h/tempo/", id).unwrap().url,
+            format!("https://h/tempo/api/traces/{id}")
+        );
     }
 }
