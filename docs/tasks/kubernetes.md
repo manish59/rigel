@@ -55,7 +55,11 @@ use `interactive_auth: false`. Logs and command output keep at most 10,000 lines
 - No embedded terminal: the UI stack has no terminal emulator, so the window copies the
   `rigel k8s shell` command.
 - No all-namespaces pod list, grep context lines, log timestamps, or keyboard shortcut.
-- Permissions changed with the CLI are picked up when the window is opened again.
+- Permissions changed with the CLI are picked up when the window is opened again. Until then
+  port forwards that are already running keep running, even if the CLI turned exec off.
+  Stop them in the window, or reopen it.
+- A permission change in the window reconnects to the same context and namespace and closes
+  the open pod and its logs.
 - Not yet looked at on a screen (layout is checked by element bounds in tests) or used against
   a real cluster. Exec output is covered by the library's tests only, not by a window test.
 

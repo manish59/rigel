@@ -2,12 +2,16 @@
 //! confirmed changes.
 
 use futures_util::FutureExt as _;
-use gpui::{ClipboardItem, Context, ScrollStrategy, Window};
+use gpui::{ClipboardItem, Context, ScrollStrategy, Window, point};
+use rigel_k8s::sanitize::clean;
 use rigel_k8s::{ExecEvent, ForwardEvent, LogItem, LogRequest, PortSpec, parse_since};
 
-use super::model::{Line, LineKind, Splitter, shell_command, split_command};
+use super::model::{
+    Line, LineKind, Splitter, shell_command, split_command, window_text, without_cli_advice,
+};
 use super::{Change, Dialog, ExecPane, Forward, KubeView, MAX_FORWARDS, PodPane, PodTab};
 use crate::exec::runtime;
+use crate::theme::s;
 
 /// Most stream items taken in one redraw.
 const BATCH: usize = 500;
@@ -89,7 +93,7 @@ impl KubeView {
                     }
                     Err(e) => {
                         pane.detail = None;
-                        pane.error = Some(e.to_string());
+                        pane.error = Some(window_text(&e));
                     }
                 }
             },
@@ -183,7 +187,7 @@ impl KubeView {
                 Ok(Ok(s)) => s,
                 other => {
                     let why = match other {
-                        Ok(Err(e)) => e.to_string(),
+                        Ok(Err(e)) => window_text(&e),
                         _ => "Reading the log stopped unexpectedly.".into(),
                     };
                     this.update(cx, |v, cx| {
@@ -205,15 +209,7 @@ impl KubeView {
                     }
                 }
                 let alive = this.update(cx, |v, cx| {
-                    for item in batch {
-                        v.logs.lines.push(log_line(item, multiple));
-                    }
-                    if v.logs.follow && v.logs.selected.is_none() {
-                        v.line_scroll.scroll_to_item(
-                            v.logs.lines.len().saturating_sub(1),
-                            ScrollStrategy::Top,
-                        );
-                    }
+                    v.add_log_lines(batch.into_iter().map(|i| log_line(i, multiple)));
                     cx.notify();
                 });
                 if alive.is_err() {
@@ -233,6 +229,30 @@ impl KubeView {
         cx.notify();
     }
 
+    /// Keep new log lines. The view goes to the end while following; with a line selected
+    /// it stays on that line when older ones are dropped.
+    pub(crate) fn add_log_lines(&mut self, lines: impl IntoIterator<Item = Line>) {
+        let before = self.logs.lines.dropped();
+        for line in lines {
+            self.logs.lines.push(line);
+        }
+        let dropped = self.logs.lines.dropped() - before;
+        if let Some(number) = self.logs.selected
+            && self.logs.lines.position(number).is_none()
+        {
+            self.logs.selected = None;
+        }
+        if self.logs.follow && self.logs.selected.is_none() {
+            self.line_scroll
+                .scroll_to_item(self.logs.lines.len().saturating_sub(1), ScrollStrategy::Top);
+        } else if dropped > 0 {
+            let handle = self.line_scroll.0.borrow().base_handle.clone();
+            let at = handle.offset();
+            let y = (at.y + s(super::LINE_H) * dropped as f32).min(gpui::px(0.));
+            handle.set_offset(point(at.x, y));
+        }
+    }
+
     /// Copy the kept log lines.
     pub fn copy_logs(&mut self, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(self.logs.lines.text()));
@@ -242,6 +262,10 @@ impl KubeView {
 
     /// Run the typed command in the open pod.
     pub fn run_command(&mut self, cx: &mut Context<Self>) {
+        // Enter in the command field while one runs must not start it again.
+        if self.exec.running {
+            return;
+        }
         let (Some(session), Some(pane)) = (self.session.clone(), self.pod.as_ref()) else {
             return;
         };
@@ -265,7 +289,7 @@ impl KubeView {
                 Ok(Ok(run)) => run,
                 other => {
                     let why = match other {
-                        Ok(Err(e)) => e.to_string(),
+                        Ok(Err(e)) => window_text(&e),
                         _ => "Running the command stopped unexpectedly.".into(),
                     };
                     this.update(cx, |v, cx| {
@@ -293,7 +317,7 @@ impl KubeView {
                             ExecEvent::Stdout(b) => out.push(&b, LineKind::Plain, lines),
                             ExecEvent::Stderr(b) => err.push(&b, LineKind::Stderr, lines),
                             ExecEvent::Exit(code) => v.exec.result = Some(Ok(code)),
-                            ExecEvent::Failed(e) => v.exec.result = Some(Err(e.to_string())),
+                            ExecEvent::Failed(e) => v.exec.result = Some(Err(window_text(&e))),
                         }
                     }
                     if v.exec.result.is_some() {
@@ -327,8 +351,9 @@ impl KubeView {
         cx.notify();
     }
 
-    /// The command that opens a shell in the open pod from a terminal.
-    pub fn shell_command(&self) -> Option<String> {
+    /// The command that opens a shell in the open pod from a terminal, or why none is
+    /// offered.
+    pub fn shell_command(&self) -> Option<Result<String, String>> {
         let session = self.session.as_ref()?;
         let pane = self.pod.as_ref()?;
         Some(shell_command(
@@ -343,11 +368,25 @@ impl KubeView {
 
     /// Put [`Self::shell_command`] on the clipboard.
     pub fn copy_shell_command(&mut self, cx: &mut Context<Self>) {
-        if let Some(command) = self.shell_command() {
+        if let Some(Ok(command)) = self.shell_command() {
             cx.write_to_clipboard(ClipboardItem::new_string(command));
-            self.notice = Some(Ok("Shell command copied. Paste it in a terminal.".into()));
+            let paste = if cfg!(windows) {
+                "Paste it in PowerShell."
+            } else {
+                "Paste it in a terminal."
+            };
+            self.notice = Some(Ok(format!("Shell command copied. {paste}")));
             cx.notify();
         }
+    }
+
+    /// Fill the command field (tests).
+    #[cfg(test)]
+    pub fn set_command(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.to_owned();
+        self.inputs
+            .command
+            .update(cx, |t, cx| t.set_value(text, window, cx));
     }
 
     // ---- port forwards -----------------------------------------------------------------
@@ -406,7 +445,11 @@ impl KubeView {
                 return;
             }
         };
-        let target = format!("{} / {} / {pod}", session.context(), session.namespace());
+        let target = format!(
+            "{} / {} / {pod}",
+            clean(session.context()),
+            session.namespace()
+        );
         let epoch = self.epoch;
         let started = runtime().spawn(async move { session.port_forward(&pod, spec).await });
         Self::spawn(cx, started, move |v, r, cx| {
@@ -417,7 +460,7 @@ impl KubeView {
             let mut forward = match r {
                 Ok(f) => f,
                 Err(e) => {
-                    v.notice = Some(Err(e.to_string()));
+                    v.notice = Some(Err(window_text(&e)));
                     return;
                 }
             };
@@ -431,7 +474,9 @@ impl KubeView {
                         if let Some(f) = v.forwards.iter_mut().find(|f| f.id == id) {
                             match event {
                                 ForwardEvent::Opened(_) => f.connections += 1,
-                                ForwardEvent::Failed(why) => f.error = Some(why),
+                                ForwardEvent::Failed(why) => {
+                                    f.error = Some(without_cli_advice(&why))
+                                }
                             }
                             cx.notify();
                         }
@@ -496,10 +541,26 @@ impl KubeView {
         };
         let (session, change) = (session.clone(), change.clone());
         let replicas = self.inputs.replicas.read(cx).value().trim().parse::<u32>();
-        let done = match (&change, &replicas) {
-            (Change::DeletePod(n), _) => format!("Deleted pod {n}."),
-            (Change::Restart(n), _) => format!("Restarting deployment {n}."),
-            (Change::Scale(n), Ok(r)) => format!("Scaled deployment {n} to {r}."),
+        // Names the target: the answer is reported even when the window has moved on.
+        let at = format!(
+            "(profile {}, context {}, namespace {})",
+            self.profile.as_deref().unwrap_or("-"),
+            clean(session.context()),
+            session.namespace()
+        );
+        let (done, failed) = match (&change, &replicas) {
+            (Change::DeletePod(n), _) => (
+                format!("Deleted pod {n} {at}."),
+                format!("Could not delete pod {n} {at}"),
+            ),
+            (Change::Restart(n), _) => (
+                format!("Restarting deployment {n} {at}."),
+                format!("Could not restart deployment {n} {at}"),
+            ),
+            (Change::Scale(n), Ok(r)) => (
+                format!("Scaled deployment {n} to {r} {at}."),
+                format!("Could not scale deployment {n} {at}"),
+            ),
             (Change::Scale(_), Err(_)) => {
                 self.dialog_error = Some("Replicas must be a whole number.".into());
                 cx.notify();
@@ -508,29 +569,31 @@ impl KubeView {
         };
         self.dialog = None;
         let replicas = replicas.unwrap_or_default();
-        self.request(
-            cx,
-            async move {
-                let result = match &change {
-                    Change::DeletePod(n) => session.delete_pod(n).await,
-                    Change::Restart(n) => session.restart_deployment(n).await,
-                    Change::Scale(n) => session.scale_deployment(n, replicas).await,
-                };
-                (change, result)
-            },
-            move |v, (change, result), cx| match result {
-                Ok(()) => {
-                    v.notice = Some(Ok(done));
-                    if let Change::DeletePod(n) = &change
-                        && v.pod.as_ref().is_some_and(|p| p.name.as_ref() == Some(n))
-                    {
-                        v.close_pod(cx);
-                    }
-                    v.refresh(cx);
+        let epoch = self.epoch;
+        let job = runtime().spawn(async move {
+            let result = match &change {
+                Change::DeletePod(n) => session.delete_pod(n).await,
+                Change::Restart(n) => session.restart_deployment(n).await,
+                Change::Scale(n) => session.scale_deployment(n, replicas).await,
+            };
+            (change, result)
+        });
+        Self::spawn(cx, job, move |v, (change, result), cx| match result {
+            Ok(()) => {
+                v.notice = Some(Ok(done));
+                // Only the connection it was made on has something to update.
+                if v.epoch != epoch {
+                    return;
                 }
-                Err(e) => v.notice = Some(Err(e.to_string())),
-            },
-        );
+                if let Change::DeletePod(n) = &change
+                    && v.pod.as_ref().is_some_and(|p| p.name.as_ref() == Some(n))
+                {
+                    v.close_pod(cx);
+                }
+                v.refresh(cx);
+            }
+            Err(e) => v.notice = Some(Err(format!("{failed}: {}", window_text(&e)))),
+        });
         cx.notify();
     }
 }
@@ -552,6 +615,8 @@ fn log_line(item: LogItem, multiple: bool) -> Line {
             kind: LineKind::Note,
         },
         LogItem::Note(n) => Line::new(n, LineKind::Note),
-        LogItem::Failed { pod, error } => Line::new(format!("{pod}: {error}"), LineKind::Stderr),
+        LogItem::Failed { pod, error } => {
+            Line::new(format!("{pod}: {}", window_text(&error)), LineKind::Stderr)
+        }
     }
 }

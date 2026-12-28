@@ -6,15 +6,21 @@ use gpui::{
     uniform_list,
 };
 use gpui_component::input::InputState;
+use rigel_k8s::sanitize::{clean, visible};
 use rigel_k8s::{LocalProgram, PodDetail, SourceKind, format_age};
 
-use super::model::{LineKind, Lines, filter_pods};
-use super::{Change, Dialog, KubeView, Picker, PodTab, Tab};
+use super::model::{LineKind, Lines, empty_text, filter_pods, without_cli_advice};
+use super::{Change, Dialog, KubeView, LINE_H, Picker, PodTab, Tab};
 use crate::panels::traffic::{field, field_flex, kv, mono, section, td, th, thead};
 use crate::theme::{Palette, font, pal, radius, s};
 use crate::ui::{BtnKind, BtnSize, badge, button, empty_state_i, icon, segmented, tab};
 
 type Cx<'a> = Context<'a, KubeView>;
+
+/// Said wherever programs are approved: more than the command is part of the approval.
+const TRUSTED_WITH: &str = "Your approval also covers where the credentials go: the server, the \
+                            proxy and the TLS settings (certificate checking, server name and \
+                            certificate authority). A change to any of them asks again.";
 
 /// Why a control for exec, shell and port-forward is off.
 const EXEC_OFF: &str = "Exec and port-forward are off for this profile. Turn on \"Allow exec\" \
@@ -177,7 +183,7 @@ impl KubeView {
                 "kube-context",
                 Picker::Context,
                 "Context",
-                self.context.clone(),
+                self.context.as_deref().map(clean),
                 !self.contexts.is_empty(),
                 cx,
             ))
@@ -327,7 +333,12 @@ impl KubeView {
             })
     }
 
-    fn list_state<T>(table: &super::Table<T>, what: &str, p: Palette) -> Option<AnyElement> {
+    fn list_state<T>(
+        table: &super::Table<T>,
+        what: &str,
+        selector: &str,
+        p: Palette,
+    ) -> Option<AnyElement> {
         let text = if let Some(e) = &table.error {
             return Some(
                 div()
@@ -338,7 +349,7 @@ impl KubeView {
         } else if table.loading && table.rows.is_empty() {
             format!("Loading {what}…")
         } else if table.loaded && table.rows.is_empty() {
-            format!("No {what} in this namespace.")
+            empty_text(what, selector)
         } else {
             return None;
         };
@@ -445,7 +456,12 @@ impl KubeView {
             .flex_1()
             .min_h_0()
             .child(header)
-            .children(Self::list_state(&self.pods, "pods", p))
+            .children(Self::list_state(
+                &self.pods,
+                "pods",
+                &self.listed_selector,
+                p,
+            ))
             .children(none_match.then(|| {
                 div()
                     .p(s(12.))
@@ -532,7 +548,12 @@ impl KubeView {
             .flex_1()
             .min_h_0()
             .child(header)
-            .children(Self::list_state(&self.deployments, "deployments", p))
+            .children(Self::list_state(
+                &self.deployments,
+                "deployments",
+                &self.listed_selector,
+                p,
+            ))
             .child(rows)
             .children(Self::truncated(self.deployments.truncated, p))
     }
@@ -589,7 +610,12 @@ impl KubeView {
             .flex_1()
             .min_h_0()
             .child(header)
-            .children(Self::list_state(&self.services, "services", p))
+            .children(Self::list_state(
+                &self.services,
+                "services",
+                &self.listed_selector,
+                p,
+            ))
             .child(rows)
             .children(Self::truncated(self.services.truncated, p))
     }
@@ -633,7 +659,7 @@ impl KubeView {
             .flex_1()
             .min_h_0()
             .child(header)
-            .children(Self::list_state(&self.events, "events", p))
+            .children(Self::list_state(&self.events, "events", "", p))
             .child(rows)
             .children(Self::truncated(self.events.truncated, p))
     }
@@ -882,7 +908,9 @@ impl KubeView {
             cx.processor(move |v, range: std::ops::Range<usize>, _, cx| {
                 let p = pal(cx);
                 let lines: &Lines = if exec { &v.exec.lines } else { &v.logs.lines };
-                let selected = (!exec).then_some(v.logs.selected).flatten();
+                let selected = (!exec)
+                    .then(|| v.logs.selected.and_then(|n| v.logs.lines.position(n)))
+                    .flatten();
                 range
                     .filter_map(|i| {
                         let l = lines.get(i)?;
@@ -898,14 +926,16 @@ impl KubeView {
                                 .w_full()
                                 .items_center()
                                 .gap(s(8.))
-                                .h(s(18.))
+                                .h(s(LINE_H))
                                 .px(s(12.))
                                 .font_family(font::MONO)
                                 .text_size(s(font::S))
                                 .when(selected == Some(i), |d| d.bg(p.c(p.raised)))
                                 .when(!exec, |d| {
                                     d.cursor_pointer().on_click(cx.listener(move |v, _, _, cx| {
-                                        v.logs.selected = (v.logs.selected != Some(i)).then_some(i);
+                                        let number = v.logs.lines.number(i);
+                                        v.logs.selected =
+                                            (v.logs.selected != Some(number)).then_some(number);
                                         cx.notify();
                                     }))
                                 })
@@ -1032,6 +1062,7 @@ impl KubeView {
         let full = self
             .logs
             .selected
+            .and_then(|n| self.logs.lines.position(n))
             .and_then(|i| self.logs.lines.get(i))
             .map(|l| l.plain());
         div()
@@ -1083,6 +1114,17 @@ impl KubeView {
             Err(e) => (e.clone(), p.err),
         });
         let shell = self.shell_command();
+        let offered = matches!(shell, Some(Ok(_)));
+        let intro = if cfg!(windows) {
+            "Rigel has no built-in terminal. For an interactive shell, copy this command into PowerShell:"
+        } else {
+            "Rigel has no built-in terminal. For an interactive shell, copy this command into a terminal:"
+        };
+        let shell = match shell {
+            Some(Ok(command)) => mono(command, p),
+            Some(Err(why)) => line_of(why, p.err, p),
+            None => div(),
+        };
         div()
             .flex()
             .flex_col()
@@ -1131,9 +1173,7 @@ impl KubeView {
                 .flex_none()
                 .px(s(12.)),
             )
-            .children(result.map(|(t, c)| {
-                line_of(t, c, p).flex_none().px(s(12.)).py(s(4.))
-            }))
+            .children(result.map(|(t, c)| line_of(t, c, p).flex_none().px(s(12.)).py(s(4.))))
             .children((self.exec.lines.dropped() > 0).then(|| {
                 line_of("Earlier output was dropped to limit memory.", p.warn, p)
                     .flex_none()
@@ -1150,23 +1190,19 @@ impl KubeView {
                     .py(s(8.))
                     .border_t_1()
                     .border_color(p.c(p.hairline))
-                    .child(line_of(
-                        "Rigel has no built-in terminal. For an interactive shell, copy this command into a terminal:",
-                        p.muted,
-                        p,
-                    ))
+                    .child(line_of(intro, p.muted, p))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(s(8.))
-                            .child(mono(shell.unwrap_or_default(), p).flex_1())
+                            .child(shell.flex_1())
                             .child(act(
                                 "kube-copy-shell",
                                 "Copy shell command",
                                 Some("copy"),
                                 BtnKind::Secondary,
-                                allowed,
+                                allowed && offered,
                                 p,
                                 cx,
                                 |v, _, cx| v.copy_shell_command(cx),
@@ -1294,14 +1330,22 @@ impl KubeView {
                     .into_any_element(),
                 ]
             }
-            Dialog::Review { prepared, name } => {
+            Dialog::Review {
+                prepared,
+                path,
+                name,
+            } => {
                 let runs = !prepared.programs.is_empty();
-                let mut review = shrinking_scroll("kube-review").gap(s(8.));
+                let mut review = shrinking_scroll("kube-review").gap(s(8.)).child(
+                    mono(format!("File: {}", visible(&path.display().to_string())), p).flex_none(),
+                );
                 for w in &prepared.warnings {
                     review = review.child(line_of(format!("Warning: {w}"), p.warn, p).flex_none());
                 }
                 if runs {
-                    review = review.children(programs(&prepared.programs, p));
+                    review = review
+                        .child(line_of(TRUSTED_WITH, p.muted, p).flex_none())
+                        .children(programs(&prepared.programs, None, p));
                 }
                 vec![
                     title(&if runs {
@@ -1331,17 +1375,28 @@ impl KubeView {
                     .into_any_element(),
                 ]
             }
-            Dialog::Approve { name, programs: list } => vec![
+            Dialog::Approve {
+                name,
+                programs: list,
+                approved,
+                warnings,
+            } => vec![
                 title(&format!("Allow \"{name}\" to run these programs?")).into_any_element(),
                 line_of(
-                    "This kubeconfig runs them on your computer to sign in, and they are new or changed since you approved them.",
+                    "This kubeconfig runs programs on your computer to sign in. Entries marked \"not yet approved\" are new or changed since you approved them.",
                     p.muted,
                     p,
                 )
                 .into_any_element(),
                 shrinking_scroll("kube-approve")
                     .gap(s(8.))
-                    .children(programs(list, p))
+                    .children(warnings.iter().enumerate().map(|(i, w)| {
+                        line_of(format!("Warning: {w}"), p.warn, p)
+                            .flex_none()
+                            .debug_selector(move || format!("kube-approve-warning-{i}"))
+                    }))
+                    .child(line_of(TRUSTED_WITH, p.muted, p).flex_none())
+                    .children(programs(list, Some(approved), p))
                     .into_any_element(),
                 buttons(vec![
                     cancel(cx),
@@ -1405,7 +1460,7 @@ impl KubeView {
                         format!(
                             "Profile {}, context {}, namespace {}.",
                             self.profile.as_deref().unwrap_or("-"),
-                            session.context(),
+                            clean(session.context()),
                             session.namespace()
                         ),
                         p.text,
@@ -1592,7 +1647,8 @@ impl KubeView {
 }
 
 /// The programs a kubeconfig runs, exactly as they will run.
-fn programs(list: &[LocalProgram], p: Palette) -> Vec<Div> {
+/// `approved` marks which entries of a saved profile still need approval.
+fn programs(list: &[LocalProgram], approved: Option<&[String]>, p: Palette) -> Vec<Div> {
     list.iter()
         .enumerate()
         .map(|(i, program)| {
@@ -1607,6 +1663,14 @@ fn programs(list: &[LocalProgram], p: Palette) -> Vec<Div> {
                 .bg(p.c(p.bg))
                 .border_1()
                 .border_color(p.c(p.hairline))
+                .children(approved.map(|known| {
+                    let (text, color) = if known.contains(&program.fingerprint) {
+                        ("approved before", p.muted)
+                    } else {
+                        ("not yet approved", p.warn)
+                    };
+                    div().flex().child(badge(text, p.c(color)))
+                }))
                 .child(line_of(
                     format!("User {}, for {}:", program.user, program.server),
                     p.muted,
@@ -1708,7 +1772,7 @@ fn events(d: &PodDetail, p: Palette) -> Div {
         .gap(s(3.))
         .child(section("Events", p));
     if let Some(e) = &d.events_error {
-        return out.child(line_of(e.clone(), p.err, p));
+        return out.child(line_of(without_cli_advice(e), p.err, p));
     }
     if d.events.is_empty() {
         return out.child(line_of("No events.", p.muted, p));

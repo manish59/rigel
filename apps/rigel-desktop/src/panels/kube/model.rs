@@ -3,8 +3,8 @@
 
 use std::collections::VecDeque;
 
-use rigel_k8s::PodRow;
 use rigel_k8s::sanitize::clean;
+use rigel_k8s::{Error, PodRow};
 
 /// Most lines kept of one log or command output.
 pub const MAX_LINES: usize = 10_000;
@@ -101,6 +101,18 @@ impl Lines {
     /// Lines dropped to stay within the limits.
     pub fn dropped(&self) -> usize {
         self.dropped
+    }
+
+    /// The number of line `ix` that stays the same when older lines are dropped.
+    pub fn number(&self, ix: usize) -> usize {
+        self.dropped + ix
+    }
+
+    /// Where the line numbered `number` is now, if it is still kept.
+    pub fn position(&self, number: usize) -> Option<usize> {
+        number
+            .checked_sub(self.dropped)
+            .filter(|ix| *ix < self.rows.len())
     }
 
     /// Everything kept, for the clipboard.
@@ -230,7 +242,12 @@ fn shell_word(word: &str, windows: bool) -> String {
     format!("'{escaped}'")
 }
 
-/// The command that opens an interactive shell in a terminal.
+/// A name that could show as something other than what it is, or end a line in a terminal.
+fn hides_something(word: &str) -> bool {
+    word.contains('\t') || clean(word) != word
+}
+
+/// The command that opens an interactive shell in a terminal, or why none is offered.
 pub fn shell_command(
     profile: &str,
     context: &str,
@@ -238,7 +255,17 @@ pub fn shell_command(
     pod: &str,
     container: Option<&str>,
     windows: bool,
-) -> String {
+) -> Result<String, String> {
+    if [profile, context, namespace, pod]
+        .into_iter()
+        .chain(container)
+        .any(hides_something)
+    {
+        return Err(
+            "A name here contains control or direction characters, so no shell command is offered."
+                .into(),
+        );
+    }
     let q = |w: &str| shell_word(w, windows);
     let mut out = format!(
         "rigel k8s shell {} --profile {} --kube-context={} -n {}",
@@ -250,7 +277,50 @@ pub fn shell_command(
     if let Some(c) = container {
         out.push_str(&format!(" -c {}", q(c)));
     }
+    Ok(out)
+}
+
+/// Remove advice about command-line commands from a library message: a window has its own
+/// controls for the same things.
+pub fn without_cli_advice(message: &str) -> String {
+    let mut out = message.to_owned();
+    while let Some(at) = ["(see `rigel ", "(use --", "(`rigel "]
+        .iter()
+        .find_map(|start| out.find(start))
+    {
+        let end = out[at..].find(')').map_or(out.len(), |e| at + e + 1);
+        let from = out[..at].trim_end().len();
+        out.replace_range(from..end, "");
+    }
+    // "... choose one (`rigel k8s use <context>`)" is handled above; anything left that
+    // still names a command is cut where its sentence starts.
+    if let Some(at) = out.find("`rigel ") {
+        let from = out[..at].rfind([':', '.', ';']).unwrap_or(at);
+        out.truncate(from);
+    }
     out
+}
+
+/// A library error as the window says it.
+pub fn window_text(error: &Error) -> String {
+    match error {
+        Error::NotAllowed(m) if m.contains("read-only") => {
+            "This profile is read-only. Turn on \"Allow changes\" above.".into()
+        }
+        Error::NotAllowed(_) => {
+            "Exec and port-forward are off for this profile. Turn on \"Allow exec\" above.".into()
+        }
+        other => without_cli_advice(&other.to_string()),
+    }
+}
+
+/// What an empty list says.
+pub fn empty_text(what: &str, selector: &str) -> String {
+    if selector.is_empty() {
+        format!("No {what} in this namespace.")
+    } else {
+        format!("No {what} match the label selector {selector} in this namespace.")
+    }
 }
 
 /// Indices of the pods whose name, status or node contains `filter` (any case).
@@ -314,12 +384,72 @@ mod tests {
     #[test]
     fn the_shell_command_quotes_hostile_names() {
         assert_eq!(
-            shell_command("dev", "kind-a", "shop", "web-1", Some("app"), false),
+            shell_command("dev", "kind-a", "shop", "web-1", Some("app"), false).unwrap(),
             "rigel k8s shell web-1 --profile dev --kube-context=kind-a -n shop -c app"
         );
-        let c = shell_command("dev", "a'; rm -rf ~ #", "shop", "web-1", None, false);
+        let c = shell_command("dev", "a'; rm -rf ~ #", "shop", "web-1", None, false).unwrap();
         assert!(c.contains(r"--kube-context='a'\''; rm -rf ~ #'"), "{c}");
-        let c = shell_command("dev", "a'b", "shop", "web-1", None, true);
+        let c = shell_command("dev", "a'b", "shop", "web-1", None, true).unwrap();
         assert!(c.contains("--kube-context='a''b'"), "{c}");
+    }
+
+    #[test]
+    fn no_shell_command_for_names_that_hide_something() {
+        for bad in [
+            "a\nrm -rf ~",
+            "a\u{1b}[2J",
+            "a\tb",
+            "a\u{202e}b",
+            "a\u{2066}b",
+        ] {
+            for windows in [false, true] {
+                assert!(shell_command("dev", bad, "shop", "web-1", None, windows).is_err());
+                assert!(shell_command("dev", "c", "shop", "web-1", Some(bad), windows).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn a_kept_line_keeps_its_number_when_older_ones_go() {
+        let mut l = Lines::default();
+        for i in 0..MAX_LINES {
+            l.push(Line::new(i.to_string(), LineKind::Plain));
+        }
+        let number = l.number(10);
+        for _ in 0..4 {
+            l.push(Line::new("new", LineKind::Plain));
+        }
+        assert_eq!(l.position(number), Some(6));
+        assert_eq!(l.get(6).unwrap().text, "10");
+        assert_eq!(l.position(l.dropped() - 1), None);
+    }
+
+    #[test]
+    fn an_empty_list_names_the_selector() {
+        assert_eq!(empty_text("pods", ""), "No pods in this namespace.");
+        assert!(empty_text("pods", "app=web").contains("label selector app=web"));
+    }
+
+    #[test]
+    fn library_advice_about_commands_is_removed() {
+        for (given, said) in [
+            (
+                "no context named \"x\" (see `rigel k8s contexts`)",
+                "no context named \"x\"",
+            ),
+            (
+                "a profile named \"x\" already exists (use --replace)",
+                "a profile named \"x\" already exists",
+            ),
+            (
+                "no current context: choose one (`rigel k8s use <context>`)",
+                "no current context: choose one",
+            ),
+            ("plain (text)", "plain (text)"),
+        ] {
+            assert_eq!(without_cli_advice(given), said);
+        }
+        let off = window_text(&Error::NotAllowed("... `rigel k8s profile set`".into()));
+        assert!(!off.contains("rigel"), "{off}");
     }
 }

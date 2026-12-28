@@ -19,8 +19,10 @@ use rigel_k8s::{
 use tokio::task::JoinHandle;
 
 use crate::exec::runtime;
-use model::Lines;
+use model::{Lines, window_text};
 
+/// Height of one line of log or command output, unscaled.
+const LINE_H: f32 = 18.;
 /// Most port forwards running at once.
 const MAX_FORWARDS: usize = 16;
 
@@ -112,9 +114,18 @@ impl<T> Table<T> {
             Err(e) => {
                 self.rows.clear();
                 self.truncated = false;
-                self.error = Some(e.to_string());
+                self.error = Some(window_text(&e));
             }
         }
+    }
+
+    /// Forget the rows, so they are loaded again; an answer on the way is dropped.
+    fn forget(&mut self) {
+        let seq = self.seq + 1;
+        *self = Self {
+            seq,
+            ..Self::default()
+        };
     }
 }
 
@@ -149,7 +160,7 @@ pub struct LogPane {
     pub ignore_case: bool,
     /// Why the last start failed.
     pub error: Option<String>,
-    /// Line shown in full under the list.
+    /// Line shown in full under the list, by its number ([`Lines::number`]).
     pub selected: Option<usize>,
     task: Option<Task<()>>,
 }
@@ -217,6 +228,8 @@ pub enum Dialog {
     Review {
         /// The read kubeconfig.
         prepared: Arc<Prepared>,
+        /// The file it was read from.
+        path: std::path::PathBuf,
         /// Profile name.
         name: String,
     },
@@ -226,6 +239,10 @@ pub enum Dialog {
         name: String,
         /// Every program of the kubeconfig.
         programs: Vec<LocalProgram>,
+        /// Fingerprints of those already approved.
+        approved: Vec<String>,
+        /// Warnings about the whole kubeconfig.
+        warnings: Vec<String>,
     },
     /// Remove this profile.
     Remove(String),
@@ -315,6 +332,12 @@ pub struct KubeView {
     pub dialog_error: Option<String>,
     /// Counts connections: answers for an older one are dropped.
     epoch: u64,
+    /// Context and namespace of the last connection, used again when reconnecting.
+    target: Option<(String, String)>,
+    /// Counts add-profile forms: what was read for a closed one is never saved.
+    add_form: u64,
+    /// The label selector the lists were loaded with.
+    pub listed_selector: String,
     next_forward: u64,
     inputs: Inputs,
     pod_scroll: UniformListScrollHandle,
@@ -330,21 +353,49 @@ struct Loaded {
     context: Option<String>,
     warnings: Vec<String>,
     programs: Vec<LocalProgram>,
+    approved: Vec<String>,
+    all_warnings: Vec<String>,
     session: rigel_k8s::Result<Session>,
 }
 
-async fn load_profile(store: Arc<ProfileStore>, name: String) -> rigel_k8s::Result<Loaded> {
+/// Read profile `name` and connect, to `target` (context, namespace) when given.
+async fn load_profile(
+    store: Arc<ProfileStore>,
+    name: String,
+    target: Option<(String, String)>,
+) -> rigel_k8s::Result<Loaded> {
     let source = tokio::task::spawn_blocking(move || store.source(&name))
         .await
         .map_err(|_| Error::Profile("reading the profile failed".into()))??;
-    let context = source.default_context();
+    let (context, namespace) = match target {
+        Some((c, n)) => (Some(c), Some(n)),
+        None => (source.default_context(), None),
+    };
     let raw = context.clone().unwrap_or_default();
+    let contexts = source.contexts();
+    // A program counts as approved only when the library says so for some context.
+    let mut approved = Vec::new();
+    for c in &contexts {
+        let waiting = source.untrusted_programs(&c.name);
+        for p in source.programs_for(&c.name) {
+            if !waiting.iter().any(|w| w.fingerprint == p.fingerprint) {
+                approved.push(p.fingerprint);
+            }
+        }
+    }
+    let options = ConnectOptions {
+        context: namespace.as_ref().and(context.clone()),
+        namespace,
+        // A window has no terminal for a credential program to ask on.
+        interactive_auth: false,
+    };
     Ok(Loaded {
-        contexts: source.contexts(),
+        contexts,
         warnings: source.context_warnings(&raw),
         programs: source.programs(),
-        // A window has no terminal for a credential program to ask on.
-        session: Session::connect(&source, ConnectOptions::default()).await,
+        approved,
+        all_warnings: source.warnings(),
+        session: Session::connect(&source, options).await,
         context,
     })
 }
@@ -434,6 +485,9 @@ impl KubeView {
             add: AddForm::default(),
             dialog_error: None,
             epoch: 0,
+            target: None,
+            add_form: 0,
+            listed_selector: String::new(),
             next_forward: 0,
             inputs,
             pod_scroll: UniformListScrollHandle::new(),
@@ -517,7 +571,7 @@ impl KubeView {
                 v.store = Some(store);
                 v.reload_profiles(cx);
             }
-            Err(e) => v.error = Some(e.to_string()),
+            Err(e) => v.error = Some(window_text(&e)),
         });
     }
 
@@ -527,7 +581,7 @@ impl KubeView {
                 v.profiles = list;
                 v.follow_profiles(cx);
             }
-            Err(e) => v.error = Some(e.to_string()),
+            Err(e) => v.error = Some(window_text(&e)),
         });
     }
 
@@ -553,7 +607,9 @@ impl KubeView {
             }
             None => {
                 if self.profile.take().is_some() {
-                    self.disconnect(false);
+                    self.target = None;
+                    self.notice = None;
+                    self.disconnect();
                     self.contexts.clear();
                     self.context = None;
                 }
@@ -565,66 +621,71 @@ impl KubeView {
         }
     }
 
-    /// Drop the connection and, unless `keep`, everything shown from it.
-    fn disconnect(&mut self, keep: bool) {
+    /// Drop the connection and everything shown from it. Port forwards and the outcome of
+    /// the last action stay.
+    fn disconnect(&mut self) {
         self.epoch += 1;
         self.session = None;
         self.connecting = false;
         self.error = None;
         self.warnings.clear();
         self.exec = ExecPane::default();
+        self.pod = None;
         self.logs.task = None;
         self.logs.running = false;
+        self.logs.lines.clear();
+        self.logs.error = None;
+        self.logs.selected = None;
         if matches!(self.dialog, Some(Dialog::Confirm { .. })) {
             self.dialog = None;
         }
-        self.pods.loading = false;
-        self.deployments.loading = false;
-        self.services.loading = false;
-        self.events.loading = false;
-        if !keep {
-            self.pod = None;
-            self.logs.lines.clear();
-            self.logs.error = None;
-            self.logs.selected = None;
-            self.pods = Table::default();
-            self.deployments = Table::default();
-            self.services = Table::default();
-            self.events = Table::default();
-            self.namespaces.clear();
-            self.namespaces_note = None;
-            self.notice = None;
+        self.pods.forget();
+        self.deployments.forget();
+        self.services.forget();
+        self.events.forget();
+        self.namespaces.clear();
+        self.namespaces_note = None;
+    }
+
+    /// Say so when a followed log is about to be stopped by a permission change.
+    fn note_stopped_log(&mut self) {
+        if self.logs.running && self.logs.follow && !self.logs.previous {
+            self.notice = Some(Ok(
+                "Permissions changed: the followed log was stopped. Open the pod again to follow it."
+                    .into(),
+            ));
         }
     }
 
     /// Switch to profile `name` and connect.
     pub fn choose_profile(&mut self, name: String, cx: &mut Context<Self>) {
         self.dialog = None;
-        self.disconnect(false);
+        self.notice = None;
+        self.target = None;
+        self.disconnect();
         self.contexts.clear();
         self.context = None;
         self.profile = Some(name);
         self.connect(cx);
     }
 
-    /// Connect the chosen profile with its remembered context and namespace.
+    /// Connect the chosen profile: to where the window was, else to the remembered context
+    /// and namespace.
     pub fn connect(&mut self, cx: &mut Context<Self>) {
         let (Some(name), Some(store)) = (self.profile.clone(), self.store.clone()) else {
             return;
         };
-        self.epoch += 1;
-        self.session = None;
+        self.disconnect();
         self.connecting = true;
-        self.error = None;
         self.request(
             cx,
-            load_profile(store, name.clone()),
+            load_profile(store, name.clone(), self.target.clone()),
             move |v, loaded, cx| {
                 v.connecting = false;
                 let loaded = match loaded {
                     Ok(l) => l,
                     Err(e) => {
-                        v.error = Some(e.to_string());
+                        v.error = Some(window_text(&e));
                         return;
                     }
                 };
@@ -633,24 +694,28 @@ impl KubeView {
                 v.warnings = loaded.warnings;
                 match loaded.session {
                     Ok(session) => {
+                        let at = (session.context().to_owned(), session.namespace().to_owned());
+                        v.context = Some(at.0.clone());
+                        v.target = Some(at);
                         v.session = Some(session);
                         v.load_namespaces(cx);
                         v.refresh(cx);
-                        v.reload_pod(cx);
                     }
                     Err(e @ Error::ProgramNotTrusted(_)) => {
-                        v.error = Some(e.to_string());
+                        v.error = Some(window_text(&e));
                         v.dialog_error = None;
                         v.dialog = Some(Dialog::Approve {
                             name,
                             programs: loaded.programs,
+                            approved: loaded.approved,
+                            warnings: loaded.all_warnings,
                         });
                     }
                     Err(Error::NotFound(_) | Error::Kubeconfig(_)) if v.context.is_none() => {
                         v.error =
                             Some("This kubeconfig has no current context: choose one.".into());
                     }
-                    Err(e) => v.error = Some(e.to_string()),
+                    Err(e) => v.error = Some(window_text(&e)),
                 }
             },
         );
@@ -668,8 +733,10 @@ impl KubeView {
             return;
         };
         self.dialog = None;
+        self.notice = None;
+        self.target = None;
         let profile = name.clone();
-        self.disconnect(false);
+        self.disconnect();
         self.connecting = true;
         self.with_store(
             cx,
@@ -681,7 +748,7 @@ impl KubeView {
                 // Reconnect either way, so the window shows what is selected now.
                 v.connect(cx);
                 if let Err(e) = r {
-                    v.notice = Some(Err(e.to_string()));
+                    v.notice = Some(Err(window_text(&e)));
                 }
             },
         );
@@ -712,12 +779,10 @@ impl KubeView {
         // Stop what is no longer allowed now, not when the settings are saved.
         if exec == Some(false) {
             self.forwards.retain(|f| f.profile != name);
-            self.exec = ExecPane::default();
         }
-        if exec == Some(false) || write == Some(false) {
-            self.session = None;
-            self.epoch += 1;
-        }
+        self.note_stopped_log();
+        self.disconnect();
+        self.connecting = true;
         self.with_store(
             cx,
             move |s| {
@@ -730,7 +795,7 @@ impl KubeView {
                     v.permissions_changed(cx);
                 }
                 Err(e) => {
-                    v.notice = Some(Err(e.to_string()));
+                    v.notice = Some(Err(window_text(&e)));
                     v.permissions_changed(cx);
                 }
             },
@@ -746,13 +811,13 @@ impl KubeView {
         if !allows_exec && let Some(name) = &self.profile {
             self.forwards.retain(|f| &f.profile != name);
         }
-        self.disconnect(true);
+        self.note_stopped_log();
         self.connect(cx);
     }
 
     /// Approve the shown programs for profile `name`, then connect.
     pub fn approve(&mut self, cx: &mut Context<Self>) {
-        let Some(Dialog::Approve { name, programs }) = self.dialog.take() else {
+        let Some(Dialog::Approve { name, programs, .. }) = self.dialog.take() else {
             return;
         };
         self.with_store(
@@ -760,13 +825,14 @@ impl KubeView {
             move |s| s.approve(&name, &programs),
             |v, r, cx| match r {
                 Ok(()) => v.connect(cx),
-                Err(e) => v.error = Some(e.to_string()),
+                Err(e) => v.error = Some(window_text(&e)),
             },
         );
     }
 
     /// Show the add-profile form.
     pub fn show_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_form += 1;
         self.add = AddForm::default();
         self.dialog_error = None;
         for i in [&self.inputs.name, &self.inputs.path] {
@@ -837,31 +903,38 @@ impl KubeView {
             return;
         }
         self.dialog_error = None;
-        let job = runtime().spawn_blocking(move || Prepared::read(std::path::Path::new(&path)));
+        let form = self.add_form;
+        let job = runtime().spawn_blocking(move || {
+            // The path shown for review is the one that is read and, for a link, kept.
+            let path = std::path::PathBuf::from(path);
+            let path = std::fs::canonicalize(&path).unwrap_or(path);
+            Prepared::read(&path).map(|prepared| (prepared, path))
+        });
         Self::spawn(cx, job, move |v, read, cx| {
-            // Cancelled meanwhile.
-            if !matches!(v.dialog, Some(Dialog::Add)) {
+            // Cancelled meanwhile, or another form.
+            if v.add_form != form || !matches!(v.dialog, Some(Dialog::Add)) {
                 return;
             }
             match read {
-                Ok(prepared) => {
+                Ok((prepared, path)) => {
                     let quiet = prepared.programs.is_empty() && prepared.warnings.is_empty();
                     v.dialog = Some(Dialog::Review {
                         prepared: Arc::new(prepared),
+                        path,
                         name,
                     });
                     if quiet {
                         v.confirm_add(cx);
                     }
                 }
-                Err(e) => v.dialog_error = Some(e.to_string()),
+                Err(e) => v.dialog_error = Some(window_text(&e)),
             }
         });
     }
 
     /// Save the reviewed kubeconfig: the user has seen its programs and allowed them.
     pub fn confirm_add(&mut self, cx: &mut Context<Self>) {
-        let Some(Dialog::Review { prepared, name }) = self.dialog.take() else {
+        let Some(Dialog::Review { prepared, name, .. }) = self.dialog.take() else {
             return;
         };
         let options = rigel_k8s::AddOptions {
@@ -872,6 +945,7 @@ impl KubeView {
             approve_programs: true,
         };
         let added = name.clone();
+        let form = self.add_form;
         self.with_store(
             cx,
             move |s| {
@@ -883,10 +957,11 @@ impl KubeView {
                     v.profiles = list;
                     v.choose_profile(added, cx);
                 }
-                Err(e) => {
-                    v.dialog_error = Some(e.to_string());
+                Err(e) if v.add_form == form => {
+                    v.dialog_error = Some(window_text(&e));
                     v.dialog = Some(Dialog::Add);
                 }
+                Err(e) => v.notice = Some(Err(window_text(&e))),
             },
         );
     }
@@ -908,7 +983,7 @@ impl KubeView {
                     v.profiles = list;
                     v.follow_profiles(cx);
                 }
-                Err(e) => v.notice = Some(Err(e.to_string())),
+                Err(e) => v.notice = Some(Err(window_text(&e))),
             },
         );
     }
@@ -931,7 +1006,7 @@ impl KubeView {
                 }
                 Err(e) => {
                     v.namespaces.clear();
-                    v.namespaces_note = Some(format!("Type a namespace name. {e}"));
+                    v.namespaces_note = Some(format!("Type a namespace name. {}", window_text(&e)));
                 }
             },
         );
@@ -941,6 +1016,7 @@ impl KubeView {
     pub fn show_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.tab = tab;
         self.close_pod(cx);
+        self.apply_selector(cx);
         let loaded = match tab {
             Tab::Pods => self.pods.loaded,
             Tab::Deployments => self.deployments.loaded,
@@ -954,6 +1030,17 @@ impl KubeView {
         cx.notify();
     }
 
+    /// Lists loaded with another label selector are loaded again.
+    fn apply_selector(&mut self, cx: &mut Context<Self>) {
+        let typed = self.inputs.selector.read(cx).value().trim().to_owned();
+        if typed != self.listed_selector {
+            self.listed_selector = typed;
+            self.pods.forget();
+            self.deployments.forget();
+            self.services.forget();
+        }
+    }
+
     /// Load the shown list again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.session.clone() else {
@@ -963,8 +1050,8 @@ impl KubeView {
             }
             return;
         };
-        let selector = self.inputs.selector.read(cx).value().trim().to_owned();
-        let selector = (!selector.is_empty()).then_some(selector);
+        self.apply_selector(cx);
+        let selector = (!self.listed_selector.is_empty()).then(|| self.listed_selector.clone());
         match self.tab {
             Tab::Pods => {
                 let seq = self.pods.start();
@@ -1065,6 +1152,7 @@ impl KubeView {
     pub fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
         let was = self.dialog.take().is_some();
         if was {
+            self.add_form += 1;
             self.dialog_error = None;
             cx.notify();
         }

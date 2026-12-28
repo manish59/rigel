@@ -14,6 +14,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::{Collection, open_app, open_view, wait_until};
 use crate::exec::runtime;
 use crate::panels::host::Tool;
+use crate::panels::kube::model::{Line, LineKind, MAX_LINES};
 use crate::panels::kube::{Change, Dialog, KubeView, PodTab, Tab};
 
 struct Profiles {
@@ -111,6 +112,20 @@ fn cluster() -> MockServer {
         get(
             "/api/v1/namespaces/shop/pods/web-1/log",
             ResponseTemplate::new(200).set_body_string("start\nERROR \u{1b}[31mboom\nend\n"),
+        )
+        .mount(&server)
+        .await;
+        get(
+            "/api/v1/namespaces/shop/pods/slow-1",
+            ResponseTemplate::new(200).set_body_json(pod("slow-1", "Running")),
+        )
+        .mount(&server)
+        .await;
+        get(
+            "/api/v1/namespaces/shop/pods/slow-1/log",
+            ResponseTemplate::new(200)
+                .set_body_string("late\n")
+                .set_delay(std::time::Duration::from_secs(25)),
         )
         .mount(&server)
         .await;
@@ -327,6 +342,10 @@ async fn kube_program_consent_is_asked_before_adding(cx: &mut TestAppContext) {
         view.read_with(c, |v, _| matches!(v.dialog, Some(Dialog::Review { .. })))
     });
     view.read_with(vcx, |v, _| {
+        let Some(Dialog::Review { path, .. }) = &v.dialog else {
+            panic!()
+        };
+        assert_eq!(path, &file.canonicalize().unwrap());
         let Some(Dialog::Review { prepared, .. }) = &v.dialog else {
             panic!()
         };
@@ -514,7 +533,11 @@ async fn kube_deployments_scale_and_selector_logs_passes(cx: &mut TestAppContext
     });
     wait_until(vcx, "the scaling", |c| {
         view.read_with(c, |v, _| {
-            v.notice == Some(Ok("Scaled deployment web to 2.".into()))
+            v.notice
+                == Some(Ok(
+                    "Scaled deployment web to 2 (profile dev, context test, namespace shop)."
+                        .into(),
+                ))
         })
     });
     for tab in [Tab::Services, Tab::Events] {
@@ -581,4 +604,265 @@ async fn kube_changed_program_is_refused_until_allowed(cx: &mut TestAppContext) 
     });
     let source = profiles.store.source("dev").unwrap();
     assert!(source.untrusted_programs("test").is_empty());
+}
+
+#[gpui::test]
+async fn kube_permission_change_keeps_the_target_and_clears_the_views(cx: &mut TestAppContext) {
+    let server = cluster();
+    let profiles = Profiles::new();
+    profiles.add(&server.uri(), false, false);
+    let (view, vcx) = open_window(cx, &profiles);
+    wait_for_pods(vcx, &view);
+    vcx.update(|_, a| view.update(a, |v, cx| v.show_tab(Tab::Deployments, cx)));
+    wait_until(vcx, "the deployments", |c| {
+        view.read_with(c, |v, _| v.deployments.rows.len() == 1)
+    });
+    vcx.update(|_, a| {
+        view.update(a, |v, cx| {
+            v.show_tab(Tab::Pods, cx);
+            v.open_pod("slow-1".into(), cx);
+            v.show_pod_tab(PodTab::Logs, cx);
+            assert!(v.logs.running);
+        })
+    });
+    // Another program changes the saved namespace: the window must not follow it now.
+    profiles
+        .store
+        .select("dev", None, Some("elsewhere"))
+        .unwrap();
+    vcx.update(|_, a| view.update(a, |v, cx| v.set_permissions(None, Some(true), cx)));
+    wait_until(vcx, "the reconnect", |c| {
+        view.read_with(c, |v, _| {
+            v.session.as_ref().is_some_and(|s| s.permissions().write)
+        })
+    });
+    view.read_with(vcx, |v, _| {
+        let session = v.session.as_ref().unwrap();
+        assert_eq!((session.context(), session.namespace()), ("test", "shop"));
+        assert!(v.pod.is_none() && !v.logs.running && v.logs.lines.len() == 0);
+        assert!(v.deployments.rows.is_empty() && !v.deployments.loaded);
+        let Some(Ok(notice)) = &v.notice else {
+            panic!("{:?}", v.notice)
+        };
+        assert!(notice.contains("followed log was stopped"), "{notice}");
+    });
+}
+
+#[gpui::test]
+async fn kube_a_running_command_is_not_started_again(cx: &mut TestAppContext) {
+    let server = cluster();
+    let profiles = Profiles::new();
+    profiles.add(&server.uri(), true, false);
+    let (view, vcx) = open_window(cx, &profiles);
+    wait_for_pods(vcx, &view);
+    vcx.update(|window, a| {
+        view.update(a, |v, cx| {
+            v.open_pod("web-1".into(), cx);
+            v.set_command("ls", window, cx);
+            v.run_command(cx);
+            assert!(v.exec.running);
+            // A second Enter: nothing is restarted, not even the command is read.
+            v.set_command("echo 'unclosed", window, cx);
+            v.run_command(cx);
+            assert!(v.exec.running && v.exec.result.is_none());
+        })
+    });
+}
+
+#[gpui::test]
+async fn kube_change_outcome_is_reported_after_switching(cx: &mut TestAppContext) {
+    let server = cluster();
+    let profiles = Profiles::new();
+    profiles.add(&server.uri(), false, true);
+    let (view, vcx) = open_window(cx, &profiles);
+    wait_for_pods(vcx, &view);
+    let at = "(profile dev, context test, namespace shop)";
+    for (pod, said) in [
+        ("web-1", format!("Deleted pod web-1 {at}.")),
+        ("worker-1", format!("Could not delete pod worker-1 {at}: ")),
+    ] {
+        vcx.update(|window, a| {
+            view.update(a, |v, cx| {
+                v.ask(Change::DeletePod(pod.into()), window, cx);
+                v.confirm_change(cx);
+                v.choose_namespace("default".into(), cx);
+            })
+        });
+        wait_until(vcx, "the outcome", |c| {
+            view.read_with(
+                c,
+                |v, _| matches!(&v.notice, Some(Ok(t) | Err(t)) if t.starts_with(&said)),
+            )
+        });
+        vcx.update(|_, a| view.update(a, |v, cx| v.choose_namespace("shop".into(), cx)));
+        wait_for_pods(vcx, &view);
+    }
+}
+
+#[gpui::test]
+async fn kube_a_cancelled_add_is_never_saved(cx: &mut TestAppContext) {
+    let profiles = Profiles::new();
+    // Nothing to review: without a cancel it would be saved at once.
+    let file = profiles.kubeconfig("https://127.0.0.1:1", "{token: sekret-token}");
+    let (view, vcx) = open_window(cx, &profiles);
+    vcx.update(|window, a| {
+        view.update(a, |v, cx| {
+            v.show_add(window, cx);
+            v.fill_add("cancelled", file.to_str().unwrap(), window, cx);
+            v.continue_add(cx);
+            assert!(v.dismiss(cx));
+            v.show_add(window, cx);
+        })
+    });
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        vcx.run_until_parked();
+    }
+    view.read_with(vcx, |v, _| assert!(matches!(v.dialog, Some(Dialog::Add))));
+    assert!(profiles.store.list().unwrap().is_empty());
+}
+
+#[gpui::test]
+async fn kube_hostile_context_names_get_no_shell_command(cx: &mut TestAppContext) {
+    let server = cluster();
+    let profiles = Profiles::new();
+    let file = profiles.kubeconfig(&server.uri(), "{token: sekret-token}");
+    let hostile = "\"te\u{202E}st\"";
+    let text = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace(
+            "current-context: test",
+            &format!("current-context: {hostile}"),
+        )
+        .replace("name: test,", &format!("name: {hostile},"));
+    std::fs::write(&file, text).unwrap();
+    let options = AddOptions {
+        allow_exec: true,
+        ..AddOptions::default()
+    };
+    profiles
+        .store
+        .add("dev", &Prepared::read(&file).unwrap(), options)
+        .unwrap();
+    let (view, vcx) = open_window(cx, &profiles);
+    wait_for_pods(vcx, &view);
+    vcx.update(|_, a| view.update(a, |v, cx| v.open_pod("web-1".into(), cx)));
+    view.read_with(vcx, |v, _| {
+        assert!(v.session.as_ref().unwrap().context().contains('\u{202E}'));
+        assert_eq!(v.contexts[0].name, "test");
+        assert!(matches!(v.shell_command(), Some(Err(_))));
+    });
+}
+
+#[gpui::test]
+async fn kube_selected_line_and_selector_reload_passes(cx: &mut TestAppContext) {
+    let server = cluster();
+    let profiles = Profiles::new();
+    profiles.add(&server.uri(), false, false);
+    let (view, vcx) = open_window(cx, &profiles);
+    wait_for_pods(vcx, &view);
+    vcx.update(|_, a| {
+        view.update(a, |v, _| {
+            let line = |i: usize| Line::new(i.to_string(), LineKind::Plain);
+            v.add_log_lines((0..MAX_LINES).map(line));
+            v.logs.selected = Some(v.logs.lines.number(100));
+            v.add_log_lines((0..50).map(line));
+            let at = v.logs.lines.position(v.logs.selected.unwrap()).unwrap();
+            assert_eq!(
+                (at, v.logs.lines.get(at).unwrap().text.as_str()),
+                (50, "100")
+            );
+            // Once the line itself is dropped, the selection goes with it.
+            v.add_log_lines((0..60).map(line));
+            assert_eq!(v.logs.selected, None);
+        })
+    });
+
+    vcx.update(|_, a| view.update(a, |v, cx| v.show_tab(Tab::Deployments, cx)));
+    wait_until(vcx, "the deployments", |c| {
+        view.read_with(c, |v, _| v.deployments.loaded)
+    });
+    vcx.update(|window, a| {
+        view.update(a, |v, cx| {
+            v.set_selector("app=web", window, cx);
+            v.show_tab(Tab::Pods, cx);
+            assert_eq!(v.listed_selector, "app=web");
+            // Loaded without the selector, so not shown again as it is.
+            assert!(!v.deployments.loaded && v.deployments.rows.is_empty());
+        })
+    });
+    wait_for_pods(vcx, &view);
+    let asked = runtime().block_on(server.received_requests()).unwrap();
+    assert!(asked.iter().any(|r| {
+        r.url
+            .query()
+            .is_some_and(|q| q.contains("labelSelector=app"))
+    }));
+}
+
+#[gpui::test]
+async fn kube_approval_shows_warnings_and_what_is_not_approved(cx: &mut TestAppContext) {
+    let profiles = Profiles::new();
+    let file = profiles.dir.path().join("two.yaml");
+    let write = |second: &str| {
+        let user = |name: &str, arg: &str| {
+            format!(
+                "{{name: {name}, user: {{exec: {{apiVersion: client.authentication.k8s.io/v1, \
+                 command: rigel-no-such-helper, args: [{arg}]}}}}}}"
+            )
+        };
+        std::fs::write(
+            &file,
+            format!(
+                "apiVersion: v1\nkind: Config\ncurrent-context: b\n\
+                 clusters: [{{name: c, cluster: {{server: 'https://127.0.0.1:1', insecure-skip-tls-verify: true}}}}]\n\
+                 contexts: [{{name: a, context: {{cluster: c, user: ua}}}}, {{name: b, context: {{cluster: c, user: ub}}}}]\n\
+                 users: [{}, {}]\n",
+                user("ua", "same"),
+                user("ub", second)
+            ),
+        )
+        .unwrap();
+    };
+    write("old");
+    let options = AddOptions {
+        link: true,
+        approve_programs: true,
+        ..AddOptions::default()
+    };
+    profiles
+        .store
+        .add("dev", &Prepared::read(&file).unwrap(), options)
+        .unwrap();
+    write("new");
+    let (view, vcx) = open_window(cx, &profiles);
+    wait_until(vcx, "the consent dialog", |c| {
+        view.read_with(c, |v, _| matches!(v.dialog, Some(Dialog::Approve { .. })))
+    });
+    view.read_with(vcx, |v, _| {
+        let Some(Dialog::Approve {
+            programs,
+            approved,
+            warnings,
+            ..
+        }) = &v.dialog
+        else {
+            panic!()
+        };
+        let waiting: Vec<_> = programs
+            .iter()
+            .filter(|p| !approved.contains(&p.fingerprint))
+            .map(|p| p.command_line())
+            .collect();
+        assert_eq!(programs.len(), 2);
+        assert_eq!(waiting, ["rigel-no-such-helper new"]);
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("insecure-skip-tls-verify"))
+        );
+    });
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("kube-approve-warning-0").is_some());
 }
