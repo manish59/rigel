@@ -110,13 +110,27 @@ fn image_of(b: &[u8]) -> Option<ImageInfo> {
             height: le16(8),
         });
     }
-    if b.starts_with(b"BM") && b.len() >= 26 {
+    // "BM" alone also starts ordinary text ("BMW,..."): require the zero reserved bytes and a
+    // known DIB header size.
+    if b.starts_with(b"BM") && b.len() >= 26 && b[6..10] == [0; 4] {
         let le32 = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
-        return Some(ImageInfo {
-            format: "bmp",
-            width: Some(le32(18)),
-            height: Some(le32(22).min(i32::MAX as u32)),
-        });
+        let size = match le32(14) {
+            // OS/2 core header: 16-bit sizes.
+            12 => Some((le16(18), le16(20))),
+            // A negative height means the rows run top-down.
+            40 | 52 | 56 | 64 | 108 | 124 => Some((
+                Some(le32(18)),
+                Some(i32::from_le_bytes(le32(22).to_le_bytes()).unsigned_abs()),
+            )),
+            _ => None,
+        };
+        if let Some((width, height)) = size {
+            return Some(ImageInfo {
+                format: "bmp",
+                width,
+                height,
+            });
+        }
     }
     if b.len() >= 12 && &b[..4] == b"RIFF" && &b[8..12] == b"WEBP" {
         let (mut w, mut h) = (None, None);
@@ -240,6 +254,14 @@ pub fn classify(
     PreviewKind::Text
 }
 
+/// Drop a multi-byte character that truncation cut in half at the end of `b`.
+fn whole_chars(b: &[u8]) -> &[u8] {
+    match std::str::from_utf8(b) {
+        Err(e) if e.error_len().is_none() => &b[..e.valid_up_to()],
+        _ => b,
+    }
+}
+
 /// Keep at most [`max`] bytes of [`s`], ending on a character boundary.
 fn cap_str(s: &str, max: usize) -> (&str, bool) {
     if s.len() <= max {
@@ -263,7 +285,7 @@ fn cap_chars(s: &str, max: usize) -> String {
 }
 
 /// Parse delimited text into at most [`max_rows`] rows of [`max_cols`] cells (RFC 4180 quoting).
-/// The flag tells that rows were left out.
+/// The flag tells that something was left out: rows, columns or the end of a cell.
 pub fn parse_delimited(
     text: &str,
     delim: char,
@@ -278,9 +300,13 @@ pub fn parse_delimited(
     let mut quoted = false;
     let mut cell_has = false;
     let mut chars = text.chars().peekable();
-    let finish_cell = |row: &mut Vec<String>, cell: &mut String| {
+    let mut left_out = false;
+    let finish_cell = |row: &mut Vec<String>, cell: &mut String, left_out: &mut bool| {
         if row.len() < max_cols {
+            *left_out |= cell.chars().nth(max_cell_chars).is_some();
             row.push(cap_chars(cell, max_cell_chars));
+        } else {
+            *left_out = true;
         }
         cell.clear();
     };
@@ -306,17 +332,17 @@ pub fn parse_delimited(
                 cell_has = true;
             }
             c if c == delim => {
-                finish_cell(&mut row, &mut cell);
+                finish_cell(&mut row, &mut cell, &mut left_out);
                 cell_has = false;
             }
             '\r' => {}
             '\n' => {
-                finish_cell(&mut row, &mut cell);
+                finish_cell(&mut row, &mut cell, &mut left_out);
                 cell_has = false;
                 rows.push(std::mem::take(&mut row));
                 if rows.len() >= max_rows {
                     let rest = chars.any(|c| !c.is_whitespace());
-                    return (rows, rest);
+                    return (rows, rest || left_out);
                 }
             }
             c => {
@@ -328,10 +354,10 @@ pub fn parse_delimited(
         }
     }
     if cell_has || !row.is_empty() || !cell.is_empty() {
-        finish_cell(&mut row, &mut cell);
+        finish_cell(&mut row, &mut cell, &mut left_out);
         rows.push(row);
     }
-    (rows, false)
+    (rows, left_out)
 }
 
 fn delimiter(text: &str, key: Option<&str>, content_type: Option<&str>) -> char {
@@ -382,7 +408,7 @@ pub fn preview(
         PreviewKind::Image => p.image = image_of(head),
         PreviewKind::Binary => p.hex = Some(hex_head(head)),
         PreviewKind::Json | PreviewKind::Text => {
-            let lossy = String::from_utf8_lossy(head);
+            let lossy = String::from_utf8_lossy(if cut { whole_chars(head) } else { head });
             let s: &str = &lossy;
             if kind == PreviewKind::Json && !cut {
                 match serde_json::from_str::<Value>(s)
@@ -403,7 +429,7 @@ pub fn preview(
             p.text = Some(s.to_owned());
         }
         PreviewKind::Csv => {
-            let lossy = String::from_utf8_lossy(head);
+            let lossy = String::from_utf8_lossy(if cut { whole_chars(head) } else { head });
             let s: &str = &lossy;
             let d = delimiter(s, key, content_type);
             // A cut-off body ends in a partial row: drop it.
@@ -420,6 +446,10 @@ pub fn preview(
     }
     p
 }
+
+/// The LCS table has one cell per pair of differing lines, so both sides are capped.
+const HARD_MAX_LINES: usize = 5_000;
+const HARD_MAX_CONTEXT: usize = 1_000;
 
 /// What happened to a line in a diff.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -453,11 +483,11 @@ pub struct DiffLine {
 pub struct DiffCaps {
     /// Largest object compared, per side (hard limit 4 MiB).
     pub max_bytes: usize,
-    /// Most differing lines compared per side (after common ends are skipped).
+    /// Most differing lines compared per side, after common ends are skipped (hard limit 5000).
     pub max_lines: usize,
     /// Most lines or changes returned.
     pub max_output: usize,
-    /// Unchanged lines kept around each change.
+    /// Unchanged lines kept around each change (hard limit 1000).
     pub context: usize,
 }
 
@@ -514,12 +544,13 @@ pub fn diff_text(a: &str, b: &str, caps: &DiffCaps) -> Result<TextDiff, String> 
         .take_while(|(x, y)| x == y)
         .count();
     let (am, bm) = (&al[pre..al.len() - suf], &bl[pre..bl.len() - suf]);
-    if am.len() > caps.max_lines || bm.len() > caps.max_lines {
+    let max_lines = caps.max_lines.min(HARD_MAX_LINES);
+    if am.len() > max_lines || bm.len() > max_lines {
         return Err(format!(
-            "too many differing lines to compare (limit {} per object)",
-            caps.max_lines
+            "too many differing lines to compare (limit {max_lines} per object)"
         ));
     }
+    let context = caps.context.min(HARD_MAX_CONTEXT);
     // LCS table over the differing middle.
     let (n, m) = (am.len(), bm.len());
     let w = m + 1;
@@ -534,7 +565,13 @@ pub fn diff_text(a: &str, b: &str, caps: &DiffCaps) -> Result<TextDiff, String> 
         }
     }
     let mut all: Vec<DiffLine> = Vec::new();
-    for (i, l) in al.iter().enumerate().take(pre) {
+    // Only the context next to the changes is built from the common ends.
+    for (i, l) in al
+        .iter()
+        .enumerate()
+        .take(pre)
+        .skip(pre.saturating_sub(context))
+    {
         all.push(line_of(DiffOp::Same, l, Some(i + 1), Some(i + 1)));
     }
     let (mut i, mut j) = (0, 0);
@@ -559,7 +596,7 @@ pub fn diff_text(a: &str, b: &str, caps: &DiffCaps) -> Result<TextDiff, String> 
             j += 1;
         }
     }
-    for k in 0..suf {
+    for k in 0..suf.min(context) {
         let (ai, bi) = (al.len() - suf + k, bl.len() - suf + k);
         all.push(line_of(DiffOp::Same, al[ai], Some(ai + 1), Some(bi + 1)));
     }
@@ -567,8 +604,8 @@ pub fn diff_text(a: &str, b: &str, caps: &DiffCaps) -> Result<TextDiff, String> 
     let mut keep = vec![false; all.len()];
     for (idx, l) in all.iter().enumerate() {
         if l.op != DiffOp::Same {
-            let lo = idx.saturating_sub(caps.context);
-            let hi = (idx + caps.context + 1).min(all.len());
+            let lo = idx.saturating_sub(context);
+            let hi = (idx + context + 1).min(all.len());
             keep[lo..hi].iter_mut().for_each(|k| *k = true);
         }
     }
@@ -626,11 +663,42 @@ pub struct JsonDiff {
     pub truncated: bool,
 }
 
+/// Collects serialised JSON up to `room` bytes, then fails so serialising stops.
+struct Capped {
+    buf: Vec<u8>,
+    room: usize,
+}
+
+impl std::io::Write for Capped {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let n = data.len().min(self.room - self.buf.len());
+        self.buf.extend_from_slice(&data[..n]);
+        if n == 0 && !data.is_empty() {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn show(v: &Value) -> String {
-    cap_chars(&v.to_string(), 200)
+    // 201 characters of at most 4 bytes: enough to tell whether 200 were exceeded.
+    let mut w = Capped {
+        buf: Vec::new(),
+        room: 804,
+    };
+    // An error here only means the value is longer than what is shown.
+    let _ = serde_json::to_writer(&mut w, v);
+    cap_chars(&String::from_utf8_lossy(whole_chars(&w.buf)), 200)
 }
 
 struct Walk {
+    /// Values compared, to check the walk stops at the cap.
+    #[cfg(test)]
+    visited: usize,
     max: usize,
     out: Vec<JsonChange>,
     truncated: bool,
@@ -657,9 +725,19 @@ impl Walk {
     }
 
     fn walk(&mut self, a: &Value, b: &Value, path: &str) {
+        #[cfg(test)]
+        {
+            self.visited += 1;
+        }
+        if self.truncated {
+            return;
+        }
         match (a, b) {
             (Value::Object(x), Value::Object(y)) => {
                 for (k, av) in x {
+                    if self.truncated {
+                        return;
+                    }
                     let p = format!("{path}/{}", k.replace('~', "~0").replace('/', "~1"));
                     match y.get(k) {
                         Some(bv) => self.walk(av, bv, &p),
@@ -667,6 +745,9 @@ impl Walk {
                     }
                 }
                 for (k, bv) in y {
+                    if self.truncated {
+                        return;
+                    }
                     if !x.contains_key(k) {
                         let p = format!("{path}/{}", k.replace('~', "~0").replace('/', "~1"));
                         self.push(&p, ChangeKind::Added, None, Some(bv));
@@ -675,6 +756,9 @@ impl Walk {
             }
             (Value::Array(x), Value::Array(y)) => {
                 for i in 0..x.len().max(y.len()) {
+                    if self.truncated {
+                        return;
+                    }
                     let p = format!("{path}/{i}");
                     match (x.get(i), y.get(i)) {
                         (Some(av), Some(bv)) => self.walk(av, bv, &p),
@@ -693,6 +777,8 @@ impl Walk {
 /// Compare two JSON documents; arrays are compared by index.
 pub fn diff_json(a: &Value, b: &Value, max_changes: usize) -> JsonDiff {
     let mut w = Walk {
+        #[cfg(test)]
+        visited: 0,
         max: max_changes.max(1),
         out: Vec::new(),
         truncated: false,
@@ -1076,5 +1162,131 @@ mod tests {
         let d =
             serde_json::to_value(diff_objects(b"a", b"b", &DiffCaps::default()).unwrap()).unwrap();
         assert_eq!(d["type"], "text");
+    }
+
+    #[test]
+    fn text_diff_clamps_huge_limits() {
+        let a: String = (0..6000).map(|i| format!("a{i}\n")).collect();
+        let b: String = (0..6000).map(|i| format!("b{i}\n")).collect();
+        let caps = DiffCaps {
+            max_lines: usize::MAX,
+            ..Default::default()
+        };
+        assert!(diff_text(&a, &b, &caps).unwrap_err().contains("too many"));
+        let caps = DiffCaps {
+            context: usize::MAX,
+            ..Default::default()
+        };
+        let d = diff_text("1\n2\n3\n", "1\nx\n3\n", &caps).unwrap();
+        assert_eq!(d.lines.len(), 4);
+    }
+
+    #[test]
+    fn text_diff_keeps_only_context_of_common_ends() {
+        let ends: String = (0..5000).map(|i| format!("{i}\n")).collect();
+        let caps = DiffCaps {
+            context: 2,
+            ..Default::default()
+        };
+        let d = diff_text(
+            &format!("{ends}a\n{ends}"),
+            &format!("{ends}b\n{ends}"),
+            &caps,
+        )
+        .unwrap();
+        let got: Vec<_> = d.lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(got, ["4998", "4999", "a", "b", "0", "1"]);
+        assert_eq!(d.lines[5].b_line, Some(5003));
+        assert!(!d.truncated);
+    }
+
+    #[test]
+    fn text_starting_with_bm_is_not_a_bitmap() {
+        let csv = b"BMW,price,year,colour\nBMW X5,100,2020,red\n";
+        assert_eq!(
+            classify(csv, Some("text/csv"), None, false),
+            PreviewKind::Csv
+        );
+    }
+
+    #[test]
+    fn bmp_sizes_including_top_down() {
+        let mut b = vec![0u8; 30];
+        b[..2].copy_from_slice(b"BM");
+        b[14..18].copy_from_slice(&40u32.to_le_bytes());
+        b[18..22].copy_from_slice(&640i32.to_le_bytes());
+        b[22..26].copy_from_slice(&(-480i32).to_le_bytes());
+        let i = image_of(&b).unwrap();
+        assert_eq!((i.width, i.height), (Some(640), Some(480)));
+        b[14..18].copy_from_slice(&12u32.to_le_bytes());
+        b[18..20].copy_from_slice(&7u16.to_le_bytes());
+        b[20..22].copy_from_slice(&9u16.to_le_bytes());
+        let i = image_of(&b).unwrap();
+        assert_eq!((i.width, i.height), (Some(7), Some(9)));
+    }
+
+    #[test]
+    fn dropped_columns_and_clipped_cells_are_truncation() {
+        let run = |data: &str, caps: PreviewCaps| {
+            preview(
+                data.as_bytes(),
+                data.len() as u64,
+                Some("text/csv"),
+                None,
+                &caps,
+            )
+            .truncated
+        };
+        let cols = PreviewCaps {
+            max_cols: 2,
+            ..Default::default()
+        };
+        assert!(run("a,b,c\n", cols));
+        assert!(run("a,b,c", cols));
+        assert!(!run("a,b\n", cols));
+        let cells = PreviewCaps {
+            max_cell_chars: 3,
+            ..Default::default()
+        };
+        assert!(run("abcd\n", cells));
+        assert!(!run("abc\n", cells));
+    }
+
+    #[test]
+    fn a_character_cut_in_half_is_dropped() {
+        for (ct, data) in [
+            ("text/plain", "ab\u{e9}"),
+            ("application/json", "\"a\u{e9}"),
+        ] {
+            let cut = &data.as_bytes()[..data.len() - 1];
+            let p = preview(cut, 100, Some(ct), None, &PreviewCaps::default());
+            let t = p.text.unwrap();
+            assert!(!t.contains('\u{fffd}'), "{t:?}");
+            assert!(data.starts_with(&t));
+        }
+    }
+
+    #[test]
+    fn json_diff_stops_walking_once_truncated() {
+        let a = json!(vec![0; 10_000]);
+        let b = json!(vec![1; 10_000]);
+        let mut w = Walk {
+            visited: 0,
+            max: 2,
+            out: Vec::new(),
+            truncated: false,
+        };
+        w.walk(&a, &b, "");
+        assert!(w.truncated);
+        assert_eq!(w.visited, 4);
+    }
+
+    #[test]
+    fn json_diff_shows_large_values_cut() {
+        let big = json!({"k": vec!["\u{e9}".repeat(100); 100]});
+        let d = diff_json(&big, &json!(1), 10);
+        let before = d.changes[0].before.clone().unwrap();
+        let full = cap_chars(&big.to_string(), 200);
+        assert_eq!(before, full);
     }
 }

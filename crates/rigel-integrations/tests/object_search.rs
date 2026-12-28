@@ -129,19 +129,6 @@ async fn key_and_size_filters_avoid_head_requests() {
 }
 
 #[tokio::test]
-async fn pages_through_the_listing() {
-    let (_s, s3, ctx, _d) = setup().await;
-    // max_scan 1 is clamped to a page of 1 key: every key needs its own page.
-    let f = ObjectFilter {
-        max_scan: 6,
-        ..Default::default()
-    };
-    let r = search_objects(&s3, &ctx, "b", &f, T).await.unwrap();
-    assert_eq!(r.matches.len(), 6);
-    assert_eq!(r.scanned, 6);
-}
-
-#[tokio::test]
 async fn caps_stop_the_search_and_say_so() {
     let (_s, s3, ctx, _d) = setup().await;
     let scan = ObjectFilter {

@@ -11,7 +11,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::config::Context;
-use crate::storage::S3;
+use crate::storage::{BAD_BUCKET, S3};
 
 /// Most keys one search may list.
 pub const MAX_SCAN: usize = 10_000;
@@ -20,6 +20,8 @@ pub const MAX_RESULTS: usize = 1_000;
 /// Most §HEAD§ requests one search may make.
 pub const MAX_HEADS: usize = 500;
 const PAGE: usize = 1_000;
+/// Most empty-but-truncated pages accepted before giving up.
+const MAX_EMPTY_PAGES: usize = 100;
 
 /// What to look for. All conditions must hold; the caps are clamped to the limits above.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,8 +158,8 @@ pub async fn search_objects(
     timeout: Duration,
 ) -> Result<SearchOutcome, String> {
     filter.validate()?;
-    if bucket.is_empty() || bucket.len() > 255 || bucket.contains('/') || !no_control(bucket) {
-        return Err("object search: the bucket name is not valid".into());
+    if !s3.valid_bucket(bucket) {
+        return Err(format!("object search: {BAD_BUCKET}"));
     }
     let max_scan = filter.max_scan.clamp(1, MAX_SCAN);
     let max_results = filter.max_results.clamp(1, MAX_RESULTS);
@@ -170,20 +172,29 @@ pub async fn search_objects(
         stopped: None,
     };
     let mut after = String::new();
+    let mut token: Option<String> = None;
+    let mut empty_pages = 0;
     'pages: loop {
-        let page = (max_scan - out.scanned).min(PAGE);
+        let page = max_scan.saturating_sub(out.scanned).min(PAGE);
         if page == 0 {
             out.truncated = true;
             out.stopped = Some("scan limit");
             break;
         }
-        let arg = json!({
-            "op": "list", "bucket": bucket, "prefix": filter.prefix,
-            "max_keys": page, "start_after": after,
-        });
-        let listed = s3.run(ctx, &arg, timeout).await?;
-        let entries = listed.as_array().map_or(&[][..], Vec::as_slice);
-        for e in entries {
+        let listed = s3
+            .list_page(
+                ctx,
+                bucket,
+                &filter.prefix,
+                page as u64,
+                &after,
+                token.as_deref(),
+                timeout,
+            )
+            .await?;
+        let before = after.clone();
+        // A store may ignore max-keys: never look at more than was asked for.
+        for e in listed.entries.iter().take(page) {
             out.scanned += 1;
             let key = e.get("key").and_then(Value::as_str).unwrap_or("");
             after = key.to_owned();
@@ -197,25 +208,21 @@ pub async fn search_objects(
                     out.stopped = Some("content-type lookup limit");
                     break 'pages;
                 }
+                if key.split('/').any(|s| s == "." || s == "..") {
+                    out.truncated = true;
+                    out.stopped = Some("a key could not be looked up");
+                    continue;
+                }
                 out.heads += 1;
-                let head = s3
-                    .run(
-                        ctx,
-                        &json!({"op": "head", "bucket": bucket, "key": key}),
-                        timeout,
-                    )
-                    .await;
-                let ct = match head {
-                    Ok(h) => h
-                        .get("contentType")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_owned(),
-                    // Deleted since it was listed.
-                    Err(m) if m.contains("not found") => continue,
-                    Err(m) => return Err(m),
+                // `None`: deleted since it was listed.
+                let Some(head) = s3.head(ctx, bucket, key, timeout).await? else {
+                    continue;
                 };
-                if !content_type_matches(pattern, &ct) {
+                let ct = head
+                    .get("contentType")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if !content_type_matches(pattern, ct) {
                     continue;
                 }
                 hit["contentType"] = json!(ct);
@@ -227,9 +234,28 @@ pub async fn search_objects(
                 break 'pages;
             }
         }
-        if entries.len() < page || after.is_empty() {
+        if listed.entries.len() > page {
+            out.truncated = true;
+            out.stopped = Some("scan limit");
             break;
         }
+        // Without `IsTruncated`, a full page means there may be more.
+        if !listed.truncated.unwrap_or(listed.entries.len() >= page) {
+            break;
+        }
+        if listed.entries.is_empty() {
+            empty_pages += 1;
+        }
+        let advanced = match &listed.next_token {
+            Some(next) => token.as_ref() != Some(next),
+            None => after != before,
+        };
+        if !advanced || empty_pages > MAX_EMPTY_PAGES {
+            out.truncated = true;
+            out.stopped = Some("listing stalled");
+            break;
+        }
+        token = listed.next_token;
     }
     Ok(out)
 }
