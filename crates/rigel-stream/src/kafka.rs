@@ -3,7 +3,7 @@
 //! Blocking librdkafka calls (metadata, watermarks, polling) run on Tokio's
 //! blocking pool so async threads are never stalled.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::error::Error;
 use std::ffi::{CStr, CString, c_char};
 use std::sync::Arc;
@@ -26,7 +26,7 @@ use crate::config::{KafkaProfile, ProfileTrust, TokenProvider};
 use crate::registry::SchemaRegistry;
 use crate::{
     ConsumeSpec, ConsumeSummary, Destination, Flow, MessageHandler, ProduceReport, ProduceSpec,
-    ProduceSummary, StartPosition, StreamClient, StreamMessage,
+    ProduceSummary, ReadUntil, StartPosition, StreamClient, StreamMessage,
 };
 
 const META_TIMEOUT: Duration = Duration::from_secs(10);
@@ -484,6 +484,7 @@ impl KafkaClient {
         topic: &str,
     ) -> Result<Vec<crate::insight::TopicConfigEntry>> {
         let admin = self.admin()?;
+        let ctx = admin.inner().context().clone();
         let res = admin
             .describe_configs(
                 &[ResourceSpecifier::Topic(topic)],
@@ -491,28 +492,26 @@ impl KafkaClient {
             )
             .await;
         drop_blocking(admin).await;
-        let res = res.context("describing topic configs")?;
-        match res.into_iter().next() {
-            Some(Ok(r)) => {
-                let mut out: Vec<_> = r
-                    .entries
-                    .into_iter()
-                    .filter(|e| !e.is_sensitive)
-                    .filter_map(|e| {
-                        Some(crate::insight::TopicConfigEntry {
-                            source: crate::insight::source_label(&format!("{:?}", e.source)),
-                            value: e.value?,
-                            name: e.name,
-                            is_default: e.is_default,
-                            read_only: e.is_read_only,
-                        })
-                    })
-                    .collect();
-                out.sort_by(|a, b| a.name.cmp(&b.name));
-                Ok(out)
-            }
-            _ => Err(crate::insight::no_config(topic)),
-        }
+        let r = res
+            .context("describing topic configs")
+            .and_then(|res| one_resource(topic, res))
+            .map_err(|e| self.with_diagnostic(ctx.explain(e)))?;
+        let mut out: Vec<_> = r
+            .entries
+            .into_iter()
+            .filter(|e| !e.is_sensitive)
+            .filter_map(|e| {
+                Some(crate::insight::TopicConfigEntry {
+                    source: crate::insight::source_label(&format!("{:?}", e.source)),
+                    value: e.value?,
+                    name: e.name,
+                    is_default: e.is_default,
+                    read_only: e.is_read_only,
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
     }
 
     /// Retention and cleanup settings of a topic.
@@ -599,7 +598,8 @@ impl KafkaClient {
         .await
     }
 
-    /// Per-partition lag for `group` (restricted to `topics` when given).
+    /// Per-partition lag for `group` (restricted to `topics` when given; naming a topic
+    /// the cluster does not have is an error).
     pub async fn group_lag(&self, group: &str, topics: &[String]) -> Result<GroupLag> {
         let g = group.to_string();
         let topics = topics.to_vec();
@@ -612,6 +612,12 @@ impl KafkaClient {
             let md = c
                 .fetch_metadata(None, META_TIMEOUT)
                 .context("fetching metadata")?;
+            if let Some(t) = topics
+                .iter()
+                .find(|x| !md.topics().iter().any(|t| t.name() == x.as_str()))
+            {
+                bail!("topic {t} not found");
+            }
             let mut tpl = TopicPartitionList::new();
             for t in md.topics() {
                 if (topics.is_empty() && t.name().starts_with("__"))
@@ -679,6 +685,16 @@ impl StreamClient for KafkaClient {
             .await
     }
 
+    async fn consume_bounded(
+        &self,
+        spec: ConsumeSpec,
+        until: Option<ReadUntil>,
+        handler: MessageHandler,
+    ) -> Result<ConsumeSummary> {
+        self.consume_bounded_until(spec, until, handler, Arc::new(AtomicBool::new(false)))
+            .await
+    }
+
     async fn produce(&self, spec: ProduceSpec) -> Result<ProduceSummary> {
         self.produce_specs(vec![spec])
             .await?
@@ -697,6 +713,19 @@ impl KafkaClient {
         handler: MessageHandler,
         cancel: Arc<AtomicBool>,
     ) -> Result<ConsumeSummary> {
+        self.consume_bounded_until(spec, None, handler, cancel)
+            .await
+    }
+
+    /// [`Self::consume_until`] that also stops each partition at `until`. Messages past
+    /// it are not handed to `handler`.
+    pub async fn consume_bounded_until(
+        &self,
+        spec: ConsumeSpec,
+        until: Option<ReadUntil>,
+        handler: MessageHandler,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<ConsumeSummary> {
         let group = match (&spec.group, spec.commit) {
             (Some(g), _) => g.clone(),
             (None, true) => bail!("committing offsets requires a consumer group"),
@@ -709,7 +738,7 @@ impl KafkaClient {
         let _guard = CancelOnDrop(cancel.clone());
         tokio::task::spawn_blocking(move || {
             prime_oauth(&consumer);
-            let out = consume_blocking(&consumer, &spec, handler, &cancel);
+            let out = consume_blocking(&consumer, &spec, until, handler, &cancel);
             // Close (leave the group, drop broker connections) before reporting the end.
             drop(consumer);
             out
@@ -868,12 +897,128 @@ fn set_admin_token(admin: &AdminClient<KafkaCtx>) -> Result<()> {
     Ok(())
 }
 
-/// Handles a partition-EOF event; true when every awaited partition has finished.
-fn eof_done(stop_at_end: bool, remaining: &mut HashSet<i32>, partition: i32) -> bool {
-    stop_at_end && {
-        remaining.remove(&partition);
-        remaining.is_empty()
+/// The result for the one resource a describe asked about, keeping the broker's error.
+fn one_resource<T>(topic: &str, results: Vec<Result<T, RDKafkaErrorCode>>) -> Result<T> {
+    match results.into_iter().next() {
+        Some(Ok(r)) => Ok(r),
+        Some(Err(e)) => Err(anyhow!("describing configs of topic {topic}: {e}")),
+        None => Err(crate::insight::no_config(topic)),
     }
+}
+
+/// The offset a by-timestamp lookup gave for one partition; `high` when no message is that
+/// late, an error when the broker reported one.
+fn offset_for_time(found: Option<(Offset, Result<(), KafkaError>)>, high: i64) -> Result<i64> {
+    let Some((offset, status)) = found else {
+        return Ok(high);
+    };
+    status?;
+    Ok(match offset {
+        Offset::Offset(o) => o,
+        _ => high,
+    })
+}
+
+/// What to do with one polled message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Step {
+    /// Hand it to the handler.
+    deliver: bool,
+    /// Its partition is done: pause it.
+    finished: bool,
+}
+
+/// Which partitions still have something to read, and where each one stops.
+struct ReadPlan {
+    /// Partitions being read.
+    open: HashSet<i32>,
+    /// Exclusive end offset of the partitions that have one.
+    ends: HashMap<i32, i64>,
+    stop_at_end: bool,
+    until: Option<ReadUntil>,
+    /// Messages in a row far past a timestamp bound, per partition.
+    late: HashMap<i32, u32>,
+}
+
+impl ReadPlan {
+    /// `partitions` holds `(id, start offset, high watermark)`. One whose start has
+    /// already reached its end is left out, so it is never assigned.
+    fn new(partitions: &[(i32, i64, i64)], stop_at_end: bool, until: Option<ReadUntil>) -> Self {
+        let mut open = HashSet::new();
+        let mut ends = HashMap::new();
+        for &(p, start, high) in partitions {
+            let wanted = match until {
+                Some(ReadUntil::Offset(last)) => Some(last.saturating_add(1)),
+                _ => None,
+            };
+            let end = match (stop_at_end.then_some(high), wanted) {
+                (Some(h), Some(w)) => Some(h.min(w)),
+                (h, w) => h.or(w),
+            };
+            if let Some(e) = end {
+                if start >= e {
+                    continue;
+                }
+                ends.insert(p, e);
+            }
+            open.insert(p);
+        }
+        Self {
+            open,
+            ends,
+            stop_at_end,
+            until,
+            late: HashMap::new(),
+        }
+    }
+
+    fn done(&self) -> bool {
+        self.open.is_empty()
+    }
+
+    fn message(&mut self, partition: i32, offset: i64, timestamp: Option<i64>) -> Step {
+        let mut step = Step {
+            deliver: false,
+            finished: false,
+        };
+        if !self.open.contains(&partition) {
+            return step;
+        }
+        let end = self.ends.get(&partition).copied();
+        // At or past the end: the offsets in between were compacted or never delivered.
+        if end.is_some_and(|e| offset >= e) {
+            step.finished = self.open.remove(&partition);
+            return step;
+        }
+        step.deliver = true;
+        let mut over = end.is_some_and(|e| offset.saturating_add(1) >= e);
+        if let Some(ReadUntil::Timestamp(to)) = self.until {
+            step.deliver = timestamp.is_none_or(|t| t <= to);
+            let late = self.late.entry(partition).or_default();
+            if timestamp.is_some_and(|t| t > to.saturating_add(ReadUntil::TIME_SKEW_MS)) {
+                *late += 1;
+                over |= *late >= ReadUntil::PAST_END_RUN;
+            } else {
+                *late = 0;
+            }
+        }
+        if over {
+            step.finished = self.open.remove(&partition);
+        }
+        step
+    }
+
+    /// A partition-EOF event; true when the partition is done.
+    fn eof(&mut self, partition: i32) -> bool {
+        self.stop_at_end && self.open.remove(&partition)
+    }
+}
+
+/// Stops fetching a finished partition.
+fn pause(consumer: &BaseConsumer<KafkaCtx>, topic: &str, partition: i32) -> Result<()> {
+    let mut tpl = TopicPartitionList::new();
+    tpl.add_partition(topic, partition);
+    consumer.pause(&tpl).context("pausing a finished partition")
 }
 
 async fn produce_on(
@@ -980,6 +1125,7 @@ fn metadata_until(
 fn consume_blocking(
     consumer: &BaseConsumer<KafkaCtx>,
     spec: &ConsumeSpec,
+    until: Option<ReadUntil>,
     mut handler: MessageHandler,
     cancel: &AtomicBool,
 ) -> Result<ConsumeSummary> {
@@ -1023,10 +1169,11 @@ fn consume_blocking(
             .offsets_for_times(q, META_TIMEOUT)
             .context("looking up offsets by timestamp")?;
         for (i, &p) in ids.iter().enumerate() {
-            start[i] = match res.find_partition(topic, p).map(|e| e.offset()) {
-                Some(Offset::Offset(o)) => o,
-                _ => marks[i].1, // no message at/after the timestamp
-            };
+            let found = res
+                .find_partition(topic, p)
+                .map(|e| (e.offset(), e.error()));
+            start[i] = offset_for_time(found, marks[i].1)
+                .with_context(|| format!("looking up offsets by timestamp for {topic}/{p}"))?;
         }
     } else {
         for i in 0..ids.len() {
@@ -1040,17 +1187,19 @@ fn consume_blocking(
         }
     }
 
+    let positions: Vec<(i32, i64, i64)> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, &p)| (p, start[i], marks[i].1))
+        .collect();
+    let mut plan = ReadPlan::new(&positions, spec.stop_at_end, until);
     let mut tpl = TopicPartitionList::new();
-    let mut remaining: HashSet<i32> = HashSet::new();
-    for (i, &p) in ids.iter().enumerate() {
-        tpl.add_partition_offset(topic, p, Offset::Offset(start[i]))?;
-        if start[i] < marks[i].1 {
-            remaining.insert(p);
+    for &(p, from, _) in &positions {
+        if plan.open.contains(&p) {
+            tpl.add_partition_offset(topic, p, Offset::Offset(from))?;
         }
     }
-    let ends: std::collections::HashMap<i32, i64> =
-        ids.iter().zip(&marks).map(|(&p, m)| (p, m.1)).collect();
-    if spec.stop_at_end && remaining.is_empty() {
+    if plan.done() {
         return Ok(ConsumeSummary::default());
     }
     consumer.assign(&tpl).context("assigning partitions")?;
@@ -1079,13 +1228,26 @@ fn consume_blocking(
         let m = match res {
             Ok(m) => m,
             Err(KafkaError::PartitionEOF(p)) => {
-                if eof_done(spec.stop_at_end, &mut remaining, p) {
-                    break;
+                if plan.eof(p) {
+                    pause(consumer, topic, p)?;
+                    if plan.done() {
+                        break;
+                    }
                 }
                 continue;
             }
             Err(e) => return Err(anyhow!(e).context("consuming")),
         };
+        let step = plan.message(m.partition(), m.offset(), m.timestamp().to_millis());
+        if step.finished {
+            pause(consumer, topic, m.partition())?;
+        }
+        if !step.deliver {
+            if plan.done() {
+                break;
+            }
+            continue;
+        }
         let mut headers = Vec::new();
         if let Some(h) = m.headers() {
             for i in 0..h.count() {
@@ -1110,14 +1272,8 @@ fn consume_blocking(
         let flow = handler(msg);
         summary.received += 1;
         last.insert(p, o);
-        if flow == Flow::Stop {
+        if flow == Flow::Stop || plan.done() {
             break;
-        }
-        if spec.stop_at_end && ends.get(&p).is_some_and(|&e| o + 1 >= e) {
-            remaining.remove(&p);
-            if remaining.is_empty() {
-                break;
-            }
         }
     }
 
@@ -1137,6 +1293,7 @@ fn consume_blocking(
 mod tests {
     use super::*;
     use crate::config::{OAuthTokenData, now_ms};
+    use crate::insight::{SearchRange, SearchSpec, SearchStop, search_topic};
     use std::sync::atomic::AtomicUsize;
 
     struct Counting(Arc<AtomicUsize>);
@@ -1241,12 +1398,79 @@ mod tests {
     fn partition_eof_completes_until_end() {
         // A transactional topic's last offset is a commit marker that never arrives as a
         // message, so EOF is what finishes the partition.
-        let mut remaining: HashSet<i32> = [0, 1].into();
-        assert!(!eof_done(true, &mut remaining, 0));
-        assert!(eof_done(true, &mut remaining, 1));
-        let mut remaining: HashSet<i32> = [0].into();
-        assert!(!eof_done(false, &mut remaining, 0));
-        assert_eq!(remaining.len(), 1);
+        let mut plan = ReadPlan::new(&[(0, 0, 5), (1, 0, 5)], true, None);
+        assert!(plan.eof(0) && !plan.done());
+        assert!(plan.eof(1) && plan.done());
+        let mut follow = ReadPlan::new(&[(0, 0, 5)], false, None);
+        assert!(!follow.eof(0) && !follow.done());
+    }
+
+    #[test]
+    fn finished_partitions_are_never_assigned() {
+        let parts = [(0, 5, 5), (1, 3, 9), (2, 4, 9)];
+        assert_eq!(ReadPlan::new(&parts, true, None).open, [1, 2].into());
+        let bounded = ReadPlan::new(&parts, true, Some(ReadUntil::Offset(3)));
+        assert_eq!(bounded.open, [1].into());
+        // Following new messages: a partition at its end is still waited on.
+        assert_eq!(ReadPlan::new(&parts, false, None).open.len(), 3);
+    }
+
+    #[test]
+    fn a_partition_ends_at_its_bound() {
+        let mut plan = ReadPlan::new(
+            &[(0, 0, 100), (1, 0, 100)],
+            true,
+            Some(ReadUntil::Offset(1)),
+        );
+        let step = |deliver, finished| Step { deliver, finished };
+        assert_eq!(plan.message(0, 0, None), step(true, false));
+        assert_eq!(plan.message(0, 1, None), step(true, true));
+        assert_eq!(plan.message(0, 2, None), step(false, false));
+        // A compacted gap over the bound: nothing to deliver, partition done.
+        assert_eq!(plan.message(1, 7, None), step(false, true));
+        assert!(plan.done());
+    }
+
+    #[test]
+    fn a_time_bound_needs_a_run_of_late_messages() {
+        let mut plan = ReadPlan::new(&[(0, 0, 10_000)], true, Some(ReadUntil::Timestamp(50)));
+        let late = Some(51 + ReadUntil::TIME_SKEW_MS);
+        let run = i64::from(ReadUntil::PAST_END_RUN);
+        for o in 0..run - 1 {
+            assert!(!plan.message(0, o, late).finished);
+        }
+        // An in-range message starts the count again.
+        let step = plan.message(0, run, Some(50));
+        assert!(step.deliver && !step.finished);
+        // Just past the bound: skipped, and no evidence that the partition has moved on.
+        let step = plan.message(0, run + 1, Some(51));
+        assert!(!step.deliver && !step.finished);
+        for o in 0..run - 1 {
+            assert!(!plan.message(0, run + 2 + o, late).finished);
+        }
+        assert!(plan.message(0, 3 * run, late).finished && plan.done());
+    }
+
+    #[test]
+    fn timestamp_lookup_errors_are_not_read_as_no_message() {
+        let failed = Err(KafkaError::OffsetFetch(
+            RDKafkaErrorCode::UnknownTopicOrPartition,
+        ));
+        assert!(offset_for_time(Some((Offset::End, failed)), 9).is_err());
+        assert_eq!(offset_for_time(Some((Offset::End, Ok(()))), 9).unwrap(), 9);
+        assert_eq!(
+            offset_for_time(Some((Offset::Offset(4), Ok(()))), 9).unwrap(),
+            4
+        );
+        assert_eq!(offset_for_time(None, 9).unwrap(), 9);
+    }
+
+    #[test]
+    fn a_broker_refusing_a_describe_is_reported() {
+        let refused: Vec<Result<(), _>> = vec![Err(RDKafkaErrorCode::TopicAuthorizationFailed)];
+        let e = one_resource("t", refused).unwrap_err();
+        assert!(e.to_string().contains("authorization"), "{e}");
+        assert!(one_resource::<()>("t", Vec::new()).is_err());
     }
 
     #[test]
@@ -1344,6 +1568,109 @@ mod tests {
         .unwrap();
         c.diagnostic = Some("could not reach localhost:1: [::1]:1 (refused)".into());
         let e = c.with_diagnostic(anyhow!("timed out"));
+        assert!(
+            format!("{e:#}").contains("could not reach localhost:1"),
+            "{e:#}"
+        );
+    }
+
+    /// An in-process librdkafka mock broker (loopback only) holding `topic`, filled with
+    /// `(partition, timestamp_ms, value)` records in order.
+    async fn mock(
+        partitions: i32,
+        records: &[(i32, i64, &str)],
+    ) -> (
+        rdkafka::mocking::MockCluster<'static, rdkafka::producer::DefaultProducerContext>,
+        KafkaClient,
+    ) {
+        let cluster = rdkafka::mocking::MockCluster::new(1).unwrap();
+        cluster.create_topic("t", partitions, 1).unwrap();
+        let producer: FutureProducer = ClientConfig::new()
+            .set("bootstrap.servers", cluster.bootstrap_servers())
+            .create()
+            .unwrap();
+        for &(p, ts, v) in records {
+            producer
+                .send(
+                    FutureRecord::<(), str>::to("t")
+                        .partition(p)
+                        .timestamp(ts)
+                        .payload(v),
+                    Duration::from_secs(10),
+                )
+                .await
+                .unwrap();
+        }
+        let client = KafkaClient::new(&KafkaProfile {
+            brokers: cluster.bootstrap_servers(),
+            ..Default::default()
+        })
+        .unwrap();
+        (cluster, client)
+    }
+
+    fn needle() -> crate::filter::MessageFilter {
+        crate::filter::MessageFilter {
+            contains: Some("needle".into()),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bounded_offset_search_reads_no_further_than_its_range() {
+        // Partition 0 is long, 1 short with the only hit, 2 empty.
+        let mut records = vec![(0, 1_000, "hay"); 300];
+        records.extend([(1, 1_000, "hay"), (1, 1_000, "needle"), (1, 1_000, "hay")]);
+        let (_cluster, client) = mock(3, &records).await;
+        for partitions in [None, Some(vec![0, 1, 2])] {
+            let mut spec = SearchSpec::new("t", needle());
+            spec.partitions = partitions;
+            spec.range = SearchRange::Offset {
+                from: 0,
+                to: Some(4),
+            };
+            spec.max_scan = 20;
+            let r = search_topic(&client, spec).await.unwrap();
+            assert_eq!(r.hits.len(), 1, "{:?}", r.stopped);
+            assert_eq!(r.scanned, 8);
+            assert_eq!(r.stopped, SearchStop::Exhausted);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bounded_time_search_reads_on_past_out_of_order_records() {
+        let to = 1_000_000;
+        let mut records = vec![(0, to + 10, "late"), (0, to - 10, "needle")];
+        records.extend(vec![(1, to + 3_600_000, "later"); 1_500]);
+        let (_cluster, client) = mock(2, &records).await;
+        let mut spec = SearchSpec::new("t", needle());
+        spec.range = SearchRange::Time {
+            from: None,
+            to: Some(to),
+        };
+        spec.max_scan = 100;
+        let r = search_topic(&client, spec).await.unwrap();
+        assert_eq!(r.hits.len(), 1, "{:?}", r.stopped);
+        assert_eq!(r.scanned, 1);
+        assert_eq!(r.stopped, SearchStop::Exhausted);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn group_lag_rejects_a_topic_that_does_not_exist() {
+        let (_cluster, client) = mock(1, &[]).await;
+        let e = client.group_lag("g", &["typo".into()]).await.unwrap_err();
+        assert!(format!("{e:#}").contains("topic typo not found"), "{e:#}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn topic_configs_failures_carry_the_diagnostic() {
+        let mut c = KafkaClient::new(&KafkaProfile {
+            brokers: "127.0.0.1:1".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        c.diagnostic = Some("could not reach localhost:1".into());
+        let e = c.topic_configs("t").await.unwrap_err();
         assert!(
             format!("{e:#}").contains("could not reach localhost:1"),
             "{e:#}"

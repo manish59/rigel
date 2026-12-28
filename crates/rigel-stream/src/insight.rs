@@ -7,12 +7,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
+use base64::Engine as _;
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::filter::MessageFilter;
 use crate::kafka::GroupLag;
-use crate::{ConsumeSpec, Flow, ProduceSpec, StartPosition, StreamClient, StreamMessage};
+use crate::{
+    ConsumeSpec, Flow, ProduceSpec, ReadUntil, StartPosition, StreamClient, StreamMessage,
+};
 
 // ---------------------------------------------------------------- search
 
@@ -20,6 +23,9 @@ use crate::{ConsumeSpec, Flow, ProduceSpec, StartPosition, StreamClient, StreamM
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchRange {
     /// Epoch-millisecond timestamps, both ends inclusive; either may be open.
+    ///
+    /// Producer timestamps need not increase along a partition, so reading does not stop
+    /// at the first later message: see [`ReadUntil::Timestamp`].
     Time {
         /// Earliest timestamp wanted.
         from: Option<i64>,
@@ -61,6 +67,10 @@ impl SearchSpec {
     pub const HARD_MAX_SCAN: u64 = 5_000_000;
     /// Default cap on matches returned.
     pub const DEFAULT_MAX_HITS: usize = 100;
+    /// Largest match cap accepted.
+    pub const HARD_MAX_HITS: usize = 10_000;
+    /// Most key, value and header bytes the returned matches may hold together.
+    pub const MAX_HIT_BYTES: usize = 64 * 1024 * 1024;
 
     /// A search of `destination` over its whole retained range with the default caps.
     pub fn new(destination: impl Into<String>, filter: MessageFilter) -> Self {
@@ -86,13 +96,18 @@ impl SearchSpec {
         if self.max_scan == 0 || self.max_scan > Self::HARD_MAX_SCAN {
             bail!("max_scan must be between 1 and {}", Self::HARD_MAX_SCAN);
         }
-        if self.max_hits == 0 {
-            bail!("max_hits must be at least 1");
+        if self.max_hits == 0 || self.max_hits > Self::HARD_MAX_HITS {
+            bail!("max_hits must be between 1 and {}", Self::HARD_MAX_HITS);
         }
         if self.filter.is_empty() {
             bail!("search needs a text, JSONPath, key or header condition");
         }
         match self.range {
+            SearchRange::Time { from, to }
+                if from.is_some_and(|t| t < 0) || to.is_some_and(|t| t < 0) =>
+            {
+                bail!("time range cannot use a negative timestamp")
+            }
             SearchRange::Time {
                 from: Some(f),
                 to: Some(t),
@@ -128,6 +143,14 @@ impl SearchSpec {
         }
     }
 
+    /// Where each partition stops being read, when the range has an end.
+    pub fn read_until(&self) -> Option<ReadUntil> {
+        match self.range {
+            SearchRange::Time { to, .. } => to.map(ReadUntil::Timestamp),
+            SearchRange::Offset { to, .. } => to.map(ReadUntil::Offset),
+        }
+    }
+
     fn in_range(&self, m: &StreamMessage) -> bool {
         match self.range {
             SearchRange::Time { from, to } => match m.timestamp_ms {
@@ -141,13 +164,10 @@ impl SearchSpec {
         }
     }
 
-    /// True once `m` is past the end of the range on its partition.
+    /// True once `m` is past the end of the range on its partition. Only offsets are
+    /// ordered, so a later timestamp says nothing about the messages after it.
     fn past_end(&self, m: &StreamMessage) -> bool {
-        match self.range {
-            SearchRange::Time { to: Some(e), .. } => m.timestamp_ms.is_some_and(|t| t > e),
-            SearchRange::Offset { to: Some(e), .. } => m.offset > e,
-            _ => false,
-        }
+        matches!(self.range, SearchRange::Offset { to: Some(e), .. } if m.offset > e)
     }
 }
 
@@ -161,6 +181,8 @@ pub enum SearchStop {
     ScanCap,
     /// The match cap was reached.
     HitCap,
+    /// The next match would have passed [`SearchSpec::MAX_HIT_BYTES`].
+    ByteCap,
     /// The time limit passed.
     TimedOut,
 }
@@ -170,7 +192,8 @@ pub enum SearchStop {
 pub struct SearchResult {
     /// Matching messages in arrival order.
     pub hits: Vec<StreamMessage>,
-    /// Messages read, inside the range or not.
+    /// Messages examined, matching or not. Those a client skipped as past the end of
+    /// the range are not counted.
     pub scanned: u64,
     /// Why the search ended.
     pub stopped: SearchStop,
@@ -180,7 +203,9 @@ pub struct SearchResult {
 struct SearchState {
     hits: Vec<StreamMessage>,
     scanned: u64,
+    hit_bytes: usize,
     hit_cap: bool,
+    byte_cap: bool,
     scan_cap: bool,
     done_partitions: Vec<i32>,
 }
@@ -210,6 +235,11 @@ impl SearchCollector {
             st.scanned += 1;
             if spec.in_range(&msg) {
                 if spec.filter.matches(&msg, None) {
+                    st.hit_bytes = st.hit_bytes.saturating_add(message_bytes(&msg));
+                    if st.hit_bytes > SearchSpec::MAX_HIT_BYTES {
+                        st.byte_cap = true;
+                        return Flow::Stop;
+                    }
                     st.hits.push(msg);
                     if st.hits.len() >= spec.max_hits {
                         st.hit_cap = true;
@@ -237,6 +267,8 @@ impl SearchCollector {
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let stopped = if st.hit_cap {
             SearchStop::HitCap
+        } else if st.byte_cap {
+            SearchStop::ByteCap
         } else if st.scan_cap {
             SearchStop::ScanCap
         } else if timed_out {
@@ -252,11 +284,21 @@ impl SearchCollector {
     }
 }
 
+fn message_bytes(m: &StreamMessage) -> usize {
+    let part = |v: &Option<Vec<u8>>| v.as_ref().map_or(0, Vec::len);
+    let headers: usize = m.headers.iter().map(|(n, v)| n.len() + v.len()).sum();
+    part(&m.key) + part(&m.value) + headers
+}
+
 /// Runs a bounded search through any client's consume path (never commits offsets).
 pub async fn search_topic<C: StreamClient>(client: &C, spec: SearchSpec) -> Result<SearchResult> {
     let collector = SearchCollector::new(spec)?;
     let summary = client
-        .consume(collector.spec.consume_spec(), collector.handler())
+        .consume_bounded(
+            collector.spec.consume_spec(),
+            collector.spec.read_until(),
+            collector.handler(),
+        )
         .await?;
     Ok(collector.finish(summary.timed_out))
 }
@@ -295,10 +337,11 @@ pub struct HeaderChange {
     pub name: String,
     /// Kind of change.
     pub kind: ChangeKind,
-    /// Value in the first message (lossy UTF-8).
-    pub left: Option<String>,
-    /// Value in the second message (lossy UTF-8).
-    pub right: Option<String>,
+    /// Every value of the header in the first message, in order. A value that is not
+    /// UTF-8 (or itself starts with `base64:`) is written as `base64:` plus its bytes.
+    pub left: Option<Vec<String>>,
+    /// Every value of the header in the second message, written like `left`.
+    pub right: Option<Vec<String>>,
 }
 
 /// Structural difference of two messages.
@@ -371,14 +414,24 @@ pub fn diff_messages(a: &StreamMessage, b: &StreamMessage) -> MessageDiff {
 }
 
 fn diff_headers(a: &[(String, Vec<u8>)], b: &[(String, Vec<u8>)]) -> Vec<HeaderChange> {
-    fn group(h: &[(String, Vec<u8>)]) -> BTreeMap<&str, Vec<String>> {
-        let mut m: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    fn group(h: &[(String, Vec<u8>)]) -> BTreeMap<&str, Vec<&[u8]>> {
+        let mut m: BTreeMap<&str, Vec<&[u8]>> = BTreeMap::new();
         for (n, v) in h {
-            m.entry(n)
-                .or_default()
-                .push(String::from_utf8_lossy(v).into_owned());
+            m.entry(n).or_default().push(v);
         }
         m
+    }
+    fn show(values: &[&[u8]]) -> Vec<String> {
+        values
+            .iter()
+            .map(|v| match std::str::from_utf8(v) {
+                Ok(s) if !s.starts_with("base64:") => s.to_string(),
+                _ => format!(
+                    "base64:{}",
+                    base64::engine::general_purpose::STANDARD.encode(v)
+                ),
+            })
+            .collect()
     }
     let (ga, gb) = (group(a), group(b));
     let mut names: Vec<&str> = ga.keys().chain(gb.keys()).copied().collect();
@@ -398,95 +451,78 @@ fn diff_headers(a: &[(String, Vec<u8>)], b: &[(String, Vec<u8>)]) -> Vec<HeaderC
         out.push(HeaderChange {
             name: n.to_string(),
             kind,
-            left: l.map(|v| v.join(", ")),
-            right: r.map(|v| v.join(", ")),
+            left: l.map(|v| show(v)),
+            right: r.map(|v| show(v)),
         });
     }
     out
 }
 
-fn push_change(out: &mut Vec<ValueChange>, truncated: &mut bool, c: ValueChange) {
+/// Records a change, building (and so cloning) it only while there is room.
+fn push_change(
+    out: &mut Vec<ValueChange>,
+    truncated: &mut bool,
+    change: impl FnOnce() -> ValueChange,
+) {
     if out.len() >= MessageDiff::MAX_CHANGES {
         *truncated = true;
     } else {
-        out.push(c);
+        out.push(change());
     }
 }
 
 fn diff_json(path: &str, a: &Value, b: &Value, out: &mut Vec<ValueChange>, trunc: &mut bool) {
+    let removed = |path: String, v: &Value| ValueChange {
+        path,
+        kind: ChangeKind::Removed,
+        left: Some(v.clone()),
+        right: None,
+    };
+    let added = |path: String, v: &Value| ValueChange {
+        path,
+        kind: ChangeKind::Added,
+        left: None,
+        right: Some(v.clone()),
+    };
     match (a, b) {
         (Value::Object(x), Value::Object(y)) => {
             let mut keys: Vec<&String> = x.keys().chain(y.keys()).collect();
             keys.sort_unstable();
             keys.dedup();
             for k in keys {
+                if *trunc {
+                    break;
+                }
                 let p = format!("{path}.{k}");
                 match (x.get(k), y.get(k)) {
                     (Some(l), Some(r)) => diff_json(&p, l, r, out, trunc),
-                    (Some(l), None) => push_change(
-                        out,
-                        trunc,
-                        ValueChange {
-                            path: p,
-                            kind: ChangeKind::Removed,
-                            left: Some(l.clone()),
-                            right: None,
-                        },
-                    ),
-                    (None, Some(r)) => push_change(
-                        out,
-                        trunc,
-                        ValueChange {
-                            path: p,
-                            kind: ChangeKind::Added,
-                            left: None,
-                            right: Some(r.clone()),
-                        },
-                    ),
+                    (Some(l), None) => push_change(out, trunc, || removed(p, l)),
+                    (None, Some(r)) => push_change(out, trunc, || added(p, r)),
                     (None, None) => {}
                 }
             }
         }
         (Value::Array(x), Value::Array(y)) => {
             for i in 0..x.len().max(y.len()) {
+                if *trunc {
+                    break;
+                }
                 let p = format!("{path}[{i}]");
                 match (x.get(i), y.get(i)) {
                     (Some(l), Some(r)) => diff_json(&p, l, r, out, trunc),
-                    (Some(l), None) => push_change(
-                        out,
-                        trunc,
-                        ValueChange {
-                            path: p,
-                            kind: ChangeKind::Removed,
-                            left: Some(l.clone()),
-                            right: None,
-                        },
-                    ),
-                    (None, Some(r)) => push_change(
-                        out,
-                        trunc,
-                        ValueChange {
-                            path: p,
-                            kind: ChangeKind::Added,
-                            left: None,
-                            right: Some(r.clone()),
-                        },
-                    ),
+                    (Some(l), None) => push_change(out, trunc, || removed(p, l)),
+                    (None, Some(r)) => push_change(out, trunc, || added(p, r)),
                     (None, None) => {}
                 }
             }
         }
         _ if a == b => {}
-        _ => push_change(
-            out,
-            trunc,
-            ValueChange {
-                path: path.to_string(),
-                kind: ChangeKind::Changed,
-                left: Some(a.clone()),
-                right: Some(b.clone()),
-            },
-        ),
+        _ => push_change(out, trunc, || ValueChange {
+            path: path.to_string(),
+            kind: ChangeKind::Changed,
+            left: Some(a.clone()),
+            right: Some(b.clone()),
+        }),
     }
 }
 
@@ -613,8 +649,15 @@ pub struct LagBreach {
     pub threshold: i64,
 }
 
-/// Returns every limit `lag` exceeds (strictly greater), total first, then partitions in order.
-pub fn check_lag(lag: &GroupLag, limits: &LagThresholds) -> Vec<LagBreach> {
+/// Returns every limit `lag` exceeds (strictly greater), total first, then partitions in
+/// order. A negative limit is an error.
+pub fn check_lag(lag: &GroupLag, limits: &LagThresholds) -> Result<Vec<LagBreach>> {
+    if [limits.total, limits.per_partition]
+        .iter()
+        .any(|t| t.is_some_and(|t| t < 0))
+    {
+        bail!("lag thresholds cannot be negative");
+    }
     let mut out = Vec::new();
     if let Some(t) = limits.total
         && lag.total_lag > t
@@ -637,7 +680,7 @@ pub fn check_lag(lag: &GroupLag, limits: &LagThresholds) -> Vec<LagBreach> {
             });
         }
     }
-    out
+    Ok(out)
 }
 
 // ---------------------------------------------------------------- topic config
@@ -945,7 +988,7 @@ mod tests {
         assert_eq!(d.headers.len(), 2);
         assert_eq!(d.headers[0].kind, ChangeKind::Changed);
         assert_eq!(d.headers[1].kind, ChangeKind::Added);
-        assert_eq!(d.headers[1].right.as_deref(), Some("9"));
+        assert_eq!(d.headers[1].right, Some(vec!["9".to_string()]));
     }
 
     #[test]
@@ -970,6 +1013,22 @@ mod tests {
         let d = diff_messages(&big(0), &big(1));
         assert_eq!(d.value.len(), MessageDiff::MAX_CHANGES);
         assert!(d.truncated);
+    }
+
+    #[test]
+    fn a_full_diff_builds_no_more_changes() {
+        let change = || ValueChange {
+            path: "$".into(),
+            kind: ChangeKind::Changed,
+            left: None,
+            right: None,
+        };
+        let mut out = vec![change(); MessageDiff::MAX_CHANGES];
+        let mut truncated = false;
+        push_change(&mut out, &mut truncated, || {
+            panic!("built a dropped change")
+        });
+        assert!(truncated);
     }
 
     #[test]
@@ -1057,7 +1116,8 @@ mod tests {
                 total: Some(60),
                 per_partition: Some(10),
             },
-        );
+        )
+        .unwrap();
         assert_eq!(b.len(), 2);
         assert_eq!(b[0].scope, LagScope::Total);
         assert_eq!(b[0].lag, 65);
@@ -1068,14 +1128,22 @@ mod tests {
                 partition: 1
             }
         );
-        assert!(check_lag(&l, &LagThresholds::default()).is_empty());
+        assert!(check_lag(&l, &LagThresholds::default()).unwrap().is_empty());
+        for (total, per_partition) in [(Some(-1), None), (None, Some(-1))] {
+            let limits = LagThresholds {
+                total,
+                per_partition,
+            };
+            assert!(check_lag(&l, &limits).is_err());
+        }
         let eq = check_lag(
             &l,
             &LagThresholds {
                 total: Some(65),
                 per_partition: Some(50),
             },
-        );
+        )
+        .unwrap();
         assert!(eq.is_empty());
     }
 
@@ -1115,5 +1183,60 @@ mod tests {
         assert_eq!(human_duration_ms(500), "500ms");
         assert_eq!(source_label("DynamicTopic"), "dynamic_topic");
         assert_eq!(source_label("Default"), "default");
+    }
+
+    #[test]
+    fn a_time_range_does_not_end_at_the_first_later_timestamp() {
+        let mut spec = SearchSpec::new("orders", contains("x"));
+        spec.partitions = Some(vec![0]);
+        spec.range = SearchRange::Time {
+            from: None,
+            to: Some(200),
+        };
+        let c = SearchCollector::new(spec).unwrap();
+        feed(&c, vec![m(0, 0, Some(300), "x"), m(0, 1, Some(150), "x")]);
+        assert_eq!(c.finish(false).hits.len(), 1);
+    }
+
+    #[test]
+    fn validate_rejects_negative_timestamps_and_huge_hit_caps() {
+        let mut s = SearchSpec::new("t", contains("x"));
+        for (from, to) in [(Some(-1), None), (None, Some(-2))] {
+            s.range = SearchRange::Time { from, to };
+            assert!(s.validate().is_err());
+        }
+        let mut s = SearchSpec::new("t", contains("x"));
+        s.max_hits = usize::MAX;
+        assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn hits_are_capped_in_bytes() {
+        let c = SearchCollector::new(SearchSpec::new("t", contains("x"))).unwrap();
+        let big = "x".repeat(1024 * 1024);
+        feed(&c, (0..100).map(|o| m(0, o, None, &big)).collect());
+        let r = c.finish(false);
+        assert!(r.hits.len() <= 64, "{}", r.hits.len());
+    }
+
+    #[test]
+    fn diff_tells_binary_headers_apart() {
+        let mut a = m(0, 0, None, "v");
+        let mut b = a.clone();
+        a.headers = vec![("h".into(), vec![0xff])];
+        b.headers = vec![("h".into(), vec![0xfe])];
+        let d = diff_messages(&a, &b);
+        assert_eq!(d.headers.len(), 1);
+        assert_ne!(d.headers[0].left, d.headers[0].right);
+    }
+
+    #[test]
+    fn diff_keeps_repeated_headers_apart_from_one_with_a_comma() {
+        let mut a = m(0, 0, None, "v");
+        let mut b = a.clone();
+        a.headers = vec![("h".into(), b"a, b".to_vec())];
+        b.headers = vec![("h".into(), b"a".to_vec()), ("h".into(), b"b".to_vec())];
+        let d = diff_messages(&a, &b);
+        assert_ne!(d.headers[0].left, d.headers[0].right);
     }
 }

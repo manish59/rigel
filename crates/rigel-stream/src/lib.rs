@@ -76,6 +76,25 @@ pub struct ConsumeSpec {
     pub max_duration: Option<Duration>,
 }
 
+/// Where a bounded read ends on each partition (see [`StreamClient::consume_bounded`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadUntil {
+    /// The last offset wanted.
+    Offset(i64),
+    /// The last epoch-millisecond timestamp wanted. Producer timestamps may be out of
+    /// order, so a partition ends only after [`ReadUntil::PAST_END_RUN`] messages in a
+    /// row are more than [`ReadUntil::TIME_SKEW_MS`] later, or at its end.
+    Timestamp(i64),
+}
+
+impl ReadUntil {
+    /// How much later than the wanted timestamp a message must be to count towards
+    /// ending its partition.
+    pub const TIME_SKEW_MS: i64 = 5 * 60 * 1000;
+    /// How many such messages in a row end a partition.
+    pub const PAST_END_RUN: u32 = 1_000;
+}
+
 /// Outcome of a consume run.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ConsumeSummary {
@@ -163,6 +182,17 @@ pub trait StreamClient {
         spec: ConsumeSpec,
         handler: MessageHandler,
     ) -> impl Future<Output = Result<ConsumeSummary>> + Send;
+    /// Like [`Self::consume`], but each partition stops at `until`. A client that cannot
+    /// bound its partitions reads as `consume` does, so the handler must still filter.
+    fn consume_bounded(
+        &self,
+        spec: ConsumeSpec,
+        until: Option<ReadUntil>,
+        handler: MessageHandler,
+    ) -> impl Future<Output = Result<ConsumeSummary>> + Send {
+        let _ = until;
+        self.consume(spec, handler)
+    }
     /// Produces `spec.count` copies of a message.
     fn produce(&self, spec: ProduceSpec) -> impl Future<Output = Result<ProduceSummary>> + Send;
 }
