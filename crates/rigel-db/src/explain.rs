@@ -6,12 +6,14 @@
 //! it executes the statement.
 //!
 //! SQL Server has no `EXPLAIN`; the plan comes from `SET SHOWPLAN_XML ON`, which the server
-//! applies per session. The statement is therefore sent between a setup and a teardown on the
-//! same connection, and the teardown always runs.
+//! applies per session, so the driver does the whole exchange itself
+//! ([`crate::core::DbConnection::estimated_plan`]): plain SQL batches on one locked connection, a probe that
+//! the mode is really on before the statement is sent, and a connection that is closed if the
+//! mode cannot be switched off again.
 
 use serde::Serialize;
 
-use crate::classify::{Dialect, SqlClass, classify};
+use crate::classify::{Dialect, SqlClass, classify, first_word};
 use crate::core::{DbError, DbResult, DbValue};
 use crate::session::Database;
 
@@ -38,35 +40,14 @@ pub struct QueryPlan {
     pub full_scan: bool,
 }
 
-/// The statements that produce a plan on one connection.
+/// The statement that produces a plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExplainSteps {
-    /// Run (and ignore) first.
-    pub setup: Vec<&'static str>,
-    /// The statement whose rows are the plan.
+    /// The statement whose rows are the plan. For SQL Server it is the query itself, which the
+    /// driver must send in showplan mode ([`crate::core::DbConnection::estimated_plan`]), never as is.
     pub statement: String,
-    /// Run last, even when the statement failed.
-    pub teardown: Vec<&'static str>,
     /// Format of the rows.
     pub format: PlanFormat,
-}
-
-/// The first word of `sql`, upper-cased, after whitespace and comments.
-fn first_word(sql: &str) -> String {
-    let mut s = sql.trim_start();
-    loop {
-        if let Some(rest) = s.strip_prefix("--") {
-            s = rest.split_once('\n').map_or("", |(_, r)| r).trim_start();
-        } else if let Some(rest) = s.strip_prefix("/*") {
-            s = rest.split_once("*/").map_or("", |(_, r)| r).trim_start();
-        } else {
-            break;
-        }
-    }
-    s.chars()
-        .take_while(|c| c.is_ascii_alphabetic())
-        .collect::<String>()
-        .to_ascii_uppercase()
 }
 
 /// Validate `sql` and build the statements that explain it for `dialect`.
@@ -83,48 +64,26 @@ pub fn explain_steps(dialect: Dialect, sql: &str) -> DbResult<ExplainSteps> {
             "EXPLAIN only accepts a read-only SELECT ({reason})"
         )));
     }
-    if !matches!(first_word(body).as_str(), "SELECT" | "WITH" | "VALUES") {
+    if !matches!(
+        first_word(body, dialect).as_str(),
+        "SELECT" | "WITH" | "VALUES"
+    ) {
         return Err(DbError::Unsupported(
             "EXPLAIN only accepts a SELECT, WITH or VALUES statement".into(),
         ));
     }
-    let (setup, statement, teardown, format) = match dialect {
-        Dialect::Postgres => (
-            vec![],
-            format!("EXPLAIN (FORMAT JSON) {body}"),
-            vec![],
-            PlanFormat::Json,
-        ),
-        Dialect::MySql => (
-            vec![],
-            format!("EXPLAIN FORMAT=JSON {body}"),
-            vec![],
-            PlanFormat::Json,
-        ),
-        Dialect::Sqlite => (
-            vec![],
-            format!("EXPLAIN QUERY PLAN {body}"),
-            vec![],
-            PlanFormat::Text,
-        ),
-        Dialect::MsSql => (
-            vec!["SET SHOWPLAN_XML ON"],
-            body.to_owned(),
-            vec!["SET SHOWPLAN_XML OFF"],
-            PlanFormat::Xml,
-        ),
+    let (statement, format) = match dialect {
+        Dialect::Postgres => (format!("EXPLAIN (FORMAT JSON) {body}"), PlanFormat::Json),
+        Dialect::MySql => (format!("EXPLAIN FORMAT=JSON {body}"), PlanFormat::Json),
+        Dialect::Sqlite => (format!("EXPLAIN QUERY PLAN {body}"), PlanFormat::Text),
+        Dialect::MsSql => (body.to_owned(), PlanFormat::Xml),
         Dialect::Generic => {
             return Err(DbError::Unsupported(
                 "EXPLAIN is not supported for this kind of connection".into(),
             ));
         }
     };
-    Ok(ExplainSteps {
-        setup,
-        statement,
-        teardown,
-        format,
-    })
+    Ok(ExplainSteps { statement, format })
 }
 
 /// Render SQLite `EXPLAIN QUERY PLAN` rows (`id, parent, notused, detail`) as an indented tree.
@@ -183,7 +142,11 @@ pub fn plan_has_full_scan(format: PlanFormat, text: &str) -> bool {
         PlanFormat::Json => {
             text.contains("\"Seq Scan\"") || text.contains("\"access_type\": \"ALL\"")
         }
-        PlanFormat::Xml => text.contains("PhysicalOp=\"Table Scan\""),
+        PlanFormat::Xml => {
+            // A clustered index scan reads every row of the table too.
+            text.contains("PhysicalOp=\"Table Scan\"")
+                || text.contains("PhysicalOp=\"Clustered Index Scan\"")
+        }
         PlanFormat::Text => text
             .lines()
             .any(|l| l.trim_start().starts_with("SCAN ") && !l.contains(" USING ")),
@@ -196,22 +159,14 @@ pub fn plan_has_full_scan(format: PlanFormat, text: &str) -> bool {
 pub async fn explain(db: &Database, sql: &str) -> DbResult<QueryPlan> {
     let dialect = db.dialect();
     let steps = explain_steps(dialect, sql)?;
-    let conn = db.raw();
-    for s in &steps.setup {
-        conn.execute(s, &[]).await?;
-    }
-    let result = db.query(&steps.statement, &[], None).await;
-    let mut teardown_err = None;
-    for s in &steps.teardown {
-        if let Err(e) = conn.execute(s, &[]).await {
-            teardown_err = Some(e);
-        }
-    }
-    let result = result?;
-    if let Some(e) = teardown_err {
-        return Err(e);
-    }
-    let text = plan_text(steps.format, dialect, &result.rows);
+    let rows = if dialect == Dialect::MsSql {
+        db.raw()
+            .estimated_plan(&steps.statement, &db.defaults())
+            .await?
+    } else {
+        db.query(&steps.statement, &[], None).await?.rows
+    };
+    let text = plan_text(steps.format, dialect, &rows);
     let full_scan = plan_has_full_scan(steps.format, &text);
     Ok(QueryPlan {
         format: steps.format,
@@ -236,9 +191,19 @@ mod tests {
         let s = explain_steps(Dialect::Sqlite, "-- c\nSELECT 1").unwrap();
         assert_eq!(s.statement, "EXPLAIN QUERY PLAN -- c\nSELECT 1");
         let s = explain_steps(Dialect::MsSql, "WITH x AS (SELECT 1 a) SELECT a FROM x").unwrap();
-        assert_eq!(s.setup, ["SET SHOWPLAN_XML ON"]);
-        assert_eq!(s.teardown, ["SET SHOWPLAN_XML OFF"]);
+        assert_eq!(s.statement, "WITH x AS (SELECT 1 a) SELECT a FROM x");
         assert_eq!(s.format, PlanFormat::Xml);
+    }
+
+    #[test]
+    fn reads_past_comments_the_way_the_classifier_does() {
+        for (d, sql) in [
+            (Dialect::MySql, "# why\nSELECT 1"),
+            (Dialect::Postgres, "/* a /* nested */ b */ SELECT 1"),
+            (Dialect::MsSql, "/* a /* nested */ b */ SELECT 1"),
+        ] {
+            assert!(explain_steps(d, sql).is_ok(), "{d:?}: {sql}");
+        }
     }
 
     #[test]
@@ -305,6 +270,14 @@ mod tests {
         assert!(plan_has_full_scan(
             PlanFormat::Xml,
             "<RelOp PhysicalOp=\"Table Scan\" />"
+        ));
+        assert!(plan_has_full_scan(
+            PlanFormat::Xml,
+            "<RelOp PhysicalOp=\"Clustered Index Scan\" />"
+        ));
+        assert!(!plan_has_full_scan(
+            PlanFormat::Xml,
+            "<RelOp PhysicalOp=\"Clustered Index Seek\" />"
         ));
     }
 
