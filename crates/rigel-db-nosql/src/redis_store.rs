@@ -235,16 +235,35 @@ impl RedisStore {
         Ok((next, keys))
     }
 
+    /// The end of the time budget of one whole search.
+    fn deadline(&self) -> tokio::time::Instant {
+        tokio::time::Instant::now() + self.limits.timeout
+    }
+
     async fn scan(&self, q: &Query) -> Result<ResultSet> {
         let started = Instant::now();
+        let deadline = self.deadline();
         let m = args_map(q)?;
         let pattern = m.get("match").and_then(Value::as_str);
         let kind = m.get("type").and_then(Value::as_str);
-        let count = m.get("count").and_then(Value::as_u64).unwrap_or(100) as usize;
+        let count = m.get("count").and_then(Value::as_u64).unwrap_or(100);
+        let count = count.clamp(1, 1000) as usize;
         let mut col = Collector::new(self.limits);
         let mut cursor = "0".to_owned();
-        loop {
-            let (next, keys) = self.scan_page(&cursor, pattern, count, kind).await?;
+        for page in 0.. {
+            if page >= MAX_SCAN_PAGES {
+                col.truncated = true;
+                break;
+            }
+            let scanned = self.scan_page(&cursor, pattern, count, kind);
+            let Ok(scanned) = tokio::time::timeout_at(deadline, scanned).await else {
+                if page == 0 {
+                    bail!("Redis query timed out");
+                }
+                col.truncated = true;
+                break;
+            };
+            let (next, keys) = scanned?;
             for k in keys {
                 if !col.push(Value::String(k)) {
                     return Ok(col.finish(0, started));
@@ -261,6 +280,8 @@ impl RedisStore {
 
 /// Hard ceiling on keys one search may return, whatever the caller asks.
 pub const MAX_SEARCH_KEYS: usize = 10_000;
+/// Most SCAN calls one search or scan makes, whatever the caller asks.
+pub const MAX_SCAN_PAGES: usize = 2_000;
 /// Longest SCAN `MATCH` pattern accepted.
 pub const MAX_PATTERN_CHARS: usize = 512;
 /// Most slow-log entries one read returns.
@@ -341,10 +362,32 @@ pub struct SlowlogEntry {
 }
 
 /// Commands whose arguments are credentials; everything after the name is hidden.
-const SECRET_COMMANDS: &[&str] = &["AUTH", "HELLO", "MIGRATE", "CONFIG", "ACL"];
+const SECRET_COMMANDS: &[&str] = &[
+    "AUTH",
+    "HELLO",
+    "MIGRATE",
+    "CONFIG",
+    "ACL",
+    "MODULE",
+    "SENTINEL",
+    // The first argument is a script, a library, a server address or a free-form message.
+    "EVAL",
+    "EVALSHA",
+    "EVAL_RO",
+    "EVALSHA_RO",
+    "FCALL",
+    "FCALL_RO",
+    "FUNCTION",
+    "SCRIPT",
+    "REPLICAOF",
+    "SLAVEOF",
+    "ECHO",
+    "PING",
+];
 
-/// Reduce a logged command to its name and first argument (usually the key); other
-/// arguments, which are often values, become a count. Credential commands lose all arguments.
+/// Reduce a logged command to its name and first argument (usually the key, with anything that
+/// looks like a secret masked); other arguments, which are often values, become a count.
+/// Credential, script, replication and echo commands lose all arguments.
 pub fn redact_argv(argv: &[String]) -> Vec<String> {
     let clip = |s: &str| -> String {
         if s.chars().count() > 128 {
@@ -365,7 +408,9 @@ pub fn redact_argv(argv: &[String]) -> Vec<String> {
         out.push("***".into());
         return out;
     }
-    out.push(clip(&argv[1]));
+    // Masked before clipping, so a cut token cannot slip past the detectors.
+    let first = rigel_secretscan::redact_text(&argv[1]);
+    out.push(clip(&rigel_secretscan::mask_credentials(&first, "***")));
     if argv.len() > 2 {
         out.push(format!("(+{} more)", argv.len() - 2));
     }
@@ -415,6 +460,14 @@ impl RedisStore {
     /// Find keys matching `search.pattern` with `SCAN`, within the search's caps. Read-only
     /// whatever the connection's write setting.
     pub async fn search_keys(&self, search: &KeySearch) -> Result<KeyScan> {
+        self.search_keys_until(search, self.deadline()).await
+    }
+
+    async fn search_keys_until(
+        &self,
+        search: &KeySearch,
+        deadline: tokio::time::Instant,
+    ) -> Result<KeyScan> {
         if search.pattern.chars().count() > MAX_PATTERN_CHARS {
             bail!("the key pattern is longer than {MAX_PATTERN_CHARS} characters");
         }
@@ -425,21 +478,30 @@ impl RedisStore {
             .min(self.limits.max_rows)
             .max(1);
         let count = search.count.clamp(1, 1000);
+        let max_pages = search.max_pages.clamp(1, MAX_SCAN_PAGES);
+        let mut bytes = 0usize;
         let mut seen = std::collections::HashSet::new();
         let mut out = KeyScan::default();
         let mut cursor = "0".to_owned();
         loop {
-            if out.pages >= search.max_pages.max(1) {
+            if out.pages >= max_pages {
                 out.truncated = true;
                 break;
             }
-            let (next, keys) = self
-                .scan_page(&cursor, pattern, count, search.key_type.as_deref())
-                .await?;
+            let page = self.scan_page(&cursor, pattern, count, search.key_type.as_deref());
+            let Ok(page) = tokio::time::timeout_at(deadline, page).await else {
+                if out.pages == 0 {
+                    bail!("Redis key search timed out");
+                }
+                out.truncated = true;
+                break;
+            };
+            let (next, keys) = page?;
             out.pages += 1;
             for k in keys {
                 if seen.insert(k.clone()) {
-                    if out.keys.len() >= cap {
+                    bytes += k.len();
+                    if out.keys.len() >= cap || bytes > self.limits.max_bytes {
                         out.truncated = true;
                         return Ok(out);
                     }
@@ -455,12 +517,20 @@ impl RedisStore {
     }
 
     /// Keys matching the search and their remaining time to live (`PTTL`), soonest expiry
-    /// first. One extra command per key, so keep `max_keys` modest.
+    /// first. One extra command per key, so keep `max_keys` modest. Scan and `PTTL` calls share
+    /// one time budget (the connection's timeout); keys not reached are left out and the flag set.
     pub async fn key_ttls(&self, search: &KeySearch) -> Result<(Vec<KeyTtl>, bool)> {
-        let found = self.search_keys(search).await?;
+        let deadline = self.deadline();
+        let found = self.search_keys_until(search, deadline).await?;
+        let mut truncated = found.truncated;
         let mut out = Vec::with_capacity(found.keys.len());
         for key in found.keys {
-            let v = self.cmd(&["PTTL".into(), key.clone()]).await?;
+            let args = ["PTTL".into(), key.clone()];
+            let Ok(v) = tokio::time::timeout_at(deadline, self.cmd(&args)).await else {
+                truncated = true;
+                break;
+            };
+            let v = v?;
             let ttl = match v.as_i64() {
                 Some(-1) => Ttl::Persistent,
                 Some(n) if n >= 0 => Ttl::Millis(n as u64),
@@ -469,7 +539,7 @@ impl RedisStore {
             out.push(KeyTtl { key, ttl });
         }
         sort_by_expiry(&mut out);
-        Ok((out, found.truncated))
+        Ok((out, truncated))
     }
 
     /// The latest `count` slow-log entries (newest first), arguments redacted.
@@ -515,8 +585,12 @@ impl Engine for RedisStore {
 
     async fn schema(&self) -> Result<Vec<SchemaItem>> {
         let (_, keys) = self.scan_page("0", None, 200, None).await?;
+        let deadline = self.deadline();
         let mut out = Vec::new();
         for k in keys.into_iter().take(self.limits.max_rows) {
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
             let t = self.cmd(&["TYPE".into(), k.clone()]).await?;
             out.push(SchemaItem {
                 name: k,
@@ -543,6 +617,7 @@ impl Engine for RedisStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
     use serde_json::json;
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -832,6 +907,119 @@ mod tests {
         assert!(redact_argv(&[]).is_empty());
         assert!(parse_slowlog(&json!("nope")).is_empty());
         assert!(parse_slowlog(&json!([[1, 2]])).is_empty());
+    }
+
+    #[test]
+    fn script_replication_and_echo_arguments_are_hidden() {
+        let v = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        for name in [
+            "EVAL",
+            "eval_ro",
+            "EVALSHA",
+            "evalsha_ro",
+            "FCALL",
+            "FUNCTION",
+            "SCRIPT",
+            "REPLICAOF",
+            "SLAVEOF",
+            "ECHO",
+            "PING",
+            "SENTINEL",
+            "MODULE",
+        ] {
+            let got = redact_argv(&v(&[name, "pa55word", "x"]));
+            assert_eq!(got, [name, "***"], "{name}");
+        }
+    }
+
+    #[test]
+    fn a_secret_in_the_first_argument_is_masked() {
+        let token = format!("ghp_{}", "a1B2c3D4e5".repeat(4));
+        let got = redact_argv(&["GET".to_owned(), format!("session:{token}")]);
+        assert!(!got[1].contains(&token), "{got:?}");
+        assert!(got[1].starts_with("session:"), "{got:?}");
+    }
+
+    /// A server whose keyspace never ends: every SCAN returns one new key and a cursor, and
+    /// `PTTL` takes `pttl_delay`.
+    async fn endless(pttl_delay: std::time::Duration, timeout_ms: u64) -> RedisStore {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((sock, _)) = l.accept().await {
+                tokio::spawn(async move {
+                    let (r, mut w) = sock.into_split();
+                    let mut r = BufReader::new(r);
+                    let mut n = 0u64;
+                    while let Some(cmd) = read_cmd(&mut r).await {
+                        let reply = match cmd[0].as_str() {
+                            "SCAN" => {
+                                n += 1;
+                                let key = format!("k{n}");
+                                format!("*2\r\n{}*1\r\n{}", bulk("7"), bulk(&key))
+                            }
+                            "PTTL" => {
+                                tokio::time::sleep(pttl_delay).await;
+                                ":5\r\n".into()
+                            }
+                            _ => "+OK\r\n".into(),
+                        };
+                        if w.write_all(reply.as_bytes()).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        let cfg = RedisStoreConfig {
+            redis: RedisConfig {
+                url: format!("redis://{addr}"),
+                ..RedisConfig::default()
+            },
+            read_only: true,
+            limits: Limits {
+                max_rows: usize::MAX,
+                timeout: std::time::Duration::from_millis(timeout_ms),
+                ..Limits::default()
+            },
+        };
+        RedisStore::connect(&cfg).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn scans_have_a_page_ceiling_and_a_total_deadline() {
+        let none = std::time::Duration::ZERO;
+        let s = endless(none, 60_000).await;
+        let all = KeySearch {
+            max_keys: usize::MAX,
+            max_pages: usize::MAX,
+            ..KeySearch::default()
+        };
+        let r = s.search_keys(&all).await.unwrap();
+        assert!(r.truncated && r.pages == MAX_SCAN_PAGES, "{}", r.pages);
+        let r = s.query(&Query::new("scan", None)).await.unwrap();
+        assert!(r.truncated);
+        assert_eq!(r.rows.len(), MAX_SCAN_PAGES);
+
+        let s = endless(none, 200).await;
+        let started = Instant::now();
+        let r = s.search_keys(&all).await.unwrap();
+        assert!(r.truncated);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn the_ttl_loop_shares_one_deadline() {
+        let s = endless(std::time::Duration::from_millis(100), 400).await;
+        let search = KeySearch {
+            max_keys: 100,
+            ..KeySearch::default()
+        };
+        let started = Instant::now();
+        let (items, truncated) = s.key_ttls(&search).await.unwrap();
+        assert!(truncated);
+        assert!(items.len() < 20, "{}", items.len());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]
