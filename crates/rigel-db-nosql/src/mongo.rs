@@ -324,20 +324,56 @@ fn walk_plan(node: &Value, out: &mut ExplainSummary) {
     {
         out.indexes.push(ix.to_owned());
     }
-    for key in ["inputStage", "queryPlan", "thenStage", "elseStage"] {
+    for key in [
+        "inputStage",
+        "queryPlan",
+        "thenStage",
+        "elseStage",
+        "outerStage",
+        "innerStage",
+        "winningPlan",
+    ] {
         if let Some(child) = m.get(key) {
             walk_plan(child, out);
         }
     }
-    if let Some(children) = m.get("inputStages").and_then(Value::as_array) {
-        for c in children {
+    // `shards` is how a sharded `find` lists each shard's own plan.
+    for key in ["inputStages", "shards"] {
+        for c in m.get(key).and_then(Value::as_array).into_iter().flatten() {
             walk_plan(c, out);
         }
     }
 }
 
+/// Add one shard's summary: work sums up; shards run side by side, so time is the slowest.
+fn merge_shard(all: &mut ExplainSummary, one: ExplainSummary) {
+    let sum = |a: Option<i64>, b: Option<i64>| match (a, b) {
+        (Some(a), Some(b)) => Some(a.saturating_add(b)),
+        (a, b) => a.or(b),
+    };
+    all.stages.extend(one.stages);
+    for ix in one.indexes {
+        if !all.indexes.contains(&ix) {
+            all.indexes.push(ix);
+        }
+    }
+    all.collection_scan |= one.collection_scan;
+    all.returned = sum(all.returned, one.returned);
+    all.keys_examined = sum(all.keys_examined, one.keys_examined);
+    all.docs_examined = sum(all.docs_examined, one.docs_examined);
+    all.millis = all.millis.max(one.millis);
+}
+
 /// Summarise an `explain` reply (as extended JSON) for a `find`, `count` or `aggregate`.
 pub fn summarize_explain(reply: &Value) -> ExplainSummary {
+    // A sharded aggregation replies with one explain document per shard.
+    if let Some(shards) = reply.get("shards").and_then(Value::as_object) {
+        let mut all = ExplainSummary::default();
+        for shard in shards.values() {
+            merge_shard(&mut all, summarize_explain(shard));
+        }
+        return all;
+    }
     // Aggregations nest the plan under the first stage's `$cursor`.
     let root = reply
         .pointer("/stages/0/$cursor")
@@ -393,29 +429,31 @@ pub fn parse_indexes(reply: &Document) -> Vec<MongoIndex> {
     };
     batch
         .iter()
-        .filter_map(|b| {
-            let d = b.as_document()?;
-            let flag = |k: &str| d.get_bool(k).unwrap_or(false);
-            Some(MongoIndex {
-                name: d.get_str("name").ok()?.to_owned(),
-                keys: d
-                    .get_document("key")
-                    .ok()?
-                    .iter()
-                    .map(|(k, v)| (k.clone(), key_direction(v)))
-                    .collect(),
-                unique: flag("unique"),
-                sparse: flag("sparse"),
-                partial: d.contains_key("partialFilterExpression"),
-                ttl_seconds: d.get("expireAfterSeconds").and_then(|v| match v {
-                    Bson::Int32(i) => Some(i64::from(*i)),
-                    Bson::Int64(i) => Some(*i),
-                    Bson::Double(f) => Some(*f as i64),
-                    _ => None,
-                }),
-            })
-        })
+        .filter_map(|b| parse_index(b.as_document()?))
         .collect()
+}
+
+/// One `listIndexes` entry; `None` when it has no name or key.
+fn parse_index(d: &Document) -> Option<MongoIndex> {
+    let flag = |k: &str| d.get_bool(k).unwrap_or(false);
+    Some(MongoIndex {
+        name: d.get_str("name").ok()?.to_owned(),
+        keys: d
+            .get_document("key")
+            .ok()?
+            .iter()
+            .map(|(k, v)| (k.clone(), key_direction(v)))
+            .collect(),
+        unique: flag("unique"),
+        sparse: flag("sparse"),
+        partial: d.contains_key("partialFilterExpression"),
+        ttl_seconds: d.get("expireAfterSeconds").and_then(|v| match v {
+            Bson::Int32(i) => Some(i64::from(*i)),
+            Bson::Int64(i) => Some(*i),
+            Bson::Double(f) => Some(*f as i64),
+            _ => None,
+        }),
+    })
 }
 
 impl Mongo {
@@ -428,7 +466,10 @@ impl Mongo {
         verbosity: ExplainVerbosity,
     ) -> Result<(Value, ExplainSummary)> {
         let p = plan(q)?;
-        let cmd = explain_command(target(q, "collection")?, &p, verbosity)?;
+        let mut cmd = explain_command(target(q, "collection")?, &p, verbosity)?;
+        // The server gives up too, instead of finishing work nobody waits for.
+        let ms = i64::try_from(self.limits.timeout.as_millis()).unwrap_or(i64::MAX);
+        cmd.insert("maxTimeMS", ms.max(1));
         let reply = tokio::time::timeout(self.limits.timeout, self.db.run_command(cmd))
             .await
             .map_err(|_| anyhow!("MongoDB explain timed out"))??;
@@ -443,10 +484,18 @@ impl Mongo {
             bail!("list_indexes needs a collection name");
         }
         let cmd = mongodb::bson::doc! { "listIndexes": collection };
-        let reply = tokio::time::timeout(self.limits.timeout, self.db.run_command(cmd))
+        let read = async {
+            // A cursor, so indexes past the first batch are not lost.
+            let mut cursor = self.db.run_cursor_command(cmd).await?;
+            let mut out = Vec::new();
+            while cursor.advance().await? {
+                out.extend(parse_index(&cursor.deserialize_current()?));
+            }
+            Ok::<_, mongodb::error::Error>(out)
+        };
+        Ok(tokio::time::timeout(self.limits.timeout, read)
             .await
-            .map_err(|_| anyhow!("MongoDB listIndexes timed out"))??;
-        Ok(parse_indexes(&reply))
+            .map_err(|_| anyhow!("MongoDB listIndexes timed out"))??)
     }
 }
 
@@ -646,6 +695,7 @@ impl Engine for Mongo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Limits;
     use serde_json::json;
 
     #[test]
@@ -744,6 +794,131 @@ mod tests {
         let s = summarize_explain(&agg);
         assert_eq!(s.indexes, ["a_1", "b_1"]);
         assert_eq!(summarize_explain(&json!({})), ExplainSummary::default());
+    }
+
+    #[test]
+    fn summarizes_sharded_and_join_plans() {
+        let find = json!({"queryPlanner": {"winningPlan": {"stage": "SHARD_MERGE", "shards": [
+            {"shardName": "a", "winningPlan": {"stage": "FETCH",
+                "inputStage": {"stage": "IXSCAN", "indexName": "a_1"}}},
+            {"shardName": "b", "winningPlan": {"queryPlan": {"stage": "COLLSCAN"}}}
+        ]}}});
+        let s = summarize_explain(&find);
+        assert_eq!(s.stages, ["SHARD_MERGE", "FETCH", "IXSCAN", "COLLSCAN"]);
+        assert!(s.collection_scan);
+        assert_eq!(s.indexes, ["a_1"]);
+
+        let agg = json!({"shards": {
+            "a": {"stages": [{"$cursor": {
+                "queryPlanner": {"winningPlan": {"stage": "COLLSCAN"}},
+                "executionStats": {"nReturned": 2, "totalKeysExamined": 0,
+                    "totalDocsExamined": 5, "executionTimeMillis": 7}
+            }}]},
+            "b": {"queryPlanner": {"winningPlan": {"queryPlan": {"stage": "EQ_LOOKUP",
+                    "indexName": "c_1", "inputStage": {"stage": "IXSCAN"}}}},
+                "executionStats": {"nReturned": 1, "totalKeysExamined": 4,
+                    "totalDocsExamined": 1, "executionTimeMillis": 3}}
+        }});
+        let s = summarize_explain(&agg);
+        assert_eq!(s.stages, ["COLLSCAN", "EQ_LOOKUP", "IXSCAN"]);
+        assert!(s.collection_scan);
+        // Work adds up across shards; they run side by side, so time is the slowest.
+        assert_eq!(
+            (s.returned, s.keys_examined, s.docs_examined, s.millis),
+            (Some(3), Some(4), Some(6), Some(7))
+        );
+
+        let join = json!({"queryPlanner": {"winningPlan": {"stage": "NESTED_LOOP",
+            "outerStage": {"stage": "COLLSCAN"}, "innerStage": {"stage": "IXSCAN"}}}});
+        assert_eq!(
+            summarize_explain(&join).stages,
+            ["NESTED_LOOP", "COLLSCAN", "IXSCAN"]
+        );
+    }
+
+    /// A loopback MongoDB: answers the handshake, `listIndexes` in two batches and `explain`.
+    async fn fake_server(seen: std::sync::Arc<std::sync::Mutex<Vec<Document>>>) -> String {
+        use mongodb::bson::doc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        fn answer(cmd: &Document) -> Document {
+            let index = |n: &str| doc! {"v": 2, "key": {n: 1}, "name": n};
+            match cmd.keys().next().map(String::as_str) {
+                Some("listIndexes") => doc! {"ok": 1, "cursor": {
+                "id": 9_i64, "ns": "test.u", "firstBatch": [index("a")]}},
+                Some("getMore") => doc! {"ok": 1, "cursor": {
+                "id": 0_i64, "ns": "test.u", "nextBatch": [index("b")]}},
+                _ => doc! {"ok": 1, "isWritablePrimary": true,
+                "helloOk": true, "minWireVersion": 0, "maxWireVersion": 21,
+                "maxBsonObjectSize": 16_777_216, "maxMessageSizeBytes": 48_000_000},
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let seen = seen.clone();
+                tokio::spawn(async move {
+                    loop {
+                        let mut head = [0; 16];
+                        if sock.read_exact(&mut head).await.is_err() {
+                            return;
+                        }
+                        let int = |i: usize| i32::from_le_bytes(head[i..i + 4].try_into().unwrap());
+                        let mut body = vec![0; int(0) as usize - 16];
+                        sock.read_exact(&mut body).await.unwrap();
+                        // OP_MSG: flags, section kind, document.
+                        let at = 5;
+                        let len = i32::from_le_bytes(body[at..at + 4].try_into().unwrap()) as usize;
+                        let cmd: Document = mongodb::bson::from_slice(&body[at..at + len]).unwrap();
+                        let reply = mongodb::bson::to_vec(&answer(&cmd)).unwrap();
+                        seen.lock().unwrap().push(cmd);
+                        let mut out = Vec::new();
+                        out.extend((21 + reply.len() as i32).to_le_bytes());
+                        out.extend(1i32.to_le_bytes());
+                        out.extend(int(4).to_le_bytes());
+                        out.extend(2013i32.to_le_bytes());
+                        out.extend([0; 5]);
+                        out.extend(reply);
+                        if sock.write_all(&out).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        format!("mongodb://{addr}/?directConnection=true")
+    }
+
+    #[tokio::test]
+    async fn every_index_batch_is_read_and_explain_has_a_server_time_limit() {
+        let seen = std::sync::Arc::default();
+        let m = Mongo::connect(&MongoConfig {
+            uri: fake_server(std::sync::Arc::clone(&seen)).await,
+            limits: Limits {
+                timeout: std::time::Duration::from_secs(5),
+                ..Limits::default()
+            },
+            ..MongoConfig::default()
+        })
+        .await
+        .unwrap();
+        let names: Vec<_> = m
+            .list_indexes("u")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|i| i.name)
+            .collect();
+        assert_eq!(names, ["a", "b"]);
+        let q = Query::new("find", Some("u"));
+        m.explain(&q, ExplainVerbosity::ExecutionStats)
+            .await
+            .unwrap();
+        let seen = seen.lock().unwrap();
+        let explain = seen.iter().find(|c| c.contains_key("explain")).unwrap();
+        assert_eq!(explain.get_i64("maxTimeMS").unwrap(), 5_000);
     }
 
     #[test]

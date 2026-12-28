@@ -496,7 +496,9 @@ mod tests {
         }
 
         fn row(value: &str) -> Vec<u8> {
-            let mut t = vec![0x81, 1, 0, 0, 0, 0, 0, 0, 0, 0xE7, 0x40, 0x1F, 9, 4, 0xD0, 0, 0x34];
+            let mut t = vec![
+                0x81, 1, 0, 0, 0, 0, 0, 0, 0, 0xE7, 0x40, 0x1F, 9, 4, 0xD0, 0, 0x34,
+            ];
             t.push(1);
             t.extend(utf16("c"));
             t.push(0xD1);
@@ -545,9 +547,7 @@ mod tests {
         async fn serve(mut s: TcpStream, mode: Mode, log: Log) {
             // PRELOGIN: version and "encryption not supported".
             read(&mut s).await;
-            let pre = [
-                0, 0, 11, 0, 6, 1, 0, 17, 0, 1, 0xFF, 15, 0, 0, 0, 0, 0, 2,
-            ];
+            let pre = [0, 0, 11, 0, 6, 1, 0, 17, 0, 1, 0xFF, 15, 0, 0, 0, 0, 0, 2];
             write(&mut s, &pre).await;
             read(&mut s).await;
             write(&mut s, &done(0)).await;
@@ -557,8 +557,10 @@ mod tests {
                 let text: Vec<u16> = data
                     .get(22..)
                     .unwrap_or_default()
-                    .chunks_exact(2)
-                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| u16::from_le_bytes(*c))
                     .collect();
                 let text = if kind == 1 {
                     String::from_utf16_lossy(&text)

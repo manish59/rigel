@@ -617,9 +617,9 @@ impl Engine for RedisStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
     use serde_json::json;
     use std::sync::{Arc, Mutex};
+    use std::time::Instant;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpListener;
 

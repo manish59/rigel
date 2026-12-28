@@ -376,7 +376,10 @@ pub async fn find_value(db: &Database, needle: &str, opts: &FindOptions) -> DbRe
             ..q
         };
         report.columns_searched += 1;
-        match db.query(&p.sql, &[DbValue::Text(p.param)], Some(limits)).await {
+        match db
+            .query(&p.sql, &[DbValue::Text(p.param)], Some(limits))
+            .await
+        {
             Ok(r) => {
                 let n = r
                     .rows
@@ -410,7 +413,7 @@ pub async fn find_value(db: &Database, needle: &str, opts: &FindOptions) -> DbRe
 mod tests {
     use super::*;
     use crate::config::ConnectionSpec;
-    use crate::core::{IndexInfo, SchemaNode};
+    use crate::core::{BoxFuture, DbConnection, IndexInfo, RowStream, SchemaNode};
     use crate::registry::Registry;
     use crate::session::WritePolicy;
 
@@ -518,9 +521,7 @@ mod tests {
 
     #[test]
     fn character_columns_are_compared_without_a_cast() {
-        let sql = |d, ty: &str| {
-            probe_sql(d, "s", "t", &col("c", ty), MatchMode::Exact, 5)
-        };
+        let sql = |d, ty: &str| probe_sql(d, "s", "t", &col("c", ty), MatchMode::Exact, 5);
         for d in [Dialect::Postgres, Dialect::MySql, Dialect::MsSql] {
             assert!(!sql(d, "varchar(20)").contains("CAST"), "{d:?}");
             assert!(sql(d, "int").contains("CAST"), "{d:?}");
@@ -553,6 +554,50 @@ mod tests {
         assert!(!column_can_hold("interval", "12"));
         assert!(column_can_hold("", "abc"));
         assert!(!column_can_hold("jsonb", "abc"));
+    }
+
+    /// One text column, and a server that never answers a probe.
+    struct Hangs;
+
+    impl DbConnection for Hangs {
+        fn query<'a>(
+            &'a self,
+            _sql: &'a str,
+            _params: &'a [DbValue],
+            _opts: &'a QueryOptions,
+        ) -> BoxFuture<'a, DbResult<Box<dyn RowStream>>> {
+            Box::pin(std::future::pending())
+        }
+        fn execute<'a>(&'a self, _: &'a str, _: &'a [DbValue]) -> BoxFuture<'a, DbResult<u64>> {
+            Box::pin(async { Ok(0) })
+        }
+        fn schema<'a>(&'a self) -> BoxFuture<'a, DbResult<SchemaInfo>> {
+            Box::pin(async { Ok(schema()) })
+        }
+        fn cancel<'a>(&'a self) -> BoxFuture<'a, DbResult<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn ping<'a>(&'a self) -> BoxFuture<'a, DbResult<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn close<'a>(&'a self) -> BoxFuture<'a, DbResult<()>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_last_probe_stops_at_the_total_budget() {
+        let spec = ConnectionSpec::new("postgres");
+        let db = Database::new(std::sync::Arc::new(Hangs), &spec, WritePolicy::default());
+        let o = FindOptions {
+            total_timeout: Duration::from_millis(100),
+            ..FindOptions::default()
+        };
+        let started = Instant::now();
+        let r = find_value(&db, "x", &o).await.unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(r.truncated);
+        assert_eq!(r.columns_failed, 0);
     }
 
     async fn sqlite_db(dir: &std::path::Path) -> Database {

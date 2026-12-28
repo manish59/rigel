@@ -330,10 +330,7 @@ mod tests {
     fn the_first_of_a_repeated_key_is_compared_and_the_diff_is_not_empty() {
         let l = result(
             &["id", "v"],
-            vec![
-                vec![DbValue::Int(1), t("a")],
-                vec![DbValue::Int(1), t("b")],
-            ],
+            vec![vec![DbValue::Int(1), t("a")], vec![DbValue::Int(1), t("b")]],
         );
         let r = result(&["id", "v"], vec![vec![DbValue::Int(1), t("a")]]);
         let d = diff_results(&l, &r, &keys(&["id"])).unwrap();
@@ -343,7 +340,10 @@ mod tests {
 
     #[test]
     fn repeated_column_names_are_paired_in_order() {
-        let l = result(&["id", "v", "v"], vec![vec![DbValue::Int(1), t("a"), t("b")]]);
+        let l = result(
+            &["id", "v", "v"],
+            vec![vec![DbValue::Int(1), t("a"), t("b")]],
+        );
         let d = diff_results(&l, &l.clone(), &keys(&["id"])).unwrap();
         assert_eq!((d.unchanged, d.changed.len()), (1, 0));
         let r = result(&["id", "v"], vec![vec![DbValue::Int(1), t("a")]]);
@@ -387,7 +387,12 @@ mod tests {
         );
         let d = diff_results(&l, &r, &keys(&["id"])).unwrap();
         assert_eq!(
-            (d.unchanged, d.removed.len(), d.added.len(), d.duplicate_keys),
+            (
+                d.unchanged,
+                d.removed.len(),
+                d.added.len(),
+                d.duplicate_keys
+            ),
             (1, 2, 1, 0)
         );
     }

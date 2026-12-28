@@ -992,9 +992,9 @@ mod tests {
             .start()
             .await;
         Mock::given(method("POST"))
-            .respond_with(Verified(|_| {
-                json!({"Items": [], "ScannedCount": 1, "LastEvaluatedKey": {"id": {"N": "1"}}})
-            }))
+            .respond_with(Verified(
+                |_| json!({"Items": [], "ScannedCount": 1, "LastEvaluatedKey": {"id": {"N": "1"}}}),
+            ))
             .mount(&server)
             .await;
         let d = driver(&server, true, 100);
