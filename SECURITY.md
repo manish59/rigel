@@ -140,7 +140,11 @@ Accepted limits: a shell passes the container's terminal output through unchange
 including secrets. The consent covers what is run, not the bytes of the program. A linked file
 that changes its server or token without running a program is followed, as `kubectl` would; a
 `tokenFile` sends that file to the server, which is warned about at `profile add` and with
-`--kubeconfig`. Any local process can use a forwarded port while it runs. The size of one API response is not
+`--kubeconfig`. Any local process can use a forwarded port while it runs. In the desktop window, a permission
+turned off with `rigel k8s profile set` takes effect when the window is opened again; until then
+the window keeps its old permissions and running port forwards keep accepting connections.
+Turning it off in the window takes effect at once, and turning off exec closes that profile's
+forwards. The size of one API response is not
 bounded: the client reads each page, object or status whole, so a hostile API server can use up
 memory (a server you point a kubeconfig at is already trusted with your credentials).
 
