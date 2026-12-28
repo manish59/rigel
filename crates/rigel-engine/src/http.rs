@@ -480,7 +480,7 @@ pub async fn prepare_allowing(
             None => PreparedBody::None,
         },
         Body::Raw { text, content_type } => {
-            if let Some(ct) = content_type.as_deref().map(&i).filter(|c| !c.is_empty()) {
+            if let Some(ct) = content_type.as_deref().map(i).filter(|c| !c.is_empty()) {
                 set_default_header(
                     &mut headers,
                     &req.settings.disabled_auto_headers,
@@ -513,7 +513,7 @@ pub async fn prepare_allowing(
                 "Content-Type",
                 "application/json",
             );
-            let vars_json = match variables.as_deref().map(&i) {
+            let vars_json = match variables.as_deref().map(i) {
                 Some(v) if !v.trim().is_empty() => serde_json::from_str::<serde_json::Value>(&v)
                     .map_err(|e| {
                         HttpError::Invalid(format!("GraphQL variables are not valid JSON: {e}"))
@@ -539,7 +539,7 @@ pub async fn prepare_allowing(
         Body::Multipart { parts } => {
             let mut out = Vec::new();
             for p in parts.iter().filter(|p| p.enabled) {
-                let ct = p.content_type.as_deref().map(&i).filter(|c| !c.is_empty());
+                let ct = p.content_type.as_deref().map(i).filter(|c| !c.is_empty());
                 let headers: Vec<(String, String)> = p
                     .headers
                     .iter()
@@ -557,7 +557,7 @@ pub async fn prepare_allowing(
                     });
                     continue;
                 }
-                let override_name = p.file_name.as_deref().map(&i).filter(|n| !n.is_empty());
+                let override_name = p.file_name.as_deref().map(i).filter(|n| !n.is_empty());
                 for file in files {
                     let path =
                         resolve_upload(base_dir, &i(file), allow_outside_files, allowed).await?;
@@ -587,7 +587,7 @@ pub async fn prepare_allowing(
             let path = resolve_upload(base_dir, &i(path), allow_outside_files, allowed).await?;
             let ct = content_type
                 .as_deref()
-                .map(&i)
+                .map(i)
                 .filter(|c| !c.is_empty())
                 .unwrap_or_else(|| "application/octet-stream".to_owned());
             set_default_header(

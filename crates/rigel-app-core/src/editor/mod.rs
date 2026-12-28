@@ -91,6 +91,15 @@ impl Language {
     }
 }
 
+/// Indentation used when beautifying.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Indent {
+    /// N spaces (2 or 4; other values use 4).
+    Spaces(u8),
+    /// Tabs.
+    Tab,
+}
+
 #[cfg(test)]
 mod tests {
     use super::Language;
@@ -110,13 +119,4 @@ mod tests {
         assert_eq!(Language::sniff("hello world\nsecond"), Language::Text);
         assert_eq!(Language::sniff("time: 12:30 today"), Language::Text);
     }
-}
-
-/// Indentation used when beautifying.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Indent {
-    /// N spaces (2 or 4; other values use 4).
-    Spaces(u8),
-    /// Tabs.
-    Tab,
 }
