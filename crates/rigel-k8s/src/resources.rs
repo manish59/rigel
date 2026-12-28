@@ -1,7 +1,7 @@
 //! Listing, describing and changing cluster resources. Every string in these results has been
 //! cleaned of terminal control sequences. Secret objects are never read.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Debug;
 
 use k8s_openapi::api::apps::v1::Deployment;
@@ -21,6 +21,8 @@ use crate::session::Session;
 /// Most items a listing returns; more sets [`Listing::truncated`].
 pub const MAX_ITEMS: usize = 5000;
 const PAGE: u32 = 500;
+/// A server sending small or empty pages is not followed for ever.
+const MAX_PAGES: usize = 100;
 
 /// Where to list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -555,34 +557,27 @@ impl Session {
     {
         params.limit = Some(PAGE);
         let mut items = Vec::new();
-        loop {
+        let mut tokens = HashSet::new();
+        for _ in 0..MAX_PAGES {
             let page = self.call(api.list(&params)).await?;
-            let next = page.metadata.continue_.filter(|c| !c.is_empty());
             let room = MAX_ITEMS - items.len();
             let over = page.items.len() > room;
             items.extend(page.items.iter().take(room).map(&row));
-            match next {
-                _ if over => {
-                    break Ok(Listing {
-                        items,
-                        truncated: true,
-                    });
-                }
-                Some(_) if items.len() >= MAX_ITEMS => {
-                    break Ok(Listing {
-                        items,
-                        truncated: true,
-                    });
-                }
-                Some(token) => params.continue_token = Some(token),
-                None => {
-                    break Ok(Listing {
-                        items,
-                        truncated: false,
-                    });
-                }
+            let Some(token) = page.metadata.continue_.filter(|c| !c.is_empty()) else {
+                return Ok(Listing {
+                    items,
+                    truncated: over,
+                });
+            };
+            if over || items.len() >= MAX_ITEMS || !tokens.insert(token.clone()) {
+                break;
             }
+            params.continue_token = Some(token);
         }
+        Ok(Listing {
+            items,
+            truncated: true,
+        })
     }
 
     /// Namespaces of the cluster. Needs cluster-wide list permission.

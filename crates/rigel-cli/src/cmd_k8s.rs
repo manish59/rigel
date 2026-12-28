@@ -343,19 +343,13 @@ async fn connect(target: &Target) -> Result<Session> {
         .or_else(|| source.default_context());
     if let Some(context) = &context {
         // A file used directly was never reviewed at `profile add`: show everything.
-        if target.kubeconfig.is_some() {
-            for w in source.warnings() {
-                eprintln!("warning: {w}");
-            }
-        } else if let Some(c) = source
-            .contexts()
-            .iter()
-            .find(|c| c.name == *context && c.insecure)
-        {
-            eprintln!(
-                "warning: TLS certificate checks are off for cluster {} (insecure-skip-tls-verify)",
-                c.cluster
-            );
+        let warnings = if target.kubeconfig.is_some() {
+            source.warnings()
+        } else {
+            source.context_warnings(context)
+        };
+        for w in warnings {
+            eprintln!("warning: {w}");
         }
         // Without a profile nothing is remembered, so approval is for this run.
         if target.kubeconfig.is_some() {
@@ -381,6 +375,12 @@ fn consent(programs: &[LocalProgram], approved: bool) -> Result<bool> {
         eprintln!("    {}", p.command_line());
         for e in &p.env {
             eprintln!("    with {e}");
+        }
+        for name in &p.drop_env {
+            eprintln!("    without {name}");
+        }
+        if let Some(proxy) = &p.proxy {
+            eprintln!("    its credentials are sent through the proxy {proxy}");
         }
     }
     if approved {
@@ -1226,35 +1226,109 @@ fn virtual_terminal(
     Ok(())
 }
 
-/// Keys from the terminal. A thread, because a pending terminal read cannot be cancelled;
-/// it ends with the process.
-fn keys() -> tokio::sync::mpsc::Receiver<Vec<u8>> {
+/// The ssh-style way out of a shell that stopped answering: `~.` right after Enter
+/// disconnects, `~~` sends one `~`.
+struct Escape {
+    line_start: bool,
+    tilde: bool,
+}
+
+impl Escape {
+    fn new() -> Self {
+        Self {
+            line_start: true,
+            tilde: false,
+        }
+    }
+
+    /// The bytes to send, and whether to disconnect.
+    fn filter(&mut self, typed: &[u8]) -> (Vec<u8>, bool) {
+        let mut out = Vec::with_capacity(typed.len() + 1);
+        for &byte in typed {
+            if self.tilde {
+                self.tilde = false;
+                match byte {
+                    b'.' => return (out, true),
+                    b'~' => {}
+                    _ => out.push(b'~'),
+                }
+            } else if self.line_start && byte == b'~' {
+                self.tilde = true;
+                self.line_start = false;
+                continue;
+            }
+            out.push(byte);
+            self.line_start = matches!(byte, b'\r' | b'\n');
+        }
+        (out, false)
+    }
+}
+
+/// Keys from the terminal, and a signal when the user typed the escape. A thread, because a
+/// pending terminal read cannot be cancelled; it ends with the process.
+fn keys() -> (
+    tokio::sync::mpsc::Receiver<Vec<u8>>,
+    tokio::sync::oneshot::Receiver<()>,
+) {
     use std::io::Read as _;
-    let (tx, rx) = tokio::sync::mpsc::channel(16);
+    // Deep enough that the escape is still read when the shell takes no more input.
+    let (tx, rx) = tokio::sync::mpsc::channel(256);
+    let (quit, quit_rx) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
         let mut stdin = std::io::stdin().lock();
         let mut buf = [0u8; 4096];
+        let mut escape = Escape::new();
         loop {
-            let chunk = match stdin.read(&mut buf) {
+            let typed: &[u8] = match stdin.read(&mut buf) {
                 // The Windows console reports Ctrl-Z as the end of input.
-                Ok(0) if cfg!(windows) => vec![0x1a],
+                Ok(0) if cfg!(windows) => &[0x1a],
                 Ok(0) | Err(_) => return,
-                Ok(n) => buf[..n].to_vec(),
+                Ok(n) => &buf[..n],
             };
-            if tx.blocking_send(chunk).is_err() {
+            let (send, leave) = escape.filter(typed);
+            if !send.is_empty() && tx.blocking_send(send).is_err() {
+                return;
+            }
+            if leave {
+                let _ = quit.send(());
                 return;
             }
         }
     });
-    rx
+    (rx, quit_rx)
+}
+
+/// Waits for SIGTERM or SIGHUP, so that the terminal can be restored before leaving. Gives
+/// the exit code.
+#[cfg(unix)]
+fn stop_signal() -> Result<impl Future<Output = u8>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let fail = |e: std::io::Error| Error::Io(format!("cannot watch for signals: {e}"));
+    let mut term = signal(SignalKind::terminate()).map_err(fail)?;
+    let mut hup = signal(SignalKind::hangup()).map_err(fail)?;
+    Ok(async move {
+        tokio::select! {
+            _ = term.recv() => 143,
+            _ = hup.recv() => 129,
+        }
+    })
+}
+
+/// Windows has no such signals.
+#[cfg(not(unix))]
+fn stop_signal() -> Result<impl Future<Output = u8>> {
+    Ok(std::future::pending())
 }
 
 async fn shell(session: &Session, pod: &str, container: Option<&str>) -> Result<u8> {
     use tokio::io::AsyncWriteExt as _;
     let (mut process, handle) = session.shell(pod, container).await?;
     let (mut input, mut resize) = handle.split();
-    let _raw = RawTerminal::new()?;
-    let mut keys = keys();
+    let stop = stop_signal()?;
+    tokio::pin!(stop);
+    eprintln!("To disconnect, type ~. right after Enter.");
+    let raw = RawTerminal::new()?;
+    let (mut keys, mut quit) = keys();
     // Typing has its own task: a large paste must not stop the output being read.
     let typing = tokio::spawn(async move {
         while let Some(chunk) = keys.recv().await {
@@ -1267,6 +1341,7 @@ async fn shell(session: &Session, pod: &str, container: Option<&str>) -> Result<
     let mut tick = tokio::time::interval(std::time::Duration::from_millis(250));
     // The Windows console accepts only whole UTF-8.
     let mut text = Utf8Stream::default();
+    let mut disconnected = false;
     let result = loop {
         tokio::select! {
             _ = tick.tick() => {
@@ -1276,6 +1351,12 @@ async fn shell(session: &Session, pod: &str, container: Option<&str>) -> Result<
                     size = now;
                     resize(now.0, now.1);
                 }
+            }
+            code = &mut stop => break Ok(code),
+            // An error only means the key thread ended without the escape.
+            Ok(()) = &mut quit => {
+                disconnected = true;
+                break Ok(0);
             }
             event = process.next() => match event {
                 Some(ExecEvent::Stdout(b) | ExecEvent::Stderr(b)) => {
@@ -1296,6 +1377,10 @@ async fn shell(session: &Session, pod: &str, container: Option<&str>) -> Result<
         }
     };
     typing.abort();
+    drop(raw);
+    if disconnected {
+        eprintln!("\nDisconnected.");
+    }
     result
 }
 
@@ -1370,6 +1455,17 @@ mod tests {
             Utf8Stream::default().push(&[b'a', 0xff, b'b']),
             "a\u{fffd}b"
         );
+    }
+
+    #[test]
+    fn the_shell_escape_works_after_enter_only() {
+        let mut e = Escape::new();
+        assert_eq!(e.filter(b"a~.b\r"), (b"a~.b\r".to_vec(), false));
+        assert_eq!(e.filter(b"~"), (Vec::new(), false));
+        assert_eq!(e.filter(b"~/x\r~/"), (b"~/x\r~/".to_vec(), false));
+        assert_eq!(e.filter(b"\r~"), (b"\r".to_vec(), false));
+        assert_eq!(e.filter(b"."), (Vec::new(), true));
+        assert_eq!(Escape::new().filter(b"ls\r~.rm"), (b"ls\r".to_vec(), true));
     }
 
     #[test]

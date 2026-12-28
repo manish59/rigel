@@ -2,6 +2,7 @@
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
 use k8s_openapi::api::core::v1::Pod;
 use kube::api::Api;
@@ -124,6 +125,7 @@ impl Session {
         task.spawn(async move {
             let limit = Arc::new(Semaphore::new(MAX_CONNECTIONS));
             let mut open = JoinSet::new();
+            let mut pause = Duration::from_millis(50);
             loop {
                 let Ok(permit) = limit.clone().acquire_owned().await else {
                     return;
@@ -131,13 +133,18 @@ impl Session {
                 let (tcp, peer) = tokio::select! {
                     accepted = listener.accept() => match accepted {
                         Ok(a) => a,
+                        // Out of file handles, or a client that gave up: both pass.
                         Err(e) => {
-                            let _ = tx.try_send(ForwardEvent::Failed(e.kind().to_string()));
-                            return;
+                            let why = format!("cannot accept a connection: {}", e.kind());
+                            let _ = tx.try_send(ForwardEvent::Failed(why));
+                            tokio::time::sleep(pause).await;
+                            pause = (pause * 2).min(Duration::from_secs(2));
+                            continue;
                         }
                     },
                     Some(_) = open.join_next() => continue,
                 };
+                pause = Duration::from_millis(50);
                 let _ = tx.try_send(ForwardEvent::Opened(peer));
                 let (api, pod, tx) = (api.clone(), pod.clone(), tx.clone());
                 open.spawn(async move {

@@ -33,7 +33,8 @@ while a test fails, and nothing about creating or editing resources.
   future front end cannot skip them.
 - **Local programs need consent.** A kubeconfig's `exec:` plugin or auth-provider command runs
   on this computer. Rigel shows it and asks before the first use, remembers a SHA-256 over
-  the command, arguments, environment, server and TLS setting, and refuses when that changes
+  the command, arguments, environment and everything that decides where the credentials go
+  (server, proxy, TLS settings, certificate authority), and refuses when that changes
   (`rigel k8s profile trust` approves again). This matters most for `--link`.
 - **No MCP or agent access in this slice.** An agent with exec in a cluster is a different risk
   from an agent sending HTTP requests; it needs its own policy rules, redaction of command

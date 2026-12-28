@@ -59,26 +59,35 @@ pub fn clean_message(s: &str, max: usize) -> String {
     }
 }
 
-/// Show `s` so that nothing in it is hidden: control and direction characters are escaped, and
-/// text with spaces or quotes is quoted. For approval prompts, where stripping would mislead.
+/// Printable characters that look like nothing at all.
+fn is_blank(c: char) -> bool {
+    matches!(
+        c,
+        '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}'
+    )
+}
+
+/// Show `s` so that nothing in it is hidden: control, invisible and direction characters,
+/// unusual spaces and backslashes are escaped, and text with spaces or quotes is quoted. For
+/// approval prompts, where stripping would mislead.
 pub fn visible(s: &str) -> String {
-    let needs_quotes = s.is_empty()
-        || s.chars().any(|c| {
-            c.is_whitespace() || c.is_control() || is_deceptive(c) || c == '"' || c == '\''
-        });
-    if !needs_quotes {
-        return s.to_owned();
-    }
-    let mut out = String::from("\"");
+    let mut out = String::with_capacity(s.len());
+    let mut quote = s.is_empty();
     for c in s.chars() {
-        if c.is_control() || is_deceptive(c) || c == '"' {
-            out.extend(c.escape_default());
-        } else {
+        if is_blank(c) {
+            out.extend(c.escape_unicode());
+            quote = true;
+        } else if c == '\'' {
             out.push(c);
+            quote = true;
+        } else {
+            // Escapes what is not printable, combining marks, `"` and `\`.
+            let escaped = c.escape_debug();
+            quote |= c == ' ' || escaped.len() > 1;
+            out.extend(escaped);
         }
     }
-    out.push('"');
-    out
+    if quote { format!("\"{out}\"") } else { out }
 }
 
 #[cfg(test)]
@@ -100,6 +109,22 @@ mod tests {
         assert_eq!(visible("a b"), "\"a b\"");
         assert_eq!(visible("x\x1b[2K"), "\"x\\u{1b}[2K\"");
         assert!(visible("a\u{202e}b").contains("\\u{202e}"));
+        for hidden in [
+            '\u{ad}',
+            '\u{a0}',
+            '\u{2028}',
+            '\u{2060}',
+            '\u{fe0f}',
+            '\u{e0041}',
+            '\u{3164}',
+            '\u{180e}',
+        ] {
+            let shown = visible(&format!("a{hidden}b"));
+            assert!(!shown.contains(hidden) && shown.contains("\\u{"), "{shown}");
+        }
+        // A written backslash cannot pass for an escape.
+        assert_eq!(visible("a\\u{202e}"), "\"a\\\\u{202e}\"");
+        assert_eq!(visible("é-ü"), "é-ü");
     }
 
     #[test]

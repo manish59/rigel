@@ -19,6 +19,10 @@ use crate::session::Session;
 pub const MAX_LOG_SOURCES: usize = 20;
 const MAX_LINE: usize = 64 * 1024;
 const MAX_CONTEXT: usize = 1000;
+/// Most bytes of not-yet-matched lines kept per pod for context.
+const MAX_CONTEXT_BYTES: usize = 1024 * 1024;
+/// Lines waiting for the reader.
+const QUEUE: usize = 64;
 
 /// What to read.
 #[derive(Debug, Clone, Default)]
@@ -136,6 +140,7 @@ struct Grep {
     re: Option<Regex>,
     context: usize,
     before: VecDeque<String>,
+    before_bytes: usize,
     after: usize,
     skipped: bool,
     any: bool,
@@ -147,6 +152,7 @@ impl Grep {
             re,
             context: context.min(MAX_CONTEXT),
             before: VecDeque::new(),
+            before_bytes: 0,
             after: 0,
             skipped: false,
             any: false,
@@ -163,6 +169,7 @@ impl Grep {
                 out.push(Filtered::Gap);
             }
             out.extend(self.before.drain(..).map(|l| Filtered::Line(l, false)));
+            self.before_bytes = 0;
             out.push(Filtered::Line(line, true));
             self.after = self.context;
             self.skipped = false;
@@ -171,9 +178,13 @@ impl Grep {
             self.after -= 1;
             out.push(Filtered::Line(line, false));
         } else if self.context > 0 {
+            self.before_bytes += line.len();
             self.before.push_back(line);
-            if self.before.len() > self.context {
-                self.before.pop_front();
+            while self.before.len() > self.context || self.before_bytes > MAX_CONTEXT_BYTES {
+                let Some(old) = self.before.pop_front() else {
+                    break;
+                };
+                self.before_bytes -= old.len();
                 self.skipped = true;
             }
         } else {
@@ -331,7 +342,7 @@ impl Session {
             }
             _ => return Err(Error::Invalid("give either a pod or a selector".into())),
         };
-        let (tx, rx) = mpsc::channel(1024);
+        let (tx, rx) = mpsc::channel(QUEUE);
         let mut notes = Vec::new();
         let mut tasks = JoinSet::new();
         for pod in pods {
@@ -400,6 +411,18 @@ mod tests {
         assert_eq!(run(1, &lines), ["b", "*err1", "c", "--", "f", "*err2", "g"]);
         // Touching groups join.
         assert_eq!(run(2, &["err", "a", "b", "c", "d", "err"]).len(), 6);
+    }
+
+    #[test]
+    fn context_lines_are_bounded_by_bytes() {
+        let mut g = Grep::new(Some(Regex::new("err").unwrap()), MAX_CONTEXT);
+        let mut out = Vec::new();
+        for _ in 0..200 {
+            g.push("x".repeat(MAX_LINE), &mut out);
+            assert!(g.before.iter().map(String::len).sum::<usize>() <= MAX_CONTEXT_BYTES);
+        }
+        g.push("err".to_owned(), &mut out);
+        assert_eq!(out.len(), MAX_CONTEXT_BYTES / MAX_LINE + 1);
     }
 
     #[tokio::test]

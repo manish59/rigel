@@ -125,11 +125,11 @@ input: the kubeconfig itself (it may come from someone else) and everything the 
 |---|---|---|
 | A kubeconfig ends up in a git repository | Profiles are kept in the secrets vault (ADR 0037, scope `k8s`) or as a path, in the user's folders only; nothing is written to a project. `profile add` warns when the source file is inside a git repository. | `crates/rigel-k8s/src/profile.rs` |
 | Credentials appear in output, errors, logs or `Debug` | Parse errors give a line and column only (parser messages quote the input); client errors are replaced by chosen text, without credential-program output or proxy URLs; `Debug` of sources, sessions and the profile store names no content | `error.rs`, `kubeconfig.rs`; tests `parse_errors_never_quote_the_file`, `a_failing_program_does_not_leak_its_output` |
-| A kubeconfig runs a program (`exec:` plugin, auth-provider `cmd-path`) | Shown with arguments, environment and server, unprintable characters escaped, and run only after consent. A SHA-256 over command, arguments, environment, server and TLS setting is kept; a change is refused until approved again. A plain `--kubeconfig` asks on every run. | `kubeconfig.rs`, `Session::connect` |
+| A kubeconfig runs a program (`exec:` plugin, auth-provider `cmd-path`) | Shown with arguments, environment and server, unprintable characters escaped, and run only after consent. A SHA-256 over command, arguments, environment (in file order), server, proxy, TLS setting and server name, certificate authority content and the cluster information passed to the program is kept; a change is refused until approved again. The refusal names the program only, not its arguments. A plain `--kubeconfig` asks on every run. | `kubeconfig.rs`, `Session::connect` |
 | An accidental or unwanted change in the cluster | Read-only by default; `allow-exec` and `allow-write` per profile, enforced in the library; restart, scale and delete also ask (or `--yes`); `--kubeconfig` alone is read-only. Kubernetes RBAC still applies and is the real boundary. | `session.rs`; test `read_only_profiles_send_nothing` |
 | Names, messages or logs drive the terminal (escape sequences, direction overrides) | Removed from every listed, described, logged and error string; exec output on a terminal keeps only lines and tabs (redirected output is untouched) | `sanitize.rs`, `cmd_k8s.rs` |
 | A name changes the API path | Namespace and resource names are limited to Kubernetes' characters before any request | `check_resource_name` |
-| A huge cluster or log exhausts memory | Lists are paged and stop at 5,000 rows; log lines are cut at 64 KiB and streamed with back-pressure; at most 20 pods per selector and 64 forwarded connections; kubeconfig and certificate files are capped at 1 MiB | `resources.rs`, `logs.rs`, `forward.rs` |
+| A huge cluster or log exhausts memory | Lists are paged and stop at 5,000 rows; log lines are cut at 64 KiB and streamed with back-pressure, grep context is capped at 1 MiB per pod; a list stops after 100 pages or a repeated continue token; at most 20 pods per selector and 64 forwarded connections; kubeconfig and certificate files are capped at 1 MiB | `resources.rs`, `logs.rs`, `forward.rs` |
 | Secret values are shown | Secret objects are never read. `describe` shows environment variable names and sources, never values or container command lines. | `resources.rs`; test `details_never_carry_environment_values` |
 | A forwarded port is reachable from the network | It binds 127.0.0.1 only | `forward.rs` |
 | Someone impersonates the API server | TLS verification through rustls (aws-lc-rs); `insecure-skip-tls-verify` and plain `http` are honoured but warned about | `kubeconfig.rs` |
@@ -140,7 +140,9 @@ Accepted limits: a shell passes the container's terminal output through unchange
 including secrets. The consent covers what is run, not the bytes of the program. A linked file
 that changes its server or token without running a program is followed, as `kubectl` would; a
 `tokenFile` sends that file to the server, which is warned about at `profile add` and with
-`--kubeconfig`. Any local process can use a forwarded port while it runs.
+`--kubeconfig`. Any local process can use a forwarded port while it runs. The size of one API response is not
+bounded: the client reads each page, object or status whole, so a hostile API server can use up
+memory (a server you point a kubeconfig at is already trusted with your credentials).
 
 ### Open gaps
 

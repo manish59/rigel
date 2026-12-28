@@ -215,7 +215,7 @@ async fn logs_of_a_selector_are_filtered_per_pod() {
 async fn an_unapproved_program_is_refused_before_it_runs() {
     let text = kubeconfig("http://127.0.0.1:1").replace(
         "token: sekret-token",
-        "exec: {command: rigel-test-no-such-program}",
+        "exec: {command: rigel-test-no-such-program, args: [--token, sekret-arg]}",
     );
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("k.yaml");
@@ -226,6 +226,74 @@ async fn an_unapproved_program_is_refused_before_it_runs() {
         .unwrap_err();
     assert!(matches!(e, Error::ProgramNotTrusted(_)), "{e}");
     assert!(e.to_string().contains("rigel-test-no-such-program"));
+    let shown = format!("{e} {e:?}");
+    assert!(!shown.contains("sekret"), "{shown}");
+}
+
+/// A token refresh fails inside the client's request path, not while connecting.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failing_token_refresh_does_not_leak_the_program_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let mode = dir.path().join("mode");
+    let script = dir.path().join("plugin.sh");
+    // An expired token, so that the first request asks for a new one.
+    std::fs::write(
+        &script,
+        format!(
+            "case \"$(cat '{}' 2>/dev/null)\" in\n\
+             fail) echo sekret-output; echo sekret-error >&2; exit 3 ;;\n\
+             garbage) echo '{{\"token\": sekret-output' ;;\n\
+             *) echo '{{\"apiVersion\":\"client.authentication.k8s.io/v1\",\"kind\":\"ExecCredential\",\"status\":{{\"token\":\"t\",\"expirationTimestamp\":\"2020-01-01T00:00:00Z\"}}}}' ;;\n\
+             esac\n",
+            mode.display()
+        ),
+    )
+    .unwrap();
+    let text = kubeconfig("http://127.0.0.1:1").replace(
+        "token: sekret-token",
+        &format!(
+            "exec: {{apiVersion: client.authentication.k8s.io/v1, command: /bin/sh, \
+             args: ['{}'], interactiveMode: Never}}",
+            script.display()
+        ),
+    );
+    let source = source(&text, false, false);
+    for broken in ["fail", "garbage"] {
+        std::fs::write(&mode, "ok").unwrap();
+        let s = Session::connect(&source, ConnectOptions::default())
+            .await
+            .unwrap();
+        std::fs::write(&mode, broken).unwrap();
+        let e = s.namespaces().await.unwrap_err();
+        let shown = format!("{e} {e:?}");
+        assert!(matches!(e, Error::Auth(_)), "{broken}: {shown}");
+        assert!(!shown.contains("sekret"), "{broken}: {shown}");
+    }
+}
+
+#[tokio::test]
+async fn a_repeated_or_endless_continue_token_stops_the_listing() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/namespaces/shop/pods"))
+        .respond_with(list(Vec::new(), "again"))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let n = std::sync::atomic::AtomicUsize::new(0);
+    Mock::given(method("GET"))
+        .and(path("/api/v1/pods"))
+        .respond_with(move |_: &wiremock::Request| {
+            let i = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            list(Vec::new(), &format!("t{i}"))
+        })
+        .expect(100)
+        .mount(&server)
+        .await;
+    let s = session(&server.uri(), false, false).await;
+    assert!(s.pods(Scope::Namespace, None).await.unwrap().truncated);
+    assert!(s.pods(Scope::All, None).await.unwrap().truncated);
 }
 
 #[cfg(unix)]

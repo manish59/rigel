@@ -35,6 +35,10 @@ struct Entry {
     source: SourceKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     path: Option<PathBuf>,
+    /// Vault name of the imported copy. A new one for every import, so the permissions of
+    /// an entry never apply to another kubeconfig.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    secret: Option<String>,
     #[serde(default)]
     allow_exec: bool,
     #[serde(default)]
@@ -205,31 +209,34 @@ impl ProfileStore {
         }
     }
 
-    /// Read, change and write the settings under a lock.
-    fn update<T>(&self, change: impl FnOnce(&mut Settings) -> Result<T>) -> Result<T> {
-        let fail = |e: std::io::Error| {
-            Error::Io(format!(
-                "cannot save {}: {}",
-                self.file().display(),
-                e.kind()
-            ))
-        };
-        std::fs::create_dir_all(&self.dir).map_err(fail)?;
+    fn save_failed(&self, e: std::io::Error) -> Error {
+        Error::Io(format!(
+            "cannot save {}: {}",
+            self.file().display(),
+            e.kind()
+        ))
+    }
+
+    /// Held while the settings or a stored copy change; released on drop. Not reentrant.
+    fn lock(&self) -> Result<std::fs::File> {
+        std::fs::create_dir_all(&self.dir).map_err(|e| self.save_failed(e))?;
         let lock = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
             .open(self.dir.join("profiles.lock"))
-            .map_err(fail)?;
-        lock.lock().map_err(fail)?;
-        let mut settings = self.load()?;
-        let out = change(&mut settings)?;
-        let text = toml::to_string_pretty(&settings)
+            .map_err(|e| self.save_failed(e))?;
+        lock.lock().map_err(|e| self.save_failed(e))?;
+        Ok(lock)
+    }
+
+    /// Replace the settings file. Call with the lock held.
+    fn save(&self, settings: &Settings) -> Result<()> {
+        let text = toml::to_string_pretty(settings)
             .map_err(|_| Error::Profile("cannot encode the profile settings".into()))?;
         let tmp = self.dir.join("profiles.toml.tmp");
-        std::fs::write(&tmp, text).map_err(fail)?;
-        std::fs::rename(&tmp, self.file()).map_err(fail)?;
-        Ok(out)
+        std::fs::write(&tmp, text).map_err(|e| self.save_failed(e))?;
+        std::fs::rename(&tmp, self.file()).map_err(|e| self.save_failed(e))
     }
 
     /// Every profile.
@@ -256,10 +263,37 @@ impl ProfileStore {
         if !prepared.programs.is_empty() && !options.approve_programs {
             return Err(Error::ProgramNotTrusted(prepared.programs.clone()));
         }
-        if !options.replace && self.load()?.profiles.contains_key(name) {
+        let secret = if options.link {
+            None
+        } else {
+            let mut id = [0u8; 8];
+            aws_lc_rs::rand::fill(&mut id)
+                .map_err(|_| Error::Profile("cannot get random numbers".into()))?;
+            Some(format!("{name}/{}", kubeconfig::hex(&id)))
+        };
+        let copy = match &secret {
+            Some(key) => {
+                let mut config = prepared.config.clone();
+                kubeconfig::embed_files(&mut config)?;
+                // JSON is YAML, so the stored copy loads like any kubeconfig.
+                let text = serde_json::to_string(&config)
+                    .map_err(|_| Error::Kubeconfig("cannot encode the kubeconfig".into()))?;
+                Some((key.clone(), text))
+            }
+            None => None,
+        };
+
+        let _lock = self.lock()?;
+        let mut settings = self.load()?;
+        if !options.replace && settings.profiles.contains_key(name) {
             return Err(Error::Profile(format!(
                 "a profile named {name:?} already exists (use --replace)"
             )));
+        }
+        // The new copy goes beside the old one, which is deleted only once the settings
+        // point at the new one.
+        if let Some((key, text)) = &copy {
+            self.secrets.set(&secret_key(key), text).map_err(vault)?;
         }
         let entry = Entry {
             source: if options.link {
@@ -268,6 +302,7 @@ impl ProfileStore {
                 SourceKind::Imported
             },
             path: options.link.then(|| prepared.path.clone()),
+            secret: secret.clone(),
             allow_exec: options.allow_exec,
             allow_write: options.allow_write,
             context: None,
@@ -278,32 +313,42 @@ impl ProfileStore {
                 .map(|p| p.fingerprint.clone())
                 .collect(),
         };
-        if options.link {
-            self.secrets.delete(&secret_key(name)).map_err(vault)?;
-        } else {
-            let mut config = prepared.config.clone();
-            kubeconfig::embed_files(&mut config)?;
-            // JSON is YAML, so the stored copy loads like any kubeconfig.
-            let text = serde_json::to_string(&config)
-                .map_err(|_| Error::Kubeconfig("cannot encode the kubeconfig".into()))?;
-            self.secrets.set(&secret_key(name), &text).map_err(vault)?;
+        let old = settings.profiles.insert(name.to_owned(), entry);
+        if let Err(e) = self.save(&settings) {
+            if let Some(key) = &secret {
+                // Unused; the error to report is the first one.
+                let _ = self.secrets.delete(&secret_key(key));
+            }
+            return Err(e);
         }
-        self.update(|s| {
-            s.profiles.insert(name.to_owned(), entry);
-            Ok(())
-        })
+        if let Some(old) = old.and_then(|e| e.secret) {
+            self.secrets.delete(&secret_key(&old)).map_err(|e| {
+                Error::Secrets(format!(
+                    "the profile was saved, but its old stored copy could not be deleted: {e}"
+                ))
+            })?;
+        }
+        Ok(())
     }
 
     /// Forget a profile and its stored copy. The linked file is not touched.
     pub fn remove(&self, name: &str) -> Result<()> {
-        let entry = self.entry(name)?;
-        if entry.source == SourceKind::Imported {
-            self.secrets.delete(&secret_key(name)).map_err(vault)?;
+        let _lock = self.lock()?;
+        let mut settings = self.load()?;
+        let entry = settings
+            .profiles
+            .remove(name)
+            .ok_or_else(|| missing(name))?;
+        self.save(&settings)?;
+        if let Some(key) = &entry.secret
+            && let Err(e) = self.secrets.delete(&secret_key(key))
+        {
+            // Keep the profile, so that removing it can be tried again.
+            settings.profiles.insert(name.to_owned(), entry);
+            self.save(&settings)?;
+            return Err(vault(e));
         }
-        self.update(|s| {
-            s.profiles.remove(name);
-            Ok(())
-        })
+        Ok(())
     }
 
     fn entry(&self, name: &str) -> Result<Entry> {
@@ -314,10 +359,13 @@ impl ProfileStore {
     }
 
     fn change(&self, name: &str, f: impl FnOnce(&mut Entry)) -> Result<()> {
-        self.update(|s| {
-            f(s.profiles.get_mut(name).ok_or_else(|| missing(name))?);
-            Ok(())
-        })
+        let _lock = self.lock()?;
+        let mut settings = self.load()?;
+        f(settings
+            .profiles
+            .get_mut(name)
+            .ok_or_else(|| missing(name))?);
+        self.save(&settings)
     }
 
     /// Change what a profile may do; `None` leaves a setting as it is.
@@ -367,6 +415,8 @@ impl ProfileStore {
 
     /// Load a profile's kubeconfig with its permissions.
     pub fn source(&self, name: &str) -> Result<Source> {
+        // So that a concurrent replace cannot delete the copy between the two reads.
+        let _lock = self.lock()?;
         let entry = self.entry(name)?;
         let config = match (entry.source, &entry.path) {
             (SourceKind::Linked, Some(path)) => kubeconfig::read_file(path)?,
@@ -376,7 +426,7 @@ impl ProfileStore {
             (SourceKind::Imported, _) => {
                 let text = self
                     .secrets
-                    .get(&secret_key(name))
+                    .get(&secret_key(entry.secret.as_deref().unwrap_or(name)))
                     .map_err(vault)?
                     .ok_or_else(|| {
                         Error::Profile(format!(
@@ -435,9 +485,89 @@ mod tests {
         let settings = std::fs::read_to_string(dir.path().join("cfg/profiles.toml")).unwrap();
         assert!(!settings.contains("sekret"));
         assert!(!format!("{source:?} {store:?}").contains("sekret"));
+        let key = secret_key(store.entry("dev").unwrap().secret.as_deref().unwrap());
+        assert!(store.secrets.get(&key).unwrap().is_some());
         store.remove("dev").unwrap();
         assert!(store.source("dev").is_err());
-        assert_eq!(store.secrets.get(&secret_key("dev")).unwrap(), None);
+        assert_eq!(store.secrets.get(&key).unwrap(), None);
+    }
+
+    /// A store whose writes or deletes can be made to fail.
+    #[derive(Default)]
+    struct Flaky {
+        inner: MemoryStore,
+        broken: std::sync::atomic::AtomicBool,
+    }
+
+    impl Flaky {
+        fn check(&self) -> rigel_secrets::Result<()> {
+            if self.broken.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(rigel_secrets::SecretError::Vault("broken".into()));
+            }
+            Ok(())
+        }
+    }
+
+    impl SecretStore for Flaky {
+        fn get(&self, key: &SecretKey) -> rigel_secrets::Result<Option<String>> {
+            self.inner.get(key)
+        }
+        fn set(&self, key: &SecretKey, value: &str) -> rigel_secrets::Result<()> {
+            self.check()?;
+            self.inner.set(key, value)
+        }
+        fn delete(&self, key: &SecretKey) -> rigel_secrets::Result<()> {
+            self.check()?;
+            self.inner.delete(key)
+        }
+    }
+
+    #[test]
+    fn a_failed_replace_or_remove_keeps_the_old_profile_and_its_copy() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (dir, _, file) = setup();
+        let secrets = Arc::new(Flaky::default());
+        let store = ProfileStore::new(dir.path().join("cfg2"), secrets.clone());
+        let allowed = AddOptions {
+            allow_exec: true,
+            allow_write: true,
+            ..Default::default()
+        };
+        store
+            .add("p", &Prepared::read(&file).unwrap(), allowed)
+            .unwrap();
+        let old = store.entry("p").unwrap().secret.unwrap();
+        std::fs::write(&file, PLAIN.replace("https://x", "https://other")).unwrap();
+        let other = Prepared::read(&file).unwrap();
+        let replace = AddOptions {
+            replace: true,
+            ..Default::default()
+        };
+        let unchanged = |store: &ProfileStore| {
+            let source = store.source("p").unwrap();
+            assert_eq!(source.contexts()[0].server, "https://x");
+            assert!(source.permissions().exec);
+        };
+
+        secrets.broken.store(true, SeqCst);
+        assert!(store.add("p", &other, replace).is_err());
+        assert!(store.remove("p").is_err());
+        secrets.broken.store(false, SeqCst);
+        unchanged(&store);
+
+        // The settings cannot be written.
+        let tmp = dir.path().join("cfg2/profiles.toml.tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        assert!(store.add("p", &other, replace).is_err());
+        unchanged(&store);
+        std::fs::remove_dir(&tmp).unwrap();
+
+        // A replaced kubeconfig starts read-only, and the old copy goes.
+        store.add("p", &other, replace).unwrap();
+        let source = store.source("p").unwrap();
+        assert_eq!(source.permissions(), Permissions::default());
+        assert_eq!(source.contexts()[0].server, "https://other");
+        assert_eq!(secrets.inner.get(&secret_key(&old)).unwrap(), None);
     }
 
     #[test]
