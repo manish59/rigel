@@ -2,7 +2,9 @@
 
 mod common;
 
-use common::{kubeconfig, pod, session, source};
+#[cfg(unix)]
+use common::source;
+use common::{kubeconfig, pod, session};
 use rigel_k8s::{ConnectOptions, Error, LogItem, LogRequest, Scope, Session};
 use serde_json::json;
 use wiremock::matchers::{body_json, header, method, path, query_param, query_param_is_missing};
