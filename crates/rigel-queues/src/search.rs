@@ -54,23 +54,33 @@ impl Matcher {
                 fold: false,
             } => hay.find(needle).map(|i| (i, i + needle.len())),
             Self::Text { needle, fold: true } => {
-                let lower = hay.to_lowercase();
-                // Lowercasing can change byte lengths; map via character counts.
-                let at = lower.find(needle.as_str())?;
-                let start_c = lower[..at].chars().count();
-                let len_c = needle.chars().count();
-                let start = hay
-                    .char_indices()
-                    .nth(start_c)
-                    .map_or(hay.len(), |(i, _)| i);
-                let end = hay
-                    .char_indices()
-                    .nth(start_c + len_c)
-                    .map_or(hay.len(), |(i, _)| i);
-                Some((start, end))
+                let at = lower(hay).find(needle.as_str())?;
+                Some(original_range(hay, at, at + needle.len()))
             }
         }
     }
+}
+
+/// Lowercase one character at a time, so [`original_range`] can walk the same mapping.
+fn lower(s: &str) -> String {
+    s.chars().flat_map(char::to_lowercase).collect()
+}
+
+/// The byte range of `hay` whose lowercase form covers `at..end` of `lower(hay)`. Lowercasing
+/// can change lengths ('İ' becomes two characters), so offsets cannot be reused as they are.
+fn original_range(hay: &str, at: usize, end: usize) -> (usize, usize) {
+    let mut folded = 0;
+    let mut start = None;
+    for (i, c) in hay.char_indices() {
+        folded += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+        if start.is_none() && folded > at {
+            start = Some(i);
+        }
+        if folded >= end {
+            return (start.unwrap_or(i), i + c.len_utf8());
+        }
+    }
+    (start.unwrap_or(hay.len()), hay.len())
 }
 
 /// Search `messages`: at most one hit per message field and [`MAX_HITS`] in total, in message
@@ -82,7 +92,7 @@ pub fn search_messages(messages: &[Message], q: &SearchQuery) -> Result<Vec<Sear
             needle: if q.case_sensitive {
                 t.clone()
             } else {
-                t.to_lowercase()
+                lower(t)
             },
             fold: !q.case_sensitive,
         },
@@ -226,5 +236,12 @@ mod tests {
         big.extend_from_slice(b"needle");
         let far = Message::new("q", big);
         assert!(search_messages(&[far], &text("needle")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn lowercasing_that_grows_text_keeps_the_snippet_on_the_match() {
+        let body = format!("{}NEEDLE{}", "\u{130}".repeat(100), "z".repeat(100));
+        let h = search_messages(&[m("1", &body, &[])], &text("needle")).unwrap();
+        assert!(h[0].snippet.contains("NEEDLE"), "{}", h[0].snippet);
     }
 }
