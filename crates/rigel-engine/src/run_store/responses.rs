@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -507,6 +507,42 @@ fn read_file(path: &Path) -> std::io::Result<Vec<StoredResponse>> {
 pub fn load_responses(root: &Path, id: &str) -> std::io::Result<Vec<StoredResponse>> {
     super::check_id(id)?;
     read_file(&responses_path(root, id))
+}
+
+/// Stream the stored responses of record `id` to `each` (until it returns
+/// `false`), decompressing at most `budget` bytes; what was read is taken off
+/// `budget`. `Ok(false)` when the budget cut the file short.
+pub(crate) fn scan_responses(
+    root: &Path,
+    id: &str,
+    budget: &mut u64,
+    mut each: impl FnMut(StoredResponse) -> bool,
+) -> std::io::Result<bool> {
+    super::check_id(id)?;
+    let file = std::fs::File::open(responses_path(root, id))?;
+    let dec = zstd::stream::read::Decoder::new(file)?;
+    // One byte over the budget tells "ends here" from "cut here".
+    let mut reader = BufReader::new(dec.take(budget.saturating_add(1)));
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let n = reader.read_until(b'\n', &mut line)? as u64;
+        if n == 0 {
+            return Ok(true);
+        }
+        if n > *budget {
+            *budget = 0;
+            return Ok(false);
+        }
+        *budget -= n;
+        if line.trim_ascii().is_empty() {
+            continue;
+        }
+        let response = serde_json::from_slice(&line).map_err(std::io::Error::other)?;
+        if !each(response) {
+            return Ok(true);
+        }
+    }
 }
 
 /// Load the stored response of one request execution of record `id`.

@@ -2,17 +2,21 @@
 //!
 //! Looks through `.rigel/runs/*/responses.ndjson.zst` (git-ignored) for text,
 //! status, header or JSONPath matches. Every criterion given must match
-//! (AND). The stored data is already masked; snippets are masked again with
-//! the caller's current secrets, so results never carry secret values. The
-//! search is bounded by runs scanned, hits returned and bytes of body read.
+//! (AND). The stored data is already masked, but every field is masked again,
+//! whole, with the caller's current secrets and the credential rules before it
+//! is searched or clipped: results never carry secret values, and a hit or miss
+//! says nothing about them. The search is bounded by runs scanned, hits
+//! returned, bytes of body examined and bytes decompressed.
 
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::path::Path;
 
 use serde::Serialize;
 use serde_json::Value;
 
 use super::diff::IgnorePath;
-use super::responses::{StoredResponse, load_responses, mask_header, mask_text};
+use super::responses::{StoredResponse, mask_header, mask_text, scan_responses};
 
 /// Default number of newest runs scanned.
 pub const DEFAULT_MAX_RUNS: usize = 20;
@@ -22,6 +26,10 @@ pub const DEFAULT_MAX_HITS: usize = 50;
 pub const DEFAULT_SNIPPET_CHARS: usize = 160;
 /// Default budget of body bytes examined across the whole search (64 MiB).
 pub const DEFAULT_MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// Decompressed bytes allowed beyond twice the body budget (headers, JSON framing).
+const RAW_OVERHEAD: u64 = 1024 * 1024;
+/// Most selected JSONPath values shown per response.
+const MAX_PATH_SNIPPETS: usize = 8;
 
 /// Which status codes match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,15 +87,15 @@ pub struct SearchQuery {
     pub request_contains: Option<String>,
     /// Match text case-insensitively (ASCII).
     pub ignore_case: bool,
-    /// Search only these run ids; otherwise the newest `max_runs`.
+    /// Search only these run ids (at most `max_runs`); otherwise the newest.
     pub run_ids: Vec<String>,
-    /// Newest runs to scan when `run_ids` is empty.
+    /// Most runs to scan.
     pub max_runs: usize,
     /// Stop after this many hits.
     pub max_hits: usize,
     /// Snippet width in characters.
     pub snippet_chars: usize,
-    /// Body bytes to examine in total.
+    /// Body bytes to examine in total; also bounds what is decompressed.
     pub max_bytes: u64,
     /// Current secret values, masked out of every snippet.
     pub secrets: Vec<String>,
@@ -156,48 +164,146 @@ pub fn search_responses(root: &Path, q: &SearchQuery) -> Result<SearchResult, St
     if q.header_contains.is_some() && q.header.is_none() {
         return Err("header_contains needs a header name".into());
     }
-    let ids: Vec<String> = if q.run_ids.is_empty() {
-        let all = super::list_ids(root);
-        let mut ids = all;
-        ids.truncate(q.max_runs);
-        ids
+    let mut ids = if q.run_ids.is_empty() {
+        super::list_ids(root)
     } else {
-        q.run_ids.clone()
+        let mut seen = HashSet::new();
+        let mut ids = Vec::new();
+        for id in &q.run_ids {
+            super::check_id(id).map_err(|_| format!("invalid run id {id:?}"))?;
+            if seen.insert(id) {
+                ids.push(id.clone());
+            }
+        }
+        ids
     };
-    let mut out = SearchResult::default();
+    let mut out = SearchResult {
+        truncated: ids.len() > q.max_runs,
+        ..SearchResult::default()
+    };
+    ids.truncate(q.max_runs);
     let mut budget = q.max_bytes;
-    'runs: for id in &ids {
-        let Ok(responses) = load_responses(root, id) else {
-            out.runs_skipped += 1;
-            continue;
-        };
-        out.runs_scanned += 1;
-        for r in &responses {
+    let mut raw_budget = q.max_bytes.saturating_mul(2).saturating_add(RAW_OVERHEAD);
+    for id in &ids {
+        let mut examined = false;
+        let mut stop = false;
+        let read = scan_responses(root, id, &mut raw_budget, |r| {
             let len = r.body.as_ref().map_or(0, |b| b.len() as u64);
             if len > budget {
-                out.truncated = true;
-                break 'runs;
+                stop = true;
+                return false;
             }
             budget -= len;
-            if let Some(snippets) = match_response(r, q, path.as_ref()) {
+            examined = true;
+            if let Some(snippets) = match_response(&r, q, path.as_ref()) {
                 if out.hits.len() >= q.max_hits {
-                    out.truncated = true;
-                    break 'runs;
+                    stop = true;
+                    return false;
                 }
                 out.hits.push(SearchHit {
                     run_id: id.clone(),
-                    request: r.key().label(),
-                    method: r.method.clone(),
+                    request: mask_all(&r.key().label(), &q.secrets),
+                    method: mask_all(&r.method, &q.secrets),
                     status: r.status,
                     snippets,
                 });
             }
+            true
+        });
+        let complete = matches!(read, Ok(true)) && !stop;
+        if examined || complete {
+            out.runs_scanned += 1;
+        } else if read.is_err() {
+            out.runs_skipped += 1;
+        }
+        // Unreadable part way, or out of budget or hits.
+        out.truncated |= stop || matches!(read, Ok(false)) || (examined && read.is_err());
+        if stop || matches!(read, Ok(false)) {
+            break;
         }
     }
-    if q.run_ids.is_empty() && super::list_ids(root).len() > ids.len() {
-        out.truncated = true;
-    }
     Ok(out)
+}
+
+/// `text` with PEM private key blocks removed whole (the shared rules only
+/// catch their first line); a block cut off before its end goes to the end.
+fn strip_private_keys(text: &str) -> Cow<'_, str> {
+    const BEGIN: &str = "-----BEGIN ";
+    const END: &str = "-----END ";
+    let mut out = String::new();
+    let mut rest = text;
+    let mut from = 0;
+    while let Some(at) = rest[from..].find(BEGIN).map(|i| from + i) {
+        let label = &rest[at + BEGIN.len()..];
+        let is_key = label
+            .find("-----")
+            .is_some_and(|n| label[..n].contains("PRIVATE KEY"));
+        if !is_key {
+            from = at + BEGIN.len();
+            continue;
+        }
+        out.push_str(&rest[..at]);
+        out.push_str("[REDACTED]");
+        let after = rest[at..].find(END).and_then(|e| {
+            let tail = at + e + END.len();
+            rest[tail..].find("-----").map(|d| tail + d + 5)
+        });
+        rest = after.map_or("", |i| &rest[i..]);
+        from = 0;
+    }
+    if out.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+/// Every secret and credential in `text` masked. Always applied to a whole
+/// value, before it is searched or clipped.
+fn mask_all(text: &str, secrets: &[String]) -> String {
+    let text = strip_private_keys(text);
+    rigel_secretscan::mask_credentials(&mask_text(&text, secrets), "***")
+}
+
+/// Mask a parsed body value by value, keeping its shape. A scalar is judged
+/// together with its key, so `{"password": "x"}` masks `x`.
+fn mask_value(v: &mut Value, secrets: &[String]) {
+    match v {
+        Value::Object(m) => {
+            for (k, child) in m.iter_mut() {
+                if child.is_string() || child.is_number() {
+                    let pair = serde_json::json!({ k.as_str(): &*child }).to_string();
+                    if mask_all(&pair, secrets) != pair {
+                        *child = Value::String("***".to_owned());
+                        continue;
+                    }
+                }
+                mask_value(child, secrets);
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|c| mask_value(c, secrets)),
+        Value::String(s) => *s = mask_all(s, secrets),
+        Value::Number(n) => {
+            let n = n.to_string();
+            if mask_all(&n, secrets) != n {
+                *v = Value::String("***".to_owned());
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The body as JSON with secrets masked.
+fn masked_json(r: &StoredResponse, secrets: &[String]) -> Option<Value> {
+    let mut json = r.json()?;
+    let masked = mask_all(r.body.as_deref()?, secrets);
+    // Masking an unquoted value can break the JSON: then mask the parsed tree.
+    Some(
+        serde_json::from_str(masked.trim_start()).unwrap_or_else(|_| {
+            mask_value(&mut json, secrets);
+            json
+        }),
+    )
 }
 
 fn match_response(
@@ -211,7 +317,7 @@ fn match_response(
         return None;
     }
     if let Some(sub) = &q.request_contains
-        && !contains(&r.path, sub, q.ignore_case)
+        && !contains(&mask_all(&r.path, &q.secrets), sub, q.ignore_case)
     {
         return None;
     }
@@ -223,70 +329,77 @@ fn match_response(
             .iter()
             .filter(|(k, _)| k.eq_ignore_ascii_case(name))
         {
-            let masked = mask_header(k, v, &q.secrets);
-            match &q.header_contains {
-                Some(sub) if !contains(&masked, sub, q.ignore_case) => continue,
-                _ => {}
-            }
+            let masked = mask_header(k, &strip_private_keys(v), &q.secrets);
+            let masked = rigel_secretscan::mask_credentials(&masked, "***");
+            let at = match &q.header_contains {
+                Some(sub) => match find(&masked, sub, q.ignore_case) {
+                    Some(at) => at,
+                    None => continue,
+                },
+                None => 0,
+            };
             found = true;
-            snippets.push(Snippet {
-                field: format!("header:{k}"),
-                text: clip(&masked, 0, q.snippet_chars),
-            });
+            snippets.push(snippet(
+                &format!("header:{}", mask_all(k, &q.secrets)),
+                &masked,
+                at,
+                q,
+            ));
         }
         if !found {
             return None;
         }
     }
     if let Some(p) = path {
-        let json = r.json()?;
-        let picked = p.select(&json);
-        if picked.is_empty() {
-            return None;
-        }
+        let json = masked_json(r, &q.secrets)?;
         // Text, when given, narrows to the selected values.
-        for v in picked.into_iter().take(8) {
-            let rendered = match v {
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            };
-            match &q.text {
-                Some(t) => {
-                    if let Some(at) = find(&rendered, t, q.ignore_case) {
-                        snippets.push(snippet("jsonpath", &rendered, at, q));
-                    }
-                }
-                None => snippets.push(snippet("jsonpath", &rendered, 0, q)),
-            }
-        }
-        if snippets.is_empty() {
+        let matched: Vec<Snippet> = p
+            .select(&json)
+            .into_iter()
+            .filter_map(|v| {
+                let rendered = match v {
+                    Value::String(s) => mask_all(s, &q.secrets),
+                    other => mask_all(&other.to_string(), &q.secrets),
+                };
+                let at = match &q.text {
+                    Some(t) => find(&rendered, t, q.ignore_case)?,
+                    None => 0,
+                };
+                Some(snippet("jsonpath", &rendered, at, q))
+            })
+            .take(MAX_PATH_SNIPPETS)
+            .collect();
+        if matched.is_empty() {
             return None;
         }
+        snippets.extend(matched);
     } else if let Some(t) = &q.text {
-        let body = r.body.as_deref()?;
-        let at = find(body, t, q.ignore_case)?;
-        snippets.push(snippet("body", body, at, q));
+        let body = mask_all(r.body.as_deref()?, &q.secrets);
+        let at = find(&body, t, q.ignore_case)?;
+        snippets.push(snippet("body", &body, at, q));
     }
-    if q.text.is_none() && q.header.is_none() && q.jsonpath.is_none() && snippets.is_empty() {
-        // Status / request filters only.
-        if q.status.is_none() && q.request_contains.is_none() {
-            return None;
-        }
+    // An empty query matches nothing.
+    if q.text.is_none()
+        && q.header.is_none()
+        && q.jsonpath.is_none()
+        && q.status.is_none()
+        && q.request_contains.is_none()
+    {
+        return None;
     }
     Some(snippets)
 }
 
+/// A snippet of `text`, which must already be masked.
 fn snippet(field: &str, text: &str, at: usize, q: &SearchQuery) -> Snippet {
     Snippet {
         field: field.to_owned(),
-        text: mask_text(&clip(text, at, q.snippet_chars), &q.secrets),
+        text: clip(text, at, q.snippet_chars),
     }
 }
 
+/// Byte offset of `needle` in `hay`; an empty needle is found at 0.
 fn find(hay: &str, needle: &str, ignore_case: bool) -> Option<usize> {
-    if needle.is_empty() {
-        return None;
-    }
     if ignore_case {
         // ASCII lowercase keeps byte offsets identical to the original.
         hay.to_ascii_lowercase().find(&needle.to_ascii_lowercase())
@@ -296,7 +409,7 @@ fn find(hay: &str, needle: &str, ignore_case: bool) -> Option<usize> {
 }
 
 fn contains(hay: &str, needle: &str, ignore_case: bool) -> bool {
-    needle.is_empty() || find(hay, needle, ignore_case).is_some()
+    find(hay, needle, ignore_case).is_some()
 }
 
 /// About `width` characters of `s` around byte offset `at`, on char
@@ -338,6 +451,243 @@ mod tests {
 
     fn q() -> SearchQuery {
         SearchQuery::default()
+    }
+
+    fn hit(r: &StoredResponse, query: SearchQuery) -> Option<Vec<Snippet>> {
+        let p = query
+            .jsonpath
+            .as_deref()
+            .map(|p| IgnorePath::parse(p).unwrap());
+        match_response(r, &query, p.as_ref())
+    }
+
+    fn text(t: &str) -> SearchQuery {
+        SearchQuery {
+            text: Some(t.into()),
+            ..q()
+        }
+    }
+
+    const PEM: &str = "-----BEGIN PRIVATE KEY-----\nMIIEpQIBAAKCAQEA7\nZm9vYmFyYmF6cXV4\n-----END PRIVATE KEY-----";
+
+    #[test]
+    fn a_secret_cut_by_the_snippet_window_stays_masked() {
+        let secret = "abcdefghij-zzzz-0123456789";
+        let body = format!("{}{secret} needle", "a ".repeat(100));
+        let r = resp("/x", 200, &[], &body);
+        let s = hit(
+            &r,
+            SearchQuery {
+                secrets: vec![secret.into()],
+                snippet_chars: 60,
+                ..text("needle")
+            },
+        )
+        .unwrap();
+        assert!(!s[0].text.contains("0123456789"), "{}", s[0].text);
+    }
+
+    #[test]
+    fn multi_line_secrets_and_keys_stay_masked() {
+        let secret = "line-one-abc\nline-two-def";
+        let r = resp("/x", 200, &[], &format!("needle {secret}"));
+        let s = hit(
+            &r,
+            SearchQuery {
+                secrets: vec![secret.into()],
+                ..text("needle")
+            },
+        )
+        .unwrap();
+        assert!(!s[0].text.contains("line-two"), "{}", s[0].text);
+        // A key nobody declared: the whole PEM block goes, raw or JSON-escaped.
+        let escaped = serde_json::json!({"note": "needle", "key": PEM}).to_string();
+        for body in [format!("needle\n{PEM}"), escaped.clone()] {
+            let r = resp("/x", 200, &[], &body);
+            let s = hit(&r, text("needle")).unwrap();
+            assert!(!s[0].text.contains("MIIEpQ"), "{}", s[0].text);
+            assert!(hit(&r, text("Zm9vYmFy")).is_none());
+        }
+        let r = resp("/x", 200, &[], &escaped);
+        let s = hit(
+            &r,
+            SearchQuery {
+                jsonpath: Some("$.key".into()),
+                ..q()
+            },
+        )
+        .unwrap();
+        assert!(!s[0].text.contains("MIIEpQ"), "{}", s[0].text);
+    }
+
+    #[test]
+    fn masked_values_cannot_be_probed() {
+        let body = r#"{"password":"hunter2abc","access_token":"zq9x8w7v","pin":"known-secret-1","n":{"client_secret":123456}}"#;
+        let r = resp("/x", 200, &[("X-Trace", "access_token=zq9x8w7v")], body);
+        let secrets = vec!["known-secret-1".to_owned()];
+        let base = |t: &str| SearchQuery {
+            secrets: secrets.clone(),
+            ..text(t)
+        };
+        for probe in ["hunter2", "zq9x", "known-secret", "123456"] {
+            assert!(hit(&r, base(probe)).is_none(), "body {probe}");
+            for path in ["$.password", "$.access_token", "$.pin", "$.n", "$..*"] {
+                let query = SearchQuery {
+                    jsonpath: Some(path.into()),
+                    ..base(probe)
+                };
+                assert!(hit(&r, query).is_none(), "{path} {probe}");
+            }
+            let query = SearchQuery {
+                header: Some("x-trace".into()),
+                header_contains: Some(probe.into()),
+                secrets: secrets.clone(),
+                ..q()
+            };
+            assert!(hit(&r, query).is_none(), "header {probe}");
+        }
+        // The selection itself still works, with a masked value.
+        let query = SearchQuery {
+            jsonpath: Some("$.n.client_secret".into()),
+            secrets,
+            ..q()
+        };
+        let s = hit(&r, query).unwrap();
+        assert!(!s[0].text.contains("123456"), "{}", s[0].text);
+    }
+
+    #[test]
+    fn request_path_is_masked_and_not_probeable() {
+        let dir = tempfile::tempdir().unwrap();
+        store(
+            dir.path(),
+            "r1",
+            &[resp("/k/known-secret-1", 200, &[], "ok")],
+        );
+        let base = SearchQuery {
+            secrets: vec!["known-secret-1".into()],
+            ..text("ok")
+        };
+        let res = search_responses(dir.path(), &base).unwrap();
+        assert!(!res.hits[0].request.contains("known-secret"), "{res:?}");
+        let probe = SearchQuery {
+            request_contains: Some("known-secret".into()),
+            ..base
+        };
+        assert!(
+            search_responses(dir.path(), &probe)
+                .unwrap()
+                .hits
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_header_match_does_not_excuse_a_failed_text_filter() {
+        let r = resp("/x", 200, &[("X-A", "1")], r#"{"a":"b"}"#);
+        let query = SearchQuery {
+            header: Some("x-a".into()),
+            jsonpath: Some("$.a".into()),
+            ..text("nope")
+        };
+        assert!(hit(&r, query).is_none());
+    }
+
+    #[test]
+    fn text_filter_sees_every_selected_value() {
+        let body = serde_json::json!({"a": (0..30).map(|i| format!("v{i}.")).collect::<Vec<_>>()});
+        let r = resp("/x", 200, &[], &body.to_string());
+        let query = SearchQuery {
+            jsonpath: Some("$.a[*]".into()),
+            ..text("v25.")
+        };
+        assert_eq!(hit(&r, query).unwrap().len(), 1);
+        let query = SearchQuery {
+            jsonpath: Some("$.a[*]".into()),
+            ..q()
+        };
+        assert_eq!(hit(&r, query).unwrap().len(), 8);
+    }
+
+    #[test]
+    fn empty_needles_match_everywhere() {
+        let r = resp("/x", 200, &[("X-A", "1")], "body");
+        assert!(hit(&r, text("")).is_some());
+        let query = SearchQuery {
+            request_contains: Some(String::new()),
+            ..q()
+        };
+        assert!(hit(&r, query).is_some());
+    }
+
+    #[test]
+    fn header_snippet_shows_the_match() {
+        let value = format!("{}needle", "a ".repeat(200));
+        let r = resp("/x", 200, &[("X-Long", &value)], "");
+        let query = SearchQuery {
+            header: Some("x-long".into()),
+            header_contains: Some("needle".into()),
+            ..q()
+        };
+        assert!(hit(&r, query).unwrap()[0].text.contains("needle"));
+    }
+
+    fn store(root: &Path, id: &str, responses: &[StoredResponse]) {
+        let dir = root.join(".rigel/runs").join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("meta.json"), "{}").unwrap();
+        let mut lines = Vec::new();
+        for r in responses {
+            serde_json::to_writer(&mut lines, r).unwrap();
+            lines.push(b'\n');
+        }
+        let data = zstd::stream::encode_all(lines.as_slice(), 3).unwrap();
+        std::fs::write(dir.join("responses.ndjson.zst"), data).unwrap();
+    }
+
+    #[test]
+    fn requested_runs_are_deduplicated_bounded_and_validated() {
+        let dir = tempfile::tempdir().unwrap();
+        for id in ["r1", "r2", "r3"] {
+            store(dir.path(), id, &[resp("/x", 200, &[], "ok")]);
+        }
+        let ids = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect();
+        let query = SearchQuery {
+            run_ids: ids(&["r1", "r1", "r2", "r3"]),
+            max_runs: 2,
+            ..text("ok")
+        };
+        let res = search_responses(dir.path(), &query).unwrap();
+        assert_eq!((res.runs_scanned, res.hits.len()), (2, 2));
+        assert!(res.truncated);
+        let query = SearchQuery {
+            run_ids: ids(&["../r1"]),
+            ..text("ok")
+        };
+        assert!(search_responses(dir.path(), &query).is_err());
+    }
+
+    #[test]
+    fn budgets_bound_decompression_and_run_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        store(dir.path(), "r1", &[resp("/x", 200, &[], "0123456789")]);
+        let query = SearchQuery {
+            max_bytes: 5,
+            ..text("0")
+        };
+        let res = search_responses(dir.path(), &query).unwrap();
+        assert_eq!((res.runs_scanned, res.truncated), (0, true));
+        // Data outside the bodies is bounded too.
+        let big = "h".repeat(3 * 1024 * 1024);
+        store(dir.path(), "r2", &[resp("/x", 200, &[("X-Big", &big)], "")]);
+        let query = SearchQuery {
+            max_bytes: 1024,
+            run_ids: vec!["r2".into()],
+            status: Some(StatusFilter::Exact(200)),
+            ..q()
+        };
+        let res = search_responses(dir.path(), &query).unwrap();
+        assert!(res.hits.is_empty() && res.truncated, "{res:?}");
     }
 
     #[test]
