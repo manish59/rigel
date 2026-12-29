@@ -37,6 +37,10 @@ pub struct Message {
     pub body: Bytes,
     /// Headers, attributes or properties, in arrival order.
     pub headers: Vec<(String, String)>,
+    /// Typed attributes exactly as the backend sent them (SQS `MessageAttributes`: data type
+    /// and string or base64 binary value), so a redrive can copy them unchanged.
+    #[serde(skip)]
+    pub typed_attributes: Vec<(String, Value)>,
     /// Handle needed to acknowledge or delete the message (receipt handle, ack id, lock token).
     #[serde(skip)]
     pub ack: Option<String>,
@@ -73,6 +77,7 @@ impl Message {
             key: None,
             body: body.into(),
             headers: Vec::new(),
+            typed_attributes: Vec::new(),
             ack: None,
         }
     }

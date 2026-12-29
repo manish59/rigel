@@ -154,7 +154,13 @@ struct Seen {
     bound: Vec<(String, String, String)>,
     published: Vec<(String, String, Vec<u8>)>,
     acked: Vec<u64>,
+    /// (delivery tag, requeue) of each basic.nack.
+    nacked: Vec<(u64, bool)>,
     prefetch: Vec<u16>,
+    /// Channels the client closed.
+    closed: Vec<u16>,
+    /// The channel of each basic.get.
+    get_chans: Vec<u16>,
     /// The `no-ack` bit of the last basic.consume.
     no_ack: Option<bool>,
 }
@@ -183,6 +189,7 @@ async fn serve(mut s: TcpStream, seen: Arc<Mutex<Seen>>) {
     let mut pending_publish: Option<(String, String, u64, Vec<u8>)> = None;
     let mut publish_count = 0u64;
     let mut consumer_chan = 0u16;
+    let mut gets = 0u32;
     while let Some((kind, chan, body)) = read_frame(&mut s).await {
         match kind {
             1 => {
@@ -216,6 +223,7 @@ async fn serve(mut s: TcpStream, seen: Arc<Mutex<Seen>>) {
                         s.write_all(&method(chan, 20, 11, &ls(b""))).await.unwrap();
                     }
                     (20, 40) => {
+                        seen.lock().unwrap().closed.push(chan);
                         s.write_all(&method(chan, 20, 41, &[])).await.unwrap();
                     }
                     (85, 10) => {
@@ -225,8 +233,20 @@ async fn serve(mut s: TcpStream, seen: Arc<Mutex<Seen>>) {
                         let mut i = 2;
                         let name = read_ss(a, &mut i);
                         seen.lock().unwrap().declared.push(name.clone());
+                        // The queue "missing" closes the channel with 404, like RabbitMQ.
+                        if name == "missing" {
+                            let mut close = 404u16.to_be_bytes().to_vec();
+                            close.extend_from_slice(&ss("NOT_FOUND"));
+                            close.extend_from_slice(&50u16.to_be_bytes());
+                            close.extend_from_slice(&10u16.to_be_bytes());
+                            s.write_all(&method(chan, 20, 40, &close)).await.unwrap();
+                            continue;
+                        }
                         let mut ok = ss(&name);
-                        ok.extend_from_slice(&[0; 8]);
+                        // The queue "busy" reports 3 ready messages and 1 consumer.
+                        let (n, c) = if name == "busy" { (3u32, 1u32) } else { (0, 0) };
+                        ok.extend_from_slice(&n.to_be_bytes());
+                        ok.extend_from_slice(&c.to_be_bytes());
                         s.write_all(&method(chan, 50, 11, &ok)).await.unwrap();
                     }
                     (50, 20) => {
@@ -277,6 +297,48 @@ async fn serve(mut s: TcpStream, seen: Arc<Mutex<Seen>>) {
                     (60, 80) => {
                         let tag = u64::from_be_bytes(a[..8].try_into().unwrap());
                         seen.lock().unwrap().acked.push(tag);
+                    }
+                    (60, 70) => {
+                        // basic.get: two messages, then get-empty.
+                        gets += 1;
+                        seen.lock().unwrap().get_chans.push(chan);
+                        let mut i = 2;
+                        let queue = read_ss(a, &mut i);
+                        // "flaky" fails after one message; "stall" never answers the second get.
+                        if gets == 2 && queue == "flaky" {
+                            let mut close = 406u16.to_be_bytes().to_vec();
+                            close.extend_from_slice(&ss("PRECONDITION_FAILED"));
+                            close.extend_from_slice(&60u16.to_be_bytes());
+                            close.extend_from_slice(&70u16.to_be_bytes());
+                            s.write_all(&method(chan, 20, 40, &close)).await.unwrap();
+                            continue;
+                        }
+                        if gets == 2 && queue == "stall" {
+                            continue;
+                        }
+                        if gets > 2 {
+                            s.write_all(&method(chan, 60, 72, &ss(""))).await.unwrap();
+                        } else {
+                            let mut d = u64::from(gets).to_be_bytes().to_vec();
+                            d.push(0);
+                            d.extend_from_slice(&ss("amq.topic"));
+                            d.extend_from_slice(&ss("a.b"));
+                            d.extend_from_slice(&(2 - gets).to_be_bytes());
+                            s.write_all(&method(chan, 60, 71, &d)).await.unwrap();
+                            let mut h = 60u16.to_be_bytes().to_vec();
+                            h.extend_from_slice(&0u16.to_be_bytes());
+                            h.extend_from_slice(&3u64.to_be_bytes());
+                            h.extend_from_slice(&0u16.to_be_bytes());
+                            s.write_all(&frame(2, chan, &h)).await.unwrap();
+                            s.write_all(&frame(3, chan, format!("m-{gets}").as_bytes()))
+                                .await
+                                .unwrap();
+                        }
+                    }
+                    (60, 120) => {
+                        // basic.nack: delivery tag, then bits (multiple, requeue).
+                        let tag = u64::from_be_bytes(a[..8].try_into().unwrap());
+                        seen.lock().unwrap().nacked.push((tag, a[8] & 0b10 != 0));
                     }
                     _ => {}
                 }
@@ -431,6 +493,43 @@ async fn peek_consume_never_acks() {
     assert_eq!(s.no_ack, Some(false), "consumer must use manual-ack mode");
 }
 
+#[tokio::test]
+async fn queue_status_reports_depth_without_creating() {
+    let (port, _seen) = broker().await;
+    let c = AmqpClient::connect(&cfg(port)).await.unwrap();
+    let s = c.queue_status("busy").await.unwrap();
+    assert_eq!(
+        s,
+        QueueStatus {
+            messages: 3,
+            consumers: 1
+        }
+    );
+}
+
+#[tokio::test]
+async fn peek_get_reads_then_requeues_every_message() {
+    let (port, seen) = broker().await;
+    let c = AmqpClient::connect(&cfg(port)).await.unwrap();
+    let msgs = c.peek_get("q1", 10).await.unwrap();
+    let bodies: Vec<_> = msgs.iter().filter_map(Received::text).collect();
+    assert_eq!(bodies, ["m-1", "m-2"]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let s = seen.lock().unwrap();
+    assert!(s.acked.is_empty(), "peek acked {:?}", s.acked);
+    assert_eq!(s.nacked, vec![(1, true), (2, true)]);
+}
+
+#[tokio::test]
+async fn peek_get_is_bounded_by_max() {
+    let (port, seen) = broker().await;
+    let c = AmqpClient::connect(&cfg(port)).await.unwrap();
+    let msgs = c.peek_get("q1", 1).await.unwrap();
+    assert_eq!(msgs.len(), 1);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(seen.lock().unwrap().nacked, vec![(1, true)]);
+}
+
 /// The fake broker reads the no-ack bit correctly (so the peek test is meaningful).
 #[tokio::test]
 async fn auto_ack_consume_sets_the_no_ack_bit() {
@@ -446,4 +545,34 @@ async fn auto_ack_consume_sets_the_no_ack_bit() {
         .unwrap();
     sub.recv(Duration::from_secs(5)).await.unwrap().unwrap();
     assert_eq!(seen.lock().unwrap().no_ack, Some(true));
+}
+
+#[tokio::test]
+async fn a_missing_queue_leaves_the_shared_channel_usable() {
+    let (port, _seen) = broker().await;
+    let c = AmqpClient::connect(&cfg(port)).await.unwrap();
+    assert!(c.queue_status("missing").await.is_err());
+    c.queue_status("busy").await.unwrap();
+    assert!(c.peek_get("missing", 1).await.is_ok());
+    c.publish(&AmqpPublish::default(), b"x").await.unwrap();
+}
+
+#[tokio::test]
+async fn a_cancelled_peek_closes_its_channel_so_messages_return() {
+    let (port, seen) = broker().await;
+    let c = AmqpClient::connect(&cfg(port)).await.unwrap();
+    let r = tokio::time::timeout(Duration::from_millis(500), c.peek_get("stall", 10)).await;
+    assert!(r.is_err(), "cancelled");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let s = seen.lock().unwrap();
+    assert!(s.closed.contains(&s.get_chans[0]), "{s:?}");
+}
+
+#[tokio::test]
+async fn a_peek_that_fails_part_way_is_an_error() {
+    let (port, _seen) = broker().await;
+    let c = AmqpClient::connect(&cfg(port)).await.unwrap();
+    let e = c.peek_get("flaky", 10).await.unwrap_err().to_string();
+    assert!(e.contains("after 1 message"), "{e}");
+    c.queue_status("busy").await.unwrap();
 }

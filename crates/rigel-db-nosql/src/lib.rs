@@ -146,6 +146,17 @@ impl Collector {
         self.limits.max_rows.saturating_sub(self.rows.len())
     }
 
+    /// True when no row has been added.
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// True when every row of `page` fits under the caps, so a page is never half kept.
+    pub fn fits(&self, page: &[Value]) -> bool {
+        let bytes: usize = page.iter().map(|r| r.to_string().len()).sum();
+        page.len() <= self.remaining() && self.bytes + bytes <= self.limits.max_bytes
+    }
+
     /// Add a row; returns false (and marks truncated) when a cap is hit.
     pub fn push(&mut self, row: Value) -> bool {
         let size = row.to_string().len();

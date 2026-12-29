@@ -12,6 +12,7 @@ rust-version.workspace = true
 [dependencies]
 rigel-db.workspace = true
 rigel-queues.workspace = true
+rigel-secretscan = { path = "../rigel-secretscan" }
 rigel-script.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true

@@ -272,7 +272,39 @@ impl DynamoDb {
         Ok(parsed)
     }
 
-    /// Query/Scan with pagination until `max_rows`, the byte cap or the last page.
+    /// One `Query` / `Scan` page as plain JSON rows, with the key to continue from. `None`
+    /// when `deadline` passed first.
+    async fn page(
+        &self,
+        action: &str,
+        req: Map<String, Value>,
+        deadline: tokio::time::Instant,
+    ) -> Result<Option<Page>> {
+        let body = Value::Object(req);
+        let Ok(resp) = tokio::time::timeout_at(deadline, self.call(action, &body)).await else {
+            return Ok(None);
+        };
+        let resp = resp?;
+        let mut rows = Vec::new();
+        for it in resp["Items"].as_array().into_iter().flatten() {
+            rows.push(Value::Object(from_dynamo_map(
+                it.as_object().context("item must be an object")?,
+            )?));
+        }
+        Ok(Some(Page {
+            rows,
+            scanned: resp["ScannedCount"].as_u64().unwrap_or(0),
+            next: resp
+                .get("LastEvaluatedKey")
+                .filter(|k| !k.is_null())
+                .cloned(),
+        }))
+    }
+
+    /// Query/Scan with pagination until `max_rows`, the byte cap, the last page,
+    /// [`MAX_SCAN_PAGES`] requests or the connection's timeout for the whole walk.
+    ///
+    /// A page is kept whole or not at all, so `next_page` never skips an item.
     async fn paged(
         &self,
         action: &str,
@@ -280,6 +312,7 @@ impl DynamoDb {
         args: &Map<String, Value>,
     ) -> Result<ResultSet> {
         let started = Instant::now();
+        let deadline = tokio::time::Instant::now() + self.limits.timeout;
         let mut col = Collector::new(self.limits);
         let mut next: Option<Value> = match args.get("start_key") {
             Some(Value::Object(m)) => Some(Value::Object(to_dynamo_map(m)?)),
@@ -289,13 +322,22 @@ impl DynamoDb {
             .get("limit")
             .and_then(Value::as_u64)
             .map(|n| n as usize);
+        if user_limit == Some(0) {
+            bail!("`limit` must be at least 1");
+        }
         let mut fetched = 0usize;
-        let mut next_page = None;
+        let mut pages = 0;
+        let mut shrunk = usize::MAX;
         loop {
-            let want = col
-                .remaining()
-                .min(user_limit.map_or(usize::MAX, |l| l - fetched));
+            let left = user_limit.map_or(usize::MAX, |l| l.saturating_sub(fetched));
+            let want = col.remaining().min(left).min(shrunk);
             if want == 0 {
+                // The row cap (not the caller's own limit) left items behind.
+                col.truncated |= left > 0 && next.is_some();
+                break;
+            }
+            if pages >= MAX_SCAN_PAGES {
+                col.truncated = true;
                 break;
             }
             req.insert("Limit".into(), json!(want));
@@ -303,32 +345,223 @@ impl DynamoDb {
                 Some(k) => req.insert("ExclusiveStartKey".into(), k.clone()),
                 None => req.remove("ExclusiveStartKey"),
             };
-            let resp = self.call(action, &Value::Object(req.clone())).await?;
-            if let Some(items) = resp["Items"].as_array() {
-                for it in items {
-                    let row = Value::Object(from_dynamo_map(
-                        it.as_object().context("item must be an object")?,
-                    )?);
-                    if !col.push(row) {
-                        break;
-                    }
-                    fetched += 1;
+            let Some(page) = self.page(action, req.clone(), deadline).await? else {
+                if pages == 0 {
+                    bail!("DynamoDB {action} timed out");
                 }
+                col.truncated = true;
+                break;
+            };
+            pages += 1;
+            if !col.fits(&page.rows) {
+                if !col.is_empty() {
+                    col.truncated = true;
+                    break;
+                }
+                shrunk = smaller_page(want, self.limits.max_bytes)?;
+                continue;
             }
-            next = resp
-                .get("LastEvaluatedKey")
-                .filter(|k| !k.is_null())
-                .cloned();
-            if next.is_none() || col.truncated {
+            fetched += page.rows.len();
+            for row in page.rows {
+                col.push(row);
+            }
+            next = page.next;
+            if next.is_none() {
+                break;
+            }
+        }
+        let next_page = match &next {
+            Some(Value::Object(k)) => Some(Value::Object(from_dynamo_map(k)?)),
+            _ => None,
+        };
+        let mut rs = col.finish(0, started);
+        rs.next_page = next_page;
+        Ok(rs)
+    }
+}
+
+/// One decoded `Query` / `Scan` reply.
+struct Page {
+    rows: Vec<Value>,
+    scanned: u64,
+    next: Option<Value>,
+}
+
+/// The `Limit` to retry with when even the first page is over the byte cap.
+fn smaller_page(limit: usize, max_bytes: usize) -> Result<usize> {
+    if limit <= 1 {
+        bail!("an item is larger than the {max_bytes} byte result limit");
+    }
+    Ok(limit / 2)
+}
+
+/// How the attribute is compared in [`find_by_attribute`](DynamoDb::find_by_attribute).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AttrMatch {
+    /// `attribute = value`.
+    #[default]
+    Equals,
+    /// `contains(attribute, value)` (strings; also set members).
+    Contains,
+    /// `begins_with(attribute, value)` (strings).
+    BeginsWith,
+}
+
+/// Most requests one query or scan makes, whatever the caller asks.
+pub const MAX_SCAN_PAGES: usize = 200;
+/// Most items one attribute search reads, whatever the caller asks.
+pub const MAX_SCANNED_ITEMS: u64 = 1_000_000;
+
+/// A bounded search for items by one attribute value, done with `Scan`.
+#[derive(Debug, Clone)]
+pub struct AttrSearch {
+    /// Table name.
+    pub table: String,
+    /// Attribute (top-level name; sent as a placeholder, so any name is safe).
+    pub attribute: String,
+    /// Value to compare: a string, number or boolean in plain JSON.
+    pub value: Value,
+    /// Comparison.
+    pub op: AttrMatch,
+    /// Stop after reading this many items (the cost cap; also capped per page by `page_size`).
+    pub max_scanned: u64,
+    /// Stop after this many Scan requests.
+    pub max_pages: usize,
+    /// Items read per request (`Limit`, applied before the filter).
+    pub page_size: u64,
+}
+
+impl AttrSearch {
+    /// A search with conservative caps (1,000 items read, 10 requests).
+    pub fn new(table: &str, attribute: &str, value: Value) -> Self {
+        Self {
+            table: table.to_owned(),
+            attribute: attribute.to_owned(),
+            value,
+            op: AttrMatch::Equals,
+            max_scanned: 1_000,
+            max_pages: 10,
+            page_size: 100,
+        }
+    }
+}
+
+/// Outcome of [`DynamoDb::find_by_attribute`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AttrSearchResult {
+    /// Matching items (plain JSON), up to the connection's row and byte caps.
+    pub items: Vec<Value>,
+    /// Items DynamoDB read, which is what the request is billed on.
+    pub scanned: u64,
+    /// Scan requests made.
+    pub pages: usize,
+    /// A cap stopped the search before the table ended.
+    pub truncated: bool,
+    /// Where to continue (`start_key` of a later scan), when truncated.
+    pub next_page: Option<Value>,
+}
+
+/// Build the `Scan` request body (DynamoDB JSON) for a search page; pure and validated.
+pub fn attr_scan_request(s: &AttrSearch, limit: u64) -> Result<Map<String, Value>> {
+    if s.table.is_empty() || s.attribute.is_empty() {
+        bail!("a table and an attribute are needed");
+    }
+    let scalar = matches!(
+        s.value,
+        Value::String(_) | Value::Number(_) | Value::Bool(_)
+    );
+    if !scalar {
+        bail!("the value must be a string, number or boolean");
+    }
+    if s.op != AttrMatch::Equals && !s.value.is_string() {
+        bail!("contains and begins_with need a string value");
+    }
+    let filter = match s.op {
+        AttrMatch::Equals => "#a = :v",
+        AttrMatch::Contains => "contains(#a, :v)",
+        AttrMatch::BeginsWith => "begins_with(#a, :v)",
+    };
+    let mut req = Map::new();
+    req.insert("TableName".into(), json!(s.table));
+    req.insert("FilterExpression".into(), json!(filter));
+    req.insert(
+        "ExpressionAttributeNames".into(),
+        json!({"#a": s.attribute}),
+    );
+    req.insert(
+        "ExpressionAttributeValues".into(),
+        json!({":v": to_dynamo(&s.value)?}),
+    );
+    req.insert("Limit".into(), json!(limit));
+    Ok(req)
+}
+
+impl DynamoDb {
+    /// Find items whose `attribute` matches a value, by scanning the table.
+    ///
+    /// **Cost warning.** DynamoDB has no way to look up a non-key attribute: this runs
+    /// `Scan`, which reads items one page at a time and applies the filter *after* reading,
+    /// so read capacity is consumed (and billed) for every item read, matching or not. On a
+    /// large table, prefer a query on a key or index. The search is bounded by
+    /// `max_scanned`, `max_pages` and the connection's row and byte caps, and reports
+    /// `scanned` so the cost is visible. Read-only: allowed on read-only connections.
+    pub async fn find_by_attribute(&self, s: &AttrSearch) -> Result<AttrSearchResult> {
+        if s.max_scanned == 0 {
+            bail!("max_scanned must be at least 1");
+        }
+        let deadline = tokio::time::Instant::now() + self.limits.timeout;
+        let max_scanned = s.max_scanned.min(MAX_SCANNED_ITEMS);
+        let max_pages = s.max_pages.clamp(1, MAX_SCAN_PAGES);
+        let mut out = AttrSearchResult::default();
+        let mut col = Collector::new(self.limits);
+        let mut next: Option<Value> = None;
+        let mut shrunk = u64::MAX;
+        loop {
+            let budget = max_scanned.saturating_sub(out.scanned);
+            // `Limit` bounds the items evaluated, so a page cannot overrun the row cap.
+            let limit = budget
+                .min(s.page_size.max(1))
+                .min(col.remaining() as u64)
+                .min(shrunk);
+            if limit == 0 || out.pages >= max_pages {
+                out.truncated = next.is_some() || out.pages == 0;
+                break;
+            }
+            let mut req = attr_scan_request(s, limit)?;
+            if let Some(k) = &next {
+                req.insert("ExclusiveStartKey".into(), k.clone());
+            }
+            let Some(page) = self.page("Scan", req, deadline).await? else {
+                if out.pages == 0 {
+                    bail!("DynamoDB Scan timed out");
+                }
+                out.truncated = true;
+                break;
+            };
+            out.pages += 1;
+            out.scanned += page.scanned;
+            if !col.fits(&page.rows) {
+                if !col.is_empty() {
+                    out.truncated = true;
+                    break;
+                }
+                let want = usize::try_from(limit).unwrap_or(usize::MAX);
+                shrunk = smaller_page(want, self.limits.max_bytes)? as u64;
+                continue;
+            }
+            for row in page.rows {
+                col.push(row);
+            }
+            next = page.next;
+            if next.is_none() {
                 break;
             }
         }
         if let Some(Value::Object(k)) = &next {
-            next_page = Some(Value::Object(from_dynamo_map(k)?));
+            out.next_page = Some(Value::Object(from_dynamo_map(k)?));
         }
-        let mut rs = col.finish(0, started);
-        rs.next_page = next_page;
-        Ok(rs)
+        out.items = col.finish(0, Instant::now()).rows;
+        Ok(out)
     }
 }
 
@@ -561,6 +794,39 @@ mod tests {
     }
 
     fn driver(server: &MockServer, read_only: bool, max_rows: usize) -> DynamoDb {
+        with_limits(
+            server,
+            read_only,
+            Limits {
+                max_rows,
+                ..Limits::default()
+            },
+        )
+    }
+
+    fn sized(server: &MockServer, max_bytes: usize) -> DynamoDb {
+        with_limits(
+            server,
+            true,
+            Limits {
+                max_bytes,
+                ..Limits::default()
+            },
+        )
+    }
+
+    fn timed(server: &MockServer, ms: u64) -> DynamoDb {
+        with_limits(
+            server,
+            true,
+            Limits {
+                timeout: std::time::Duration::from_millis(ms),
+                ..Limits::default()
+            },
+        )
+    }
+
+    fn with_limits(server: &MockServer, read_only: bool, limits: Limits) -> DynamoDb {
         DynamoDb::new(&DynamoConfig {
             region: "us-east-1".into(),
             creds: AwsCredentials {
@@ -570,12 +836,199 @@ mod tests {
             },
             endpoint: Some(server.uri()),
             read_only,
-            limits: Limits {
-                max_rows,
-                ..Limits::default()
-            },
+            limits,
         })
         .unwrap()
+    }
+
+    #[test]
+    fn attribute_scan_request_is_a_parameterised_filter() {
+        let mut s = AttrSearch::new("T", "weird name", json!("x"));
+        let r = attr_scan_request(&s, 50).unwrap();
+        assert_eq!(r["FilterExpression"], "#a = :v");
+        assert_eq!(r["ExpressionAttributeNames"]["#a"], "weird name");
+        assert_eq!(r["ExpressionAttributeValues"][":v"], json!({"S": "x"}));
+        assert_eq!(r["Limit"], 50);
+        s.op = AttrMatch::BeginsWith;
+        assert_eq!(
+            attr_scan_request(&s, 1).unwrap()["FilterExpression"],
+            "begins_with(#a, :v)"
+        );
+        s.value = json!(5);
+        assert!(attr_scan_request(&s, 1).is_err());
+        s.op = AttrMatch::Equals;
+        assert_eq!(
+            attr_scan_request(&s, 1).unwrap()["ExpressionAttributeValues"][":v"],
+            json!({"N": "5"})
+        );
+        s.value = json!({"a": 1});
+        assert!(attr_scan_request(&s, 1).is_err());
+        assert!(attr_scan_request(&AttrSearch::new("", "a", json!("x")), 1).is_err());
+    }
+
+    #[tokio::test]
+    async fn find_by_attribute_pages_within_the_scan_budget() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(header("x-amz-target", "DynamoDB_20120810.Scan"))
+            .respond_with(Verified(|b| {
+                assert_eq!(b["FilterExpression"], "#a = :v");
+                if b.get("ExclusiveStartKey").is_none() {
+                    assert_eq!(b["Limit"], json!(2));
+                    json!({"Items": [{"id": {"S": "1"}}], "ScannedCount": 2,
+                        "LastEvaluatedKey": {"id": {"S": "9"}}})
+                } else {
+                    json!({"Items": [{"id": {"S": "3"}}], "ScannedCount": 2,
+                        "LastEvaluatedKey": {"id": {"S": "10"}}})
+                }
+            }))
+            .mount(&server)
+            .await;
+        // Read-only connection: a scan is a read.
+        let d = driver(&server, true, 100);
+        let mut s = AttrSearch::new("T", "email", json!("a@x.io"));
+        s.page_size = 2;
+        s.max_scanned = 4;
+        let r = d.find_by_attribute(&s).await.unwrap();
+        assert_eq!(r.items, [json!({"id": "1"}), json!({"id": "3"})]);
+        assert_eq!((r.scanned, r.pages), (4, 2));
+        assert!(r.truncated);
+        assert_eq!(r.next_page, Some(json!({"id": "10"})));
+
+        s.max_scanned = 1000;
+        s.max_pages = 1;
+        let r = d.find_by_attribute(&s).await.unwrap();
+        assert_eq!((r.pages, r.truncated), (1, true));
+    }
+
+    #[tokio::test]
+    async fn find_by_attribute_finishes_when_the_table_ends() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(Verified(|_| json!({"Items": [], "ScannedCount": 7})))
+            .mount(&server)
+            .await;
+        let d = driver(&server, true, 100);
+        let r = d
+            .find_by_attribute(&AttrSearch::new("T", "a", json!(true)))
+            .await
+            .unwrap();
+        assert!(r.items.is_empty() && !r.truncated && r.next_page.is_none());
+        assert_eq!(r.scanned, 7);
+    }
+
+    #[tokio::test]
+    async fn a_search_never_cuts_a_page_at_the_row_cap() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(Verified(|b| {
+                // Like DynamoDB, evaluate at most `Limit` items; every one matches.
+                let limit = b["Limit"].as_u64().unwrap();
+                let from: u64 = b["ExclusiveStartKey"]["id"]["N"]
+                    .as_str()
+                    .map_or(0, |n| n.parse().unwrap());
+                let to = (from + limit).min(5);
+                let items: Vec<Value> = (from..to)
+                    .map(|i| json!({"id": {"N": (i + 1).to_string()}}))
+                    .collect();
+                let mut r = json!({"Items": items, "ScannedCount": to - from});
+                if to < 5 {
+                    r["LastEvaluatedKey"] = json!({"id": {"N": to.to_string()}});
+                }
+                r
+            }))
+            .mount(&server)
+            .await;
+        let d = driver(&server, true, 3);
+        let r = d
+            .find_by_attribute(&AttrSearch::new("T", "a", json!("x")))
+            .await
+            .unwrap();
+        assert_eq!(r.items.len(), 3);
+        assert!(r.truncated);
+        assert_eq!(r.next_page, Some(json!({"id": 3})));
+    }
+
+    #[tokio::test]
+    async fn the_byte_cap_never_skips_items_on_resume() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(Verified(|b| {
+                let big = "x".repeat(400);
+                let limit = b["Limit"].as_u64().unwrap();
+                let from: u64 = b["ExclusiveStartKey"]["id"]["N"]
+                    .as_str()
+                    .map_or(0, |n| n.parse().unwrap());
+                let to = (from + limit.min(2)).min(4);
+                let items: Vec<Value> = (from..to)
+                    .map(|i| json!({"id": {"N": (i + 1).to_string()}, "v": {"S": big}}))
+                    .collect();
+                let mut r = json!({"Items": items, "ScannedCount": to - from});
+                if to < 4 {
+                    r["LastEvaluatedKey"] = json!({"id": {"N": to.to_string()}});
+                }
+                r
+            }))
+            .mount(&server)
+            .await;
+        // Room for three items: the second page of two does not fit.
+        let d = sized(&server, 1400);
+        let r = d
+            .find_by_attribute(&AttrSearch::new("T", "a", json!("x")))
+            .await
+            .unwrap();
+        assert_eq!(r.items.len(), 2);
+        assert!(r.truncated);
+        assert_eq!(r.next_page, Some(json!({"id": 2})));
+        let rs = d.query(&Query::new("scan", Some("T"))).await.unwrap();
+        assert!(rs.truncated);
+        assert_eq!((rs.rows.len(), rs.next_page), (2, Some(json!({"id": 2}))));
+    }
+
+    #[tokio::test]
+    async fn scans_have_hard_caps_and_a_total_deadline() {
+        let server = MockServer::builder()
+            .disable_request_recording()
+            .start()
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(Verified(
+                |_| json!({"Items": [], "ScannedCount": 1, "LastEvaluatedKey": {"id": {"N": "1"}}}),
+            ))
+            .mount(&server)
+            .await;
+        let d = driver(&server, true, 100);
+        let mut s = AttrSearch::new("T", "a", json!("x"));
+        s.max_pages = usize::MAX;
+        s.max_scanned = u64::MAX;
+        let r = d.find_by_attribute(&s).await.unwrap();
+        assert!(r.truncated && r.pages == MAX_SCAN_PAGES, "{}", r.pages);
+        let rs = d.query(&Query::new("scan", Some("T"))).await.unwrap();
+        assert!(rs.truncated && rs.next_page.is_some());
+
+        s.max_scanned = 0;
+        assert!(d.find_by_attribute(&s).await.is_err());
+        let zero = Query::new("scan", Some("T")).with_args(json!({"limit": 0}));
+        assert!(d.query(&zero).await.is_err());
+
+        let slow = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(std::time::Duration::from_millis(120))
+                    .set_body_json(json!({"Items": [], "ScannedCount": 1,
+                        "LastEvaluatedKey": {"id": {"N": "1"}}})),
+            )
+            .mount(&slow)
+            .await;
+        let d = timed(&slow, 500);
+        let r = d
+            .find_by_attribute(&AttrSearch::new("T", "a", json!("x")))
+            .await
+            .unwrap();
+        assert!(r.truncated && r.pages < 10 && r.next_page.is_some());
+        let rs = d.query(&Query::new("scan", Some("T"))).await.unwrap();
+        assert!(rs.truncated && rs.next_page.is_some());
     }
 
     #[test]
