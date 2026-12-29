@@ -40,7 +40,124 @@ fn enc(s: &str, keep_slash: bool) -> String {
     out
 }
 
+/// A bucket name that cannot change the request's host or path. Virtual-hosted style puts it in
+/// the host name, so it is held to DNS characters there.
+pub(crate) fn valid_bucket(bucket: &str, path_style: bool) -> bool {
+    let b = bucket.as_bytes();
+    let inner = |c: &u8| {
+        c.is_ascii_lowercase()
+            || c.is_ascii_digit()
+            || matches!(c, b'.' | b'-')
+            || (path_style && (c.is_ascii_uppercase() || *c == b'_'))
+    };
+    !b.is_empty()
+        && b.len() <= 222
+        && b.iter().all(inner)
+        && b[0].is_ascii_alphanumeric()
+        && b[b.len() - 1].is_ascii_alphanumeric()
+        && !bucket.contains("..")
+}
+
+/// One `ListObjectsV2` reply.
+pub(crate) struct Listing {
+    /// `{key, size, etag, lastModified}` entries.
+    pub(crate) entries: Vec<Value>,
+    /// `IsTruncated`, when the server sent it.
+    pub(crate) truncated: Option<bool>,
+    /// `NextContinuationToken`, when the server sent one.
+    pub(crate) next_token: Option<String>,
+}
+
 impl S3 {
+    /// Whether `bucket` is a name this connection can address safely.
+    pub(crate) fn valid_bucket(&self, bucket: &str) -> bool {
+        valid_bucket(bucket, self.path_style)
+    }
+
+    /// List one page of at most `max_keys` keys, resumed by `token` or else after `after`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn list_page(
+        &self,
+        ctx: &Context,
+        bucket: &str,
+        prefix: &str,
+        max_keys: u64,
+        after: &str,
+        token: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Listing, String> {
+        let mut q: Vec<(&str, String)> = vec![("list-type", "2".into())];
+        q.push(("max-keys", max_keys.to_string()));
+        if !prefix.is_empty() {
+            q.push(("prefix", prefix.to_owned()));
+        }
+        if let Some(t) = token {
+            q.push(("continuation-token", t.to_owned()));
+        } else if !after.is_empty() {
+            q.push(("start-after", after.to_owned()));
+        }
+        q.sort_by(|a, b| a.0.cmp(b.0));
+        let res = self
+            .send(
+                ctx,
+                "GET",
+                self.url(bucket, None, &q),
+                vec![],
+                vec![],
+                timeout,
+            )
+            .await?;
+        let status = res.status();
+        let body = res.text().await.map_err(|e| e.to_string())?;
+        if !status.is_success() {
+            return Err(error_of(
+                "list",
+                &format!("s3://{bucket}"),
+                status.as_u16(),
+                Some(body),
+            ));
+        }
+        Ok(Listing {
+            entries: parse_list(&body),
+            truncated: tag(&body, "IsTruncated").map(|t| t.trim() == "true"),
+            next_token: tag(&body, "NextContinuationToken").filter(|t| !t.is_empty()),
+        })
+    }
+
+    /// The metadata of one object, or `None` when the store says 404.
+    pub(crate) async fn head(
+        &self,
+        ctx: &Context,
+        bucket: &str,
+        key: &str,
+        timeout: Duration,
+    ) -> Result<Option<Value>, String> {
+        check_key("head", key)?;
+        let res = self
+            .send(
+                ctx,
+                "HEAD",
+                self.url(bucket, Some(key), &[]),
+                vec![],
+                vec![],
+                timeout,
+            )
+            .await?;
+        let status = res.status().as_u16();
+        if status == 404 {
+            return Ok(None);
+        }
+        if !res.status().is_success() {
+            return Err(error_of(
+                "head",
+                &format!("s3://{bucket}/{key}"),
+                status,
+                None,
+            ));
+        }
+        Ok(Some(meta_of(&res, key)))
+    }
+
     /// Resolve `{{vars}}` and secrets of `cfg` into a client.
     pub fn new(cfg: &StorageConfig, ctx: &Context) -> Result<Self, String> {
         let kind = cfg.kind.to_ascii_lowercase();
@@ -207,8 +324,14 @@ impl S3 {
         if bucket.is_empty() {
             return Err("pm.storage: bucket is required".into());
         }
-        if op != "list" && key.is_empty() {
-            return Err(format!("pm.storage.{op}: key is required"));
+        if !self.valid_bucket(&bucket) {
+            return Err(format!("pm.storage: {BAD_BUCKET}"));
+        }
+        if op != "list" {
+            if key.is_empty() {
+                return Err(format!("pm.storage.{op}: key is required"));
+            }
+            check_key(&op, &key)?;
         }
         let at = format!("s3://{bucket}/{key}");
         match op.as_str() {
@@ -251,67 +374,28 @@ impl S3 {
                 Ok(v)
             }
             "head" | "exists" => {
-                let res = self
-                    .send(
-                        ctx,
-                        "HEAD",
-                        self.url(&bucket, Some(&key), &[]),
-                        vec![],
-                        vec![],
-                        timeout,
-                    )
-                    .await?;
-                let status = res.status().as_u16();
-                if status == 404 {
-                    return if op == "exists" {
-                        Ok(json!(false))
-                    } else {
-                        Err(error_of("head", &at, 404, None))
-                    };
-                }
-                if !res.status().is_success() {
-                    return Err(error_of("head", &at, status, None));
-                }
+                let found = self.head(ctx, &bucket, &key, timeout).await?;
                 if op == "exists" {
-                    return Ok(json!(true));
+                    return Ok(json!(found.is_some()));
                 }
-                let mut v = meta_of(&res, &key);
+                let mut v = found.ok_or_else(|| error_of("head", &at, 404, None))?;
                 v["summary"] = json!(format!("{} bytes", v["size"]));
                 Ok(v)
             }
             "list" => {
-                let mut q: Vec<(&str, String)> = vec![("list-type", "2".into())];
                 let max_keys = arg.get("max_keys").and_then(Value::as_u64).unwrap_or(1000);
-                q.push(("max-keys", max_keys.to_string()));
-                if let Some(p) = arg
-                    .get("prefix")
-                    .and_then(Value::as_str)
-                    .filter(|p| !p.is_empty())
-                {
-                    q.push(("prefix", p.to_owned()));
-                }
-                q.sort_by(|a, b| a.0.cmp(b.0));
-                let res = self
-                    .send(
+                let listing = self
+                    .list_page(
                         ctx,
-                        "GET",
-                        self.url(&bucket, None, &q),
-                        vec![],
-                        vec![],
+                        &bucket,
+                        &text("prefix"),
+                        max_keys,
+                        &text("start_after"),
+                        None,
                         timeout,
                     )
                     .await?;
-                let status = res.status();
-                let body = res.text().await.map_err(|e| e.to_string())?;
-                if !status.is_success() {
-                    return Err(error_of(
-                        "list",
-                        &format!("s3://{bucket}"),
-                        status.as_u16(),
-                        Some(body),
-                    ));
-                }
-                Ok(Value::Array(parse_list(&body)))
+                Ok(Value::Array(listing.entries))
             }
             "put" => {
                 ctx.check_write(&format!("pm.storage.put {at}"), self.allow_writes)?;
@@ -384,6 +468,21 @@ impl S3 {
     }
 }
 
+/// Why a bucket name was refused.
+pub(crate) const BAD_BUCKET: &str = "the bucket name is not valid (letters, digits, `.` and `-`, \
+     starting and ending with a letter or digit, without `..`; path style also allows capitals \
+     and `_`)";
+
+/// URL parsing resolves dot segments, which would address another object or bucket.
+fn check_key(op: &str, key: &str) -> Result<(), String> {
+    if key.split('/').any(|s| s == "." || s == "..") {
+        return Err(format!(
+            "pm.storage.{op}: keys with a `.` or `..` path segment cannot be addressed"
+        ));
+    }
+    Ok(())
+}
+
 fn clean_etag(v: Option<&reqwest::header::HeaderValue>) -> String {
     v.and_then(|v| v.to_str().ok())
         .unwrap_or("")
@@ -441,12 +540,50 @@ fn error_of(op: &str, at: &str, status: u16, body: Option<String>) -> String {
     )
 }
 
+/// Decode the predefined and numeric XML entities, once; anything else stays as written.
 fn unescape(s: &str) -> String {
-    s.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        // The longest entity is `&#x10FFFF;`.
+        let decoded = rest
+            .bytes()
+            .take(12)
+            .position(|b| b == b';')
+            .and_then(|end| Some((entity(&rest[1..end])?, end)));
+        match decoded {
+            Some((c, end)) => {
+                out.push(c);
+                rest = &rest[end + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn entity(name: &str) -> Option<char> {
+    match name {
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        "amp" => Some('&'),
+        _ => {
+            let n = name.strip_prefix('#')?;
+            let (digits, radix) = n.strip_prefix('x').map_or((n, 10), |h| (h, 16));
+            if !digits.chars().all(|c| c.is_digit(radix)) {
+                return None;
+            }
+            char::from_u32(u32::from_str_radix(digits, radix).ok()?)
+        }
+    }
 }
 
 /// The text of the first `<name>...</name>` in `xml`.
@@ -595,5 +732,11 @@ mod tests {
             Some("<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>".into()),
         );
         assert!(e.contains("403 AccessDenied: Access Denied"), "{e}");
+    }
+
+    #[test]
+    fn decodes_numeric_entities_once() {
+        let xml = "<Contents><Key>a&#38;b&#x41;&#13;&amp;#38;&bogus;&#xD800;&</Key></Contents>";
+        assert_eq!(parse_list(xml)[0]["key"], "a&bA\r&#38;&bogus;&#xD800;&");
     }
 }

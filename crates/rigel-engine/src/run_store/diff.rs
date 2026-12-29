@@ -40,6 +40,8 @@ pub const VOLATILE_HEADERS: &[&str] = &[
 pub const MAX_CHANGES: usize = 500;
 /// Longest text shown for a changed non-JSON body.
 const TEXT_PREVIEW: usize = 64 * 1024;
+/// Most nodes a path selection holds at any step.
+const MAX_SELECTED: usize = 10_000;
 
 // ---------------------------------------------------------------------------
 // Paths and ignore patterns
@@ -94,6 +96,29 @@ enum Tok {
     Descend(Sel),
 }
 
+/// The key inside a quoted selector, `\\` escapes resolved; `None` when it is
+/// not exactly one quoted string (`'a','b'` lists are not supported).
+fn unquote(inner: &str) -> Option<String> {
+    let quote = inner.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    let body = inner.strip_prefix(quote)?.strip_suffix(quote)?;
+    let mut out = String::with_capacity(body.len());
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next()? {
+                e @ ('\\' | '\'' | '"') => out.push(e),
+                other => {
+                    out.push('\\');
+                    out.push(other);
+                }
+            },
+            c if c == quote => return None,
+            c => out.push(c),
+        }
+    }
+    Some(out)
+}
+
 /// A compiled ignore path (JSONPath subset: `$`, `.k`, `['k']`, `[n]`, `[*]`,
 /// `.*`, `..k`). It ignores the node it names and everything below it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,12 +150,8 @@ impl IgnorePath {
                 i = end + 1;
                 if inner == "*" {
                     Sel::Any
-                } else if let Some(q) = inner
-                    .strip_prefix('\'')
-                    .and_then(|x| x.strip_suffix('\''))
-                    .or_else(|| inner.strip_prefix('"').and_then(|x| x.strip_suffix('"')))
-                {
-                    Sel::Key(q.replace("\\'", "'").replace("\\\\", "\\"))
+                } else if inner.starts_with(['\'', '"']) {
+                    Sel::Key(unquote(inner).ok_or_else(|| bad("bad quoted name"))?)
                 } else {
                     Sel::Index(inner.parse().map_err(|_| bad("bad index"))?)
                 }
@@ -160,6 +181,49 @@ impl IgnorePath {
 
     fn matches(&self, path: &[Seg]) -> bool {
         match_toks(&self.0, path)
+    }
+
+    /// Every node of `root` this path selects (read-only JSONPath evaluation).
+    pub fn select<'a>(&self, root: &'a Value) -> Vec<&'a Value> {
+        let mut cur = vec![root];
+        for tok in &self.0 {
+            let mut next = Vec::new();
+            for v in cur {
+                match tok {
+                    Tok::Child(sel) => children(v, sel, &mut next),
+                    Tok::Descend(sel) => descend(v, sel, &mut next, 0),
+                }
+                if next.len() >= MAX_SELECTED {
+                    break;
+                }
+            }
+            cur = next;
+        }
+        cur
+    }
+}
+
+fn children<'a>(v: &'a Value, sel: &Sel, out: &mut Vec<&'a Value>) {
+    let room = MAX_SELECTED.saturating_sub(out.len());
+    match (v, sel) {
+        (Value::Object(m), Sel::Key(k)) => out.extend(m.get(k).into_iter().take(room)),
+        (Value::Object(m), Sel::Any) => out.extend(m.values().take(room)),
+        (Value::Array(a), Sel::Index(i)) => out.extend(a.get(*i).into_iter().take(room)),
+        (Value::Array(a), Sel::Any) => out.extend(a.iter().take(room)),
+        _ => {}
+    }
+}
+
+/// Apply `sel` to `v` and every node below it (depth-bounded).
+fn descend<'a>(v: &'a Value, sel: &Sel, out: &mut Vec<&'a Value>, depth: usize) {
+    if depth > 64 || out.len() >= MAX_SELECTED {
+        return;
+    }
+    children(v, sel, out);
+    match v {
+        Value::Object(m) => m.values().for_each(|c| descend(c, sel, out, depth + 1)),
+        Value::Array(a) => a.iter().for_each(|c| descend(c, sel, out, depth + 1)),
+        _ => {}
     }
 }
 
@@ -1563,6 +1627,31 @@ mod tests {
                 Tok::Child(Sel::Any),
             ]
         );
+    }
+
+    #[test]
+    fn selection_is_bounded_while_expanding() {
+        let v = Value::Array(vec![Value::Null; 50_000]);
+        let mut out = Vec::new();
+        descend(&v, &Sel::Any, &mut out, 0);
+        assert!(out.len() <= 10_000, "{}", out.len());
+        let mut out = Vec::new();
+        children(&v, &Sel::Any, &mut out);
+        assert!(out.len() <= 10_000, "{}", out.len());
+    }
+
+    #[test]
+    fn quoted_keys_unescape_and_lists_are_rejected() {
+        assert_eq!(
+            IgnorePath::parse(r#"$["a\"b"]['c\'d']['e\\f']"#).unwrap().0,
+            vec![
+                Tok::Child(Sel::Key("a\"b".into())),
+                Tok::Child(Sel::Key("c'd".into())),
+                Tok::Child(Sel::Key("e\\f".into())),
+            ]
+        );
+        assert!(IgnorePath::parse("$['a','b']").is_err());
+        assert!(IgnorePath::parse(r#"$["a","b"]"#).is_err());
     }
 
     fn resp(path: &str, status: u16, headers: &[(&str, &str)], body: &str) -> StoredResponse {

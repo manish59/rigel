@@ -745,67 +745,6 @@ pub fn spell_shortcuts(text: &str, mac: bool) -> String {
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{spell_shortcuts, split_shortcut};
-
-    #[test]
-    fn plat_matches_this_platform() {
-        let got = super::plat("Find (⇧⌘G)");
-        if cfg!(target_os = "macos") {
-            assert_eq!(got, "Find (⇧⌘G)");
-        } else {
-            assert_eq!(got, "Find (Ctrl+Shift+G)");
-        }
-    }
-
-    #[test]
-    fn windows_and_linux_spell_ctrl_alt_shift() {
-        let w = |t| spell_shortcuts(t, false);
-        assert_eq!(w("Find (⇧⌘G)"), "Find (Ctrl+Shift+G)");
-        assert_eq!(w("Toggle replace (⌥⌘F)"), "Toggle replace (Ctrl+Alt+F)");
-        assert_eq!(w("Beautify (⌥⇧F)"), "Beautify (Alt+Shift+F)");
-        assert_eq!(w("Send request (⌘↵)"), "Send request (Ctrl+Enter)");
-        assert_eq!(w("Press ⌘. to cancel."), "Press Ctrl+. to cancel.");
-        assert_eq!(w("Import…  (Shift+Cmd+I)"), "Import…  (Ctrl+Shift+I)");
-        assert_eq!(w("save it with Cmd+S"), "save it with Ctrl+S");
-        assert_eq!(w("(Cmd+Enter)"), "(Ctrl+Enter)");
-        assert_eq!(w("no shortcut here"), "no shortcut here");
-        for t in ["Zoom in (⌘+)", "New folder (⇧⌘N)", "Open (⌘O)", "x (Cmd+,)"] {
-            let got = w(t);
-            assert!(
-                !got.contains(['⌘', '⇧', '⌥', '⌃']) && !got.contains("Cmd"),
-                "{got}"
-            );
-        }
-    }
-
-    #[test]
-    fn macos_spells_glyphs() {
-        let m = |t| spell_shortcuts(t, true);
-        assert_eq!(m("Find (⇧⌘G)"), "Find (⇧⌘G)");
-        assert_eq!(m("save it with Cmd+S"), "save it with ⌘S");
-        assert_eq!(m("Import…  (Shift+Cmd+I)"), "Import…  (⇧⌘I)");
-    }
-
-    #[test]
-    fn long_windows_shortcuts_still_become_key_chips() {
-        assert_eq!(
-            split_shortcut("Find (Ctrl+Shift+G)"),
-            ("Find", Some("Ctrl+Shift+G"))
-        );
-        assert_eq!(
-            split_shortcut("Toggle (Ctrl+Alt+Shift+F)"),
-            ("Toggle", Some("Ctrl+Alt+Shift+F"))
-        );
-        assert_eq!(split_shortcut("Find (⇧⌘G)"), ("Find", Some("⇧⌘G")));
-        assert_eq!(
-            split_shortcut("A note (not a key)"),
-            ("A note (not a key)", None)
-        );
-    }
-}
-
 /// Key column width of every key/value editor (params, headers, form, env).
 pub const KV_KEY_W: f32 = 220.0;
 /// Widest a value column grows (the row never spans a wide window).
@@ -1029,4 +968,65 @@ pub fn select_trigger(
         .text_color(p.c(p.text))
         .child(div().flex_1().truncate().child(text.to_owned()))
         .child(icon("chevrons-up-down", 14.0, p.c(p.muted)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{spell_shortcuts, split_shortcut};
+
+    #[test]
+    fn plat_matches_this_platform() {
+        let got = super::plat("Find (⇧⌘G)");
+        if cfg!(target_os = "macos") {
+            assert_eq!(got, "Find (⇧⌘G)");
+        } else {
+            assert_eq!(got, "Find (Ctrl+Shift+G)");
+        }
+    }
+
+    #[test]
+    fn windows_and_linux_spell_ctrl_alt_shift() {
+        let w = |t| spell_shortcuts(t, false);
+        assert_eq!(w("Find (⇧⌘G)"), "Find (Ctrl+Shift+G)");
+        assert_eq!(w("Toggle replace (⌥⌘F)"), "Toggle replace (Ctrl+Alt+F)");
+        assert_eq!(w("Beautify (⌥⇧F)"), "Beautify (Alt+Shift+F)");
+        assert_eq!(w("Send request (⌘↵)"), "Send request (Ctrl+Enter)");
+        assert_eq!(w("Press ⌘. to cancel."), "Press Ctrl+. to cancel.");
+        assert_eq!(w("Import…  (Shift+Cmd+I)"), "Import…  (Ctrl+Shift+I)");
+        assert_eq!(w("save it with Cmd+S"), "save it with Ctrl+S");
+        assert_eq!(w("(Cmd+Enter)"), "(Ctrl+Enter)");
+        assert_eq!(w("no shortcut here"), "no shortcut here");
+        for t in ["Zoom in (⌘+)", "New folder (⇧⌘N)", "Open (⌘O)", "x (Cmd+,)"] {
+            let got = w(t);
+            assert!(
+                !got.contains(['⌘', '⇧', '⌥', '⌃']) && !got.contains("Cmd"),
+                "{got}"
+            );
+        }
+    }
+
+    #[test]
+    fn macos_spells_glyphs() {
+        let m = |t| spell_shortcuts(t, true);
+        assert_eq!(m("Find (⇧⌘G)"), "Find (⇧⌘G)");
+        assert_eq!(m("save it with Cmd+S"), "save it with ⌘S");
+        assert_eq!(m("Import…  (Shift+Cmd+I)"), "Import…  (⇧⌘I)");
+    }
+
+    #[test]
+    fn long_windows_shortcuts_still_become_key_chips() {
+        assert_eq!(
+            split_shortcut("Find (Ctrl+Shift+G)"),
+            ("Find", Some("Ctrl+Shift+G"))
+        );
+        assert_eq!(
+            split_shortcut("Toggle (Ctrl+Alt+Shift+F)"),
+            ("Toggle", Some("Ctrl+Alt+Shift+F"))
+        );
+        assert_eq!(split_shortcut("Find (⇧⌘G)"), ("Find", Some("⇧⌘G")));
+        assert_eq!(
+            split_shortcut("A note (not a key)"),
+            ("A note (not a key)", None)
+        );
+    }
 }

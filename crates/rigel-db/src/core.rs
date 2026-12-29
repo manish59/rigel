@@ -216,6 +216,20 @@ pub trait DbConnection: Send + Sync {
         params: &'a [DbValue],
         opts: &'a QueryOptions,
     ) -> BoxFuture<'a, DbResult<Box<dyn RowStream>>>;
+    /// Rows of the *estimated* plan of `sql`, for servers where asking for a plan is a session
+    /// mode rather than a statement (SQL Server). Must never execute `sql`; drivers that cannot
+    /// guarantee that keep this default, which refuses.
+    fn estimated_plan<'a>(
+        &'a self,
+        _sql: &'a str,
+        _opts: &'a QueryOptions,
+    ) -> BoxFuture<'a, DbResult<Vec<Vec<DbValue>>>> {
+        Box::pin(async {
+            Err(DbError::Unsupported(
+                "this driver cannot produce an estimated plan".into(),
+            ))
+        })
+    }
     /// Run a statement and return the number of rows affected.
     fn execute<'a>(&'a self, sql: &'a str, params: &'a [DbValue]) -> BoxFuture<'a, DbResult<u64>>;
     /// Describe databases, schemas, tables, views, columns and indexes.

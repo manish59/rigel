@@ -16,6 +16,7 @@ pub mod baseline;
 pub mod diff;
 pub mod packet;
 pub mod responses;
+pub mod search;
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufWriter, Write};

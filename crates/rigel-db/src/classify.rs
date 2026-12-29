@@ -36,6 +36,15 @@ impl Dialect {
     }
 }
 
+/// The first word of `sql`, upper-cased, read by the classifier's own lexer (so comments
+/// are skipped exactly as it skips them); empty when the first token is not a word.
+pub(crate) fn first_word(sql: &str, dialect: Dialect) -> String {
+    match lex(sql, dialect).as_deref() {
+        Some([Tok::Word(w), ..]) => w.to_ascii_uppercase(),
+        _ => String::new(),
+    }
+}
+
 /// Result of classifying a statement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SqlClass {

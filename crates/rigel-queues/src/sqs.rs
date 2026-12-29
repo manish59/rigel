@@ -112,6 +112,17 @@ impl SqsClient {
 
     /// SendMessage; returns the message id.
     pub async fn send(&self, queue_url: &str, m: &SqsSend) -> Result<String> {
+        self.send_with(queue_url, m, Map::new(), None).await
+    }
+
+    /// [`SqsClient::send`] with already-typed message attributes and an X-Ray trace header.
+    pub(crate) async fn send_with(
+        &self,
+        queue_url: &str,
+        m: &SqsSend,
+        mut attributes: Map<String, Value>,
+        trace_header: Option<&str>,
+    ) -> Result<String> {
         let mut b = json!({"QueueUrl": queue_url, "MessageBody": m.body});
         if let Some(d) = m.delay_seconds {
             b["DelaySeconds"] = d.into();
@@ -122,12 +133,15 @@ impl SqsClient {
         if let Some(d) = &m.dedup_id {
             b["MessageDeduplicationId"] = d.clone().into();
         }
-        if !m.attributes.is_empty() {
-            let mut a = Map::new();
-            for (k, v) in &m.attributes {
-                a.insert(k.clone(), json!({"DataType": "String", "StringValue": v}));
-            }
-            b["MessageAttributes"] = Value::Object(a);
+        for (k, v) in &m.attributes {
+            attributes.insert(k.clone(), json!({"DataType": "String", "StringValue": v}));
+        }
+        if !attributes.is_empty() {
+            b["MessageAttributes"] = Value::Object(attributes);
+        }
+        if let Some(t) = trace_header {
+            b["MessageSystemAttributes"] =
+                json!({"AWSTraceHeader": {"DataType": "String", "StringValue": t}});
         }
         let r = self.call("SendMessage", b).await?;
         Ok(r["MessageId"].as_str().unwrap_or_default().to_owned())
@@ -173,6 +187,7 @@ impl SqsClient {
                 .map(str::to_owned);
             if let Some(attrs) = m["MessageAttributes"].as_object() {
                 for (k, v) in attrs {
+                    msg.typed_attributes.push((k.clone(), v.clone()));
                     if let Some(s) = v["StringValue"].as_str() {
                         msg.headers.push((k.clone(), s.to_owned()));
                     }
