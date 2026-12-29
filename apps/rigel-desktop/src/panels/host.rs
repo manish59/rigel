@@ -105,6 +105,8 @@ pub enum Tool {
     Services,
     /// Requirements and their traceability to tests (sheet).
     Requirements,
+    /// Kubernetes: profiles, pods, logs, commands and port forwards (sheet).
+    Kubernetes,
 }
 
 impl Tool {
@@ -139,6 +141,7 @@ impl Tool {
             Tool::ConnEdit => "Connection",
             Tool::Services => "Test services",
             Tool::Requirements => "Requirements",
+            Tool::Kubernetes => "Kubernetes",
         }
     }
 
@@ -184,6 +187,7 @@ impl Tool {
             Tool::ConnEdit => (760.0, Some(0.8)),
             Tool::Services => (1040.0, Some(0.88)),
             Tool::Requirements => (1120.0, Some(0.86)),
+            Tool::Kubernetes => (1180.0, Some(0.9)),
         }
     }
 }
@@ -233,6 +237,9 @@ pub struct Tools {
     pub services: Entity<super::services::ServicesView>,
     /// Network checks.
     pub netcheck: Entity<NetCheckView>,
+    /// Kubernetes window; lives for the whole session so port forwards keep running.
+    pub kube: Entity<super::kube::KubeView>,
+    _kube_sub: Subscription,
     /// Version control window; kept for the session so a half-written review survives closing.
     pub vcs: Entity<super::vcs::VcsView>,
     _proxy_sub: Subscription,
@@ -352,6 +359,9 @@ impl Tools {
             cx.new(|cx| super::services::ServicesView::new(i, m, window, cx))
         };
         let requirements = cx.new(|_| super::requirements::RequirementsView::new());
+        let kube = cx.new(|cx| super::kube::KubeView::new(window, cx));
+        // The status bar counts the running port forwards.
+        let _kube_sub = cx.observe(&kube, |_, _, cx| cx.notify());
         let _requirements_sub = cx.subscribe_in(
             &requirements,
             window,
@@ -373,6 +383,8 @@ impl Tools {
             _requirements_sub,
             services,
             netcheck: cx.new(|cx| NetCheckView::new(window, cx)),
+            kube,
+            _kube_sub,
             vcs: cx.new(|cx| super::vcs::VcsView::new(window, cx)),
             proxy,
             _proxy_sub: proxy_sub,
@@ -442,6 +454,9 @@ impl AppView {
 
     /// Close the open tool window. True if one was open (Escape handling).
     pub fn close_tool(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.tools.open == Some(Tool::Kubernetes) {
+            self.tools.kube.update(cx, |v, cx| v.closed(cx));
+        }
         let was = self.tools.open.take().is_some() | self.tools.protocols.picker.take().is_some();
         self.tools.runner = None;
         self.tools.history_view = None;
@@ -504,6 +519,10 @@ impl AppView {
             Tool::Load => self.open_load(None, window, cx),
             Tool::Codegen => self.open_codegen(window, cx),
             Tool::Inbox => self.tools.open = Some(Tool::Inbox),
+            Tool::Kubernetes => {
+                self.tools.kube.update(cx, |v, cx| v.opened(cx));
+                self.tools.open = Some(Tool::Kubernetes);
+            }
             Tool::Mock => {
                 let root = self.ws.as_ref().map(|w| w.root.clone());
                 self.tools.mock.update(cx, |m, cx| m.set_context(root, cx));
@@ -1474,6 +1493,7 @@ impl AppView {
             Tool::Requirements => self.tools.requirements.clone().into_any_element(),
             Tool::Proxy => self.tools.proxy.clone().into_any_element(),
             Tool::NetCheck => self.tools.netcheck.clone().into_any_element(),
+            Tool::Kubernetes => self.tools.kube.clone().into_any_element(),
             Tool::Vcs => self.tools.vcs.clone().into_any_element(),
             Tool::Examples => self.tools.examples.clone()?.into_any_element(),
             Tool::Settings => self.tools.coll_settings.clone()?.into_any_element(),
@@ -1531,6 +1551,7 @@ impl AppView {
                         Tool::ConnEdit => "link",
                         Tool::Services => "cloud",
                         Tool::Requirements => "list-checks",
+                        Tool::Kubernetes => "cloud",
                         _ => "panel-top",
                     },
                     16.0,

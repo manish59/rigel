@@ -127,6 +127,11 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.toggle_tool(Tool::Inbox, w, cx),
     },
     Cmd {
+        title: "Kubernetes: pods, logs and port forwards",
+        keys: "",
+        run: |a, w, cx| a.toggle_tool(Tool::Kubernetes, w, cx),
+    },
+    Cmd {
         title: "Mock: open servers",
         keys: "secondary-alt-S",
         run: |a, w, cx| a.toggle_tool(Tool::Mock, w, cx),

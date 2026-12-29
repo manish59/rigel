@@ -404,6 +404,14 @@ features = [
   { id = "ent.deploy", area = "Enterprise", name = "Docker Compose, Kubernetes manifests and Helm chart", status = "todo" },
   { id = "ent.airgap", area = "Enterprise", name = "Air-gapped installs: offline bundles, private registries, manual update packages, integrity verification, offline docs", status = "todo" },
   { id = "ent.diagnostics", area = "Enterprise", name = "System health, usage metrics, version management, diagnostic bundles", status = "todo" },
+
+  # ---- Kubernetes (ADR 0050)
+  { id = "k8s.profiles", area = "Kubernetes", name = "Kubeconfig profiles outside the project (encrypted copy or linked path), context and namespace selection, consent for credential programs", status = "done", verify = ["unit","mock"], task = "kubernetes" },
+  { id = "k8s.browse", area = "Kubernetes", name = "Contexts, namespaces, pods, describe, events, deployments, services (CLI, --json)", status = "done", verify = ["unit","mock"], task = "kubernetes" },
+  { id = "k8s.logs", area = "Kubernetes", name = "Pod and selector logs: follow, since, tail, previous, grep with context", status = "done", verify = ["unit","mock"], task = "kubernetes" },
+  { id = "k8s.exec", area = "Kubernetes", name = "exec with exit code, interactive shell, port-forward to 127.0.0.1 (off unless the profile allows)", status = "done", verify = ["unit","mock"], task = "kubernetes" },
+  { id = "k8s.changes", area = "Kubernetes", name = "Rollout restart, scale, delete pod (off unless the profile allows, confirmed)", status = "done", verify = ["mock"], task = "kubernetes" },
+  { id = "k8s.desktop", area = "Kubernetes", name = "Kubernetes window in the desktop app: profiles with program consent and exec/write switches, context and namespace, pods, details, logs, commands, port forwards, deployments, services, events (no built-in terminal: copies the rigel k8s shell command). Tested against a fake API server; not yet looked at on screen or used against a real cluster", status = "partial", verify = ["unit","mock"], task = "kubernetes" },
 ]
 
 # ---------------------------------------------------------------- build tasks
@@ -759,3 +767,7 @@ note = "docs/tasks/smtp-send.md: SMTP client (rigel-messaging), smtp connection 
 [tasks.compose-import]
 model = "sonnet-5.5"
 note = "docs/tasks/compose-import.md: import connections from a Docker Compose file (conn.import-compose, ADR 0042; sidebar Import entry, SMTP catchers as smtp connections)"
+
+[tasks.kubernetes]
+model = "sonnet-5.5"
+note = "docs/tasks/kubernetes.md: rigel-k8s library and rigel k8s CLI (ADR 0050); built with Sonnet 5.6, listed as 5.5 for the price table"

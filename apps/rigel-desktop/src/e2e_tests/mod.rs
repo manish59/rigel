@@ -16,6 +16,7 @@ mod http;
 mod import_curl;
 mod import_export;
 mod integrations_layout;
+mod kube;
 mod oauth;
 mod open_folder;
 mod projects;

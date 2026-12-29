@@ -11,6 +11,7 @@ mod cmd_export;
 mod cmd_git;
 mod cmd_grpc;
 mod cmd_har;
+mod cmd_k8s;
 mod cmd_kafka;
 mod cmd_load;
 mod cmd_mcp;
@@ -123,6 +124,8 @@ enum Command {
     Push(vcs::PushArgs),
     /// gRPC client: list, describe and call methods (reflection or .proto).
     Grpc(cmd_grpc::GrpcArgs),
+    /// Kubernetes: profiles, pods, logs, exec, shell, port-forward.
+    K8s(cmd_k8s::K8sArgs),
     /// List your GitHub repositories.
     Repos(vcs::ReposArgs),
     /// Connect to a WebSocket (also Socket.IO and GraphQL subscriptions).
@@ -1610,6 +1613,7 @@ async fn main() -> ExitCode {
         Command::Pull(a) => vcs::pull(a).await,
         Command::Status(a) => vcs::status(a).await.map(|()| true),
         Command::Push(a) => vcs::push(a).await.map(|()| true),
+        Command::K8s(a) => return cmd_k8s::run(a, json).await,
         Command::Repos(a) => vcs::repos(a).await.map(|()| true),
         Command::Grpc(a) => cmd_grpc::run(a).await,
         Command::Ws(a) => cmd_ws::ws(a).await,
@@ -1677,6 +1681,7 @@ fn command_name(c: &Command) -> &'static str {
         Command::Push(_) => "push",
         Command::Grpc(_) => "grpc",
         Command::Repos(_) => "repos",
+        Command::K8s(_) => "k8s",
         Command::Ws(_) => "ws",
         Command::Sse(_) => "sse",
         Command::Codegen(_) => "codegen",

@@ -51,6 +51,8 @@ rigel-plugin.workspace = true
 rigel-update.workspace = true
 toml.workspace = true
 rigel-secrets.workspace = true
+rigel-k8s.workspace = true
+crossterm.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 tokio = { workspace = true, features = ["signal"] }
