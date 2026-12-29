@@ -57,8 +57,11 @@ impl LocalProgram {
 /// A kubeconfig context, for listing.
 #[derive(Debug, Clone, Serialize)]
 pub struct ContextInfo {
-    /// Context name.
+    /// Context name, cleaned for display.
     pub name: String,
+    /// Context name exactly as the file has it, for selecting it. Never display it.
+    #[serde(skip)]
+    pub raw_name: String,
     /// Cluster name.
     pub cluster: String,
     /// Server URL without any user name or password.
@@ -140,6 +143,7 @@ impl Source {
                 let info = cluster_of(&self.config, cluster);
                 ContextInfo {
                     name: clean(&named.name),
+                    raw_name: named.name.clone(),
                     cluster: clean(cluster),
                     server: safe_server(info.and_then(|c| c.server.as_deref())),
                     user: clean(ctx.and_then(|c| c.user.as_deref()).unwrap_or_default()),

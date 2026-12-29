@@ -1547,7 +1547,7 @@ impl KubeView {
         let contexts: Vec<(String, String)> = if what == Picker::Context {
             self.contexts
                 .iter()
-                .map(|c| (c.name.clone(), c.server.clone()))
+                .map(|c| (c.raw_name.clone(), c.server.clone()))
                 .collect()
         } else {
             Vec::new()
@@ -1575,7 +1575,7 @@ impl KubeView {
                                         v.choose(what, value.clone(), cx)
                                     }),
                                 )
-                                .child(td(name, None, p.c(p.text)).truncate())
+                                .child(td(clean(&name), None, p.c(p.text)).truncate())
                                 .children(
                                     server.map(|s2| td(s2, Some(260.), p.c(p.faint)).truncate()),
                                 ),

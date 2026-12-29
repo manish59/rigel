@@ -743,7 +743,6 @@ impl AppView {
         .into_any_element()
     }
 
-    /// Render the status bar.
     /// Running Kubernetes port forwards, visible while their window is closed.
     fn forward_indicator(
         &self,
@@ -774,6 +773,7 @@ impl AppView {
         })
     }
 
+    /// Render the status bar.
     pub fn render_statusbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
         let (env, branch, count, project) = match &self.ws {

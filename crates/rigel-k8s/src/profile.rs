@@ -395,7 +395,16 @@ impl ProfileStore {
         if let Some(ns) = namespace {
             crate::resources::check_resource_name("namespace", ns)?;
         }
+        // A namespace chosen without a context belongs to the context in use now: keep both,
+        // so it never follows the file to another cluster.
+        let pinned = match (context, namespace) {
+            (None, Some(_)) => self.source(name)?.default_context(),
+            _ => None,
+        };
         self.change(name, |e| {
+            if e.context.is_none() {
+                e.context = pinned;
+            }
             if let Some(c) = context {
                 e.context = Some(c.to_owned());
                 e.namespace = None;
@@ -586,6 +595,7 @@ mod tests {
                 .is_err()
         );
         store.select("l", None, Some("shop")).unwrap();
+        assert_eq!(store.list().unwrap()[0].context.as_deref(), Some("a"));
         assert!(store.select("l", Some("nope"), None).is_err());
         assert!(store.select("l", None, Some("../x")).is_err());
         store.select("l", Some("b"), None).unwrap();

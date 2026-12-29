@@ -376,8 +376,8 @@ async fn load_profile(
     // A program counts as approved only when the library says so for some context.
     let mut approved = Vec::new();
     for c in &contexts {
-        let waiting = source.untrusted_programs(&c.name);
-        for p in source.programs_for(&c.name) {
+        let waiting = source.untrusted_programs(&c.raw_name);
+        for p in source.programs_for(&c.raw_name) {
             if !waiting.iter().any(|w| w.fingerprint == p.fingerprint) {
                 approved.push(p.fingerprint);
             }
@@ -1108,7 +1108,7 @@ impl KubeView {
         let typed = self.inputs.pick.read(cx).value().trim().to_lowercase();
         let all: Vec<&String> = match what {
             Picker::Profile => self.profiles.iter().map(|p| &p.name).collect(),
-            Picker::Context => self.contexts.iter().map(|c| &c.name).collect(),
+            Picker::Context => self.contexts.iter().map(|c| &c.raw_name).collect(),
             Picker::Namespace => self.namespaces.iter().collect(),
         };
         all.into_iter()
