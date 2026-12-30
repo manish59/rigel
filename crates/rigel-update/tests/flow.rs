@@ -294,6 +294,11 @@ async fn download_verifies_hash_and_size() {
     ));
     assert!(!dest.exists(), "a bad download is not kept");
     assert!(!dir.path().join("rigel.tar.gz.part").exists());
+    assert_eq!(
+        p.stage(),
+        rigel_update::download::Stage::Verifying,
+        "a full download moves on to verifying"
+    );
 
     // Too long: stopped at the declared size.
     let mut long = body.clone();

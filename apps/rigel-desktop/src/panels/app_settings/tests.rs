@@ -133,6 +133,8 @@ async fn updates_section_renders_every_state_and_honors_locks(cx: &mut TestAppCo
         "checking",
         "available",
         "downloading",
+        "verifying",
+        "preparing",
         "ready",
         "error",
         "managed",

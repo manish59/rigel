@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use rigel_update::apply::Staged;
-use rigel_update::download::Progress;
+use rigel_update::download::{Progress, Stage};
 use rigel_update::install::InstallKind;
 use rigel_update::policy::{self, Managed, ManagedUpdates};
 use rigel_update::{Asset, AssetKind, Channel, PackageManager, Release, Version};
@@ -53,6 +53,20 @@ pub fn apply(u: &mut Updater, state: &str) {
             let p = Arc::new(Progress::default());
             p.total.store(r.asset.size, Ordering::Relaxed);
             p.done.store(r.asset.size * 42 / 100, Ordering::Relaxed);
+            Phase::Downloading {
+                release: r,
+                progress: p,
+            }
+        }
+        "verifying" | "preparing" => {
+            let p = Arc::new(Progress::default());
+            p.total.store(r.asset.size, Ordering::Relaxed);
+            p.done.store(r.asset.size, Ordering::Relaxed);
+            p.set_stage(if state == "verifying" {
+                Stage::Verifying
+            } else {
+                Stage::Preparing
+            });
             Phase::Downloading {
                 release: r,
                 progress: p,

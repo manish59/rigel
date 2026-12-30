@@ -12,6 +12,8 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 - `rigel kafka` and the desktop Kafka panel try every address `localhost` resolves to, and
   connection errors name the addresses that failed.
+- Desktop updates no longer look stuck at 100%: verifying and preparing the download are shown
+  as their own steps. On Windows the ready screen says to reopen Rigel after the installer.
 
 ## [1.0.0-rc.2] - 2026-12-29
 

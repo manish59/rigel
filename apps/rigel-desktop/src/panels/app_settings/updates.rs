@@ -2,7 +2,13 @@
 //! automation preferences, the managed-by-organization banner and package-manager help.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, ClipboardItem, Context, FontWeight, SharedString, div, relative};
+use std::time::Duration;
+
+use gpui::{
+    Animation, AnimationExt as _, AnyElement, ClipboardItem, Context, FontWeight, SharedString,
+    div, relative,
+};
+use rigel_update::download::Stage;
 use rigel_update::install::InstallKind;
 use rigel_update::{Channel, platform};
 
@@ -77,6 +83,30 @@ fn progress_bar(frac: f32, p: Palette) -> AnyElement {
                 .w(relative(frac.clamp(0.0, 1.0)))
                 .rounded(s(3.))
                 .bg(p.c(p.accent)),
+        )
+        .into_any_element()
+}
+
+/// A bar with a sliding segment, for steps that report no percentage.
+fn busy_bar(p: Palette) -> AnyElement {
+    div()
+        .w_full()
+        .h(s(6.))
+        .rounded(s(3.))
+        .bg(p.c(p.raised))
+        .overflow_hidden()
+        .child(
+            div()
+                .relative()
+                .h_full()
+                .w(relative(0.3))
+                .rounded(s(3.))
+                .bg(p.c(p.accent))
+                .with_animation(
+                    "upd-busy",
+                    Animation::new(Duration::from_millis(1200)).repeat(),
+                    |bar, t| bar.left(relative(t * 1.3 - 0.3)),
+                ),
         )
         .into_any_element()
 }
@@ -371,6 +401,29 @@ impl AppSettingsView {
                         None,
                     )
                 }
+                Phase::Downloading { release, progress }
+                    if progress.stage() != Stage::Downloading =>
+                {
+                    let (head, line) = if progress.stage() == Stage::Verifying {
+                        (
+                            format!("Verifying Rigel {}…", release.version),
+                            "Download complete. Checking it against the signed SHA-256.",
+                        )
+                    } else {
+                        (
+                            format!("Preparing Rigel {} for install…", release.version),
+                            "Unpacking the update. This can take a minute; keep Rigel open.",
+                        )
+                    };
+                    (
+                        "loader-circle",
+                        p.c(p.accent),
+                        head,
+                        line.into(),
+                        None,
+                        Some(div().mt(s(14.)).child(busy_bar(p)).into_any_element()),
+                    )
+                }
                 Phase::Downloading { release, progress } => {
                     let frac = progress.fraction();
                     let done = progress.done.load(std::sync::atomic::Ordering::Relaxed);
@@ -413,6 +466,10 @@ impl AppSettingsView {
                             format!(
                                 "Verified. Rigel cannot replace itself here ({reason}); open the installer to finish."
                             )
+                        }
+                        rigel_update::apply::Staged::Msi { .. } => {
+                            "Verified and ready. Rigel closes and the Windows installer finishes the update; open Rigel again when it is done."
+                                .into()
                         }
                         _ => {
                             "Verified and ready. Rigel restarts to finish; your tabs are restored."

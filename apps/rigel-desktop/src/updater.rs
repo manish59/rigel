@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gpui::{Context, EventEmitter, Task};
 use rigel_update::apply::{self, Staged};
 use rigel_update::check::{self, CheckConfig, Proxy, Verdict};
-use rigel_update::download::{self, Progress};
+use rigel_update::download::{self, Progress, Stage};
 use rigel_update::install::{self, InstallKind};
 use rigel_update::policy::{self, Effective, Managed, UserSettings};
 use rigel_update::{Channel, Product, Release, UpdateError, Version};
@@ -290,7 +290,13 @@ impl Updater {
             Phase::Available(r) => Some(("available", format!("Update available: {}", r.version))),
             Phase::Downloading { progress, .. } => Some((
                 "downloading",
-                format!("Downloading update {:.0}%", progress.fraction() * 100.0),
+                match progress.stage() {
+                    Stage::Downloading => {
+                        format!("Downloading update {:.0}%", progress.fraction() * 100.0)
+                    }
+                    Stage::Verifying => "Verifying update…".into(),
+                    Stage::Preparing => "Preparing update…".into(),
+                },
             )),
             _ => None,
         }
@@ -398,6 +404,7 @@ impl Updater {
             let http = check::client(&px, &ua, None)?;
             let file = download::download(&http, &rel.asset, &dest, &p2).await?;
             let asset = rel.asset.kind;
+            p2.set_stage(Stage::Preparing);
             tokio::task::spawn_blocking(move || {
                 apply::stage(&kind, Product::Desktop, &file, asset, &dir)
             })

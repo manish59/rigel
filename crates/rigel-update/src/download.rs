@@ -2,7 +2,7 @@
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt as _;
@@ -11,6 +11,18 @@ use url::Url;
 use crate::UpdateError;
 use crate::check::{Release, secure_url};
 use crate::manifest::Asset;
+
+/// What is happening to an update. Only [`Stage::Downloading`] moves the byte count and
+/// can be cancelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// Receiving bytes.
+    Downloading,
+    /// Checking the size and SHA-256.
+    Verifying,
+    /// Unpacking the verified file next to the installed one.
+    Preparing,
+}
 
 /// Shared progress and cancel flag for a download.
 #[derive(Debug, Default)]
@@ -21,9 +33,24 @@ pub struct Progress {
     pub total: AtomicU64,
     /// Set to stop; the partial file is kept for resuming.
     pub cancel: AtomicBool,
+    stage: AtomicU8,
 }
 
 impl Progress {
+    /// The current step.
+    pub fn stage(&self) -> Stage {
+        match self.stage.load(Ordering::Relaxed) {
+            1 => Stage::Verifying,
+            2 => Stage::Preparing,
+            _ => Stage::Downloading,
+        }
+    }
+
+    /// Move to `stage`, for whoever is showing progress.
+    pub fn set_stage(&self, stage: Stage) {
+        self.stage.store(stage as u8, Ordering::Relaxed);
+    }
+
     /// Fraction done, 0.0..=1.0.
     pub fn fraction(&self) -> f32 {
         let t = self.total.load(Ordering::Relaxed);
@@ -118,11 +145,13 @@ pub async fn download(
     }
     // A finished, verified file from an earlier run.
     if tokio::fs::try_exists(dest).await.unwrap_or(false) {
+        progress.set_stage(Stage::Verifying);
         if verify_async(dest.to_owned(), asset.clone()).await.is_ok() {
             progress.done.store(asset.size, Ordering::Relaxed);
             return Ok(dest.to_owned());
         }
         let _ = tokio::fs::remove_file(dest).await;
+        progress.set_stage(Stage::Downloading);
     }
     let part = part_path(dest);
     let mut have = match tokio::fs::metadata(&part).await {
@@ -189,6 +218,7 @@ pub async fn download(
             asset.size
         )));
     }
+    progress.set_stage(Stage::Verifying);
     if let Err(e) = verify_async(part.clone(), asset.clone()).await {
         let _ = tokio::fs::remove_file(&part).await;
         return Err(e);
