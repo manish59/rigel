@@ -339,7 +339,9 @@ pub async fn run(args: KafkaArgs) -> Result<bool> {
         for w in profile.warnings() {
             eprintln!("warning: {w}");
         }
-        let client = KafkaClient::with_trust(&profile, trust_from(&args.conn))?;
+        let client = KafkaClient::with_trust(&profile, trust_from(&args.conn))?
+            .settle_localhost()
+            .await?;
         let KafkaCommand::Consume(a) = args.command else {
             unreachable!("checked above")
         };
@@ -353,7 +355,9 @@ async fn run_admin(args: KafkaArgs) -> Result<()> {
     for w in profile.warnings() {
         eprintln!("warning: {w}");
     }
-    let client = KafkaClient::with_trust(&profile, trust_from(&args.conn))?;
+    let client = KafkaClient::with_trust(&profile, trust_from(&args.conn))?
+        .settle_localhost()
+        .await?;
     match args.command {
         KafkaCommand::Topics => print_json(&client.cluster().await?),
         KafkaCommand::Describe { topic } => print_json(&client.describe_topic(&topic).await?),

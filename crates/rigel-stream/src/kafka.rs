@@ -380,7 +380,7 @@ impl KafkaClient {
         })
         .await
         .context("blocking task panicked")?
-        .map_err(|e| ctx.explain(e))
+        .map_err(|e| self.with_diagnostic(ctx.explain(e)))
     }
 
     /// Brokers and topics.
@@ -745,7 +745,7 @@ impl KafkaClient {
         })
         .await
         .context("consume task panicked")?
-        .map_err(|e| ctx.explain(e))
+        .map_err(|e| self.with_diagnostic(ctx.explain(e)))
     }
 
     /// Produces several specs through one producer connection; one summary per spec.
@@ -1660,6 +1660,39 @@ mod tests {
         let (_cluster, client) = mock(1, &[]).await;
         let e = client.group_lag("g", &["typo".into()]).await.unwrap_err();
         assert!(format!("{e:#}").contains("topic typo not found"), "{e:#}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn listing_and_consume_failures_carry_the_diagnostic() {
+        let mut c = KafkaClient::new(&KafkaProfile {
+            brokers: "127.0.0.1:1".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        c.diagnostic = Some("could not reach localhost:1".into());
+        let spec = ConsumeSpec {
+            destination: "t".into(),
+            start: StartPosition::Earliest,
+            partitions: None,
+            stop_at_end: false,
+            max_duration: Some(Duration::from_secs(1)),
+            group: None,
+            commit: false,
+        };
+        let errors = [
+            c.cluster().await.map(drop).unwrap_err(),
+            c.groups().await.map(drop).unwrap_err(),
+            c.consume(spec, Box::new(|_| Flow::Continue))
+                .await
+                .map(drop)
+                .unwrap_err(),
+        ];
+        for e in errors {
+            assert!(
+                format!("{e:#}").contains("could not reach localhost:1"),
+                "{e:#}"
+            );
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

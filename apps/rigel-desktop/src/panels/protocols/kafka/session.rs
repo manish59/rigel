@@ -41,7 +41,11 @@ pub async fn client(
         allow_token_command: trusted,
         allow_insecure_properties: false,
     };
-    KafkaClient::with_trust(&profile, trust)
+    let client = KafkaClient::with_trust(&profile, trust).map_err(|e| format!("{e:#}"))?;
+    // `localhost` is tried on every address it resolves to, and a failure names them.
+    client
+        .settle_localhost()
+        .await
         .map(Arc::new)
         .map_err(|e| format!("{e:#}"))
 }
