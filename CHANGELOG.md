@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Code generation targets for Python `httpx` (`python-httpx`) and Elixir `Req` (`elixir-req`).
+
+### Fixed
+- `rigel kafka` and the desktop Kafka panel try every address `localhost` resolves to, and
+  connection errors name the addresses that failed.
+
 ## [1.0.0-rc.2] - 2026-12-29
 
 ### Added
