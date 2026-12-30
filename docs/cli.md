@@ -519,3 +519,33 @@ the spec's first server). Kinds (`--kinds a,b`): `positive` (documented 2xx plus
 expects a 4xx) and `auth-missing` (expects 401/403). `--tag` limits operations, `--dry-run`
 lists the files. The negative cases break the request contract on purpose, so run them
 without `--contract`.
+
+## Kubernetes: `rigel k8s`
+
+A profile is a kubeconfig kept outside your project, either as an encrypted copy or, with
+`--link`, as a path. Profiles start read-only, with exec off.
+
+```sh
+rigel k8s profile add dev --file ~/dev-kubeconfig.yaml
+rigel k8s contexts
+rigel k8s use -n shop                       # remember a namespace for the profile
+rigel k8s pods                              # also: namespaces, deployments, services, events
+rigel k8s describe web-1
+rigel k8s logs web-1 --tail 100 --follow
+rigel k8s logs -l app=web --grep ERROR -C 2 # every matching pod
+rigel k8s profile set dev --allow-exec true
+rigel k8s exec web-1 -- ls /                # exits with the command's exit code
+rigel k8s shell web-1                       # type ~. after Enter to disconnect
+rigel k8s port-forward web-1 8080:80        # 127.0.0.1 only
+rigel k8s profile set dev --allow-write true
+rigel k8s rollout restart web               # also: scale web --replicas 2, delete pod web-1
+```
+
+- `--profile <name>` picks a profile; without it, `RIGEL_K8S_PROFILE`, else your only one.
+- `--kubeconfig <file>` uses a file without a profile and is always read-only.
+- `--kube-context` and `-n` apply to one command. (`--context` is grep context in `logs`.)
+- Exec, shell and port-forward need `--allow-exec`; restart, scale and delete need
+  `--allow-write` and ask before acting (`--yes` skips the question).
+- A kubeconfig that runs a program to sign in (EKS, GKE, AKS) shows the command and asks first,
+  and again if it changes (`rigel k8s profile trust <name>`).
+- MCP agents have no Kubernetes access.

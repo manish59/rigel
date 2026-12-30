@@ -4,6 +4,7 @@
 //! (`{{var}}`, `<token>`, `xxxx`, `example`) and low-entropy strings are ignored so the
 //! scanner stays quiet enough to run as a CI gate and as an upload check.
 
+use std::borrow::Cow;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -359,9 +360,43 @@ fn redact_match(whole: &str, secret: &str, min_entropy: f64) -> String {
     }
 }
 
+/// `text` with PEM private key blocks removed whole (the shared rules only
+/// catch their first line); a block cut off before its end goes to the end.
+fn strip_private_keys(text: &str) -> Cow<'_, str> {
+    const BEGIN: &str = "-----BEGIN ";
+    const END: &str = "-----END ";
+    let mut out = String::new();
+    let mut rest = text;
+    let mut from = 0;
+    while let Some(at) = rest[from..].find(BEGIN).map(|i| from + i) {
+        let label = &rest[at + BEGIN.len()..];
+        let is_key = label
+            .find("-----")
+            .is_some_and(|n| label[..n].contains("PRIVATE KEY"));
+        if !is_key {
+            from = at + BEGIN.len();
+            continue;
+        }
+        out.push_str(&rest[..at]);
+        out.push_str("[REDACTED]");
+        let after = rest[at..].find(END).and_then(|e| {
+            let tail = at + e + END.len();
+            rest[tail..].find("-----").map(|d| tail + d + 5)
+        });
+        rest = after.map_or("", |i| &rest[i..]);
+        from = 0;
+    }
+    if out.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
 /// Replace every detected secret in `text` with `[REDACTED]` (for logs, audit and exports).
 pub fn redact_text(text: &str) -> String {
-    let mut s = text.to_string();
+    // First, while the BEGIN line that marks a key block is still there.
+    let mut s = strip_private_keys(text).into_owned();
     for r in rules() {
         s =
             r.re.replace_all(&s, |c: &regex::Captures| {
@@ -775,6 +810,20 @@ mod mask_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redaction_removes_whole_private_key_blocks() {
+        let label = ["PRIVATE", "KEY"].join(" ");
+        let pem = format!("-----BEGIN {label}-----\nMIIEpQIBAAKCAQEA7\n-----END {label}-----");
+        let escaped = serde_json::json!({ "a": pem, "b": "kept" }).to_string();
+        for text in [format!("before\n{pem}\nkept"), escaped] {
+            let out = redact_text(&text);
+            assert!(!out.contains("MIIE"), "{out}");
+            assert!(out.contains("kept"), "{out}");
+        }
+        // Cut off before its end: everything after the BEGIN line goes.
+        assert!(!redact_text(&pem[..45]).contains("MIIE"));
+    }
 
     // Built at runtime so this source file does not itself trip secret scanners.
     fn aws() -> String {

@@ -8,7 +8,6 @@
 //! says nothing about them. The search is bounded by runs scanned, hits
 //! returned, bytes of body examined and bytes decompressed.
 
-use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -225,44 +224,10 @@ pub fn search_responses(root: &Path, q: &SearchQuery) -> Result<SearchResult, St
     Ok(out)
 }
 
-/// `text` with PEM private key blocks removed whole (the shared rules only
-/// catch their first line); a block cut off before its end goes to the end.
-fn strip_private_keys(text: &str) -> Cow<'_, str> {
-    const BEGIN: &str = "-----BEGIN ";
-    const END: &str = "-----END ";
-    let mut out = String::new();
-    let mut rest = text;
-    let mut from = 0;
-    while let Some(at) = rest[from..].find(BEGIN).map(|i| from + i) {
-        let label = &rest[at + BEGIN.len()..];
-        let is_key = label
-            .find("-----")
-            .is_some_and(|n| label[..n].contains("PRIVATE KEY"));
-        if !is_key {
-            from = at + BEGIN.len();
-            continue;
-        }
-        out.push_str(&rest[..at]);
-        out.push_str("[REDACTED]");
-        let after = rest[at..].find(END).and_then(|e| {
-            let tail = at + e + END.len();
-            rest[tail..].find("-----").map(|d| tail + d + 5)
-        });
-        rest = after.map_or("", |i| &rest[i..]);
-        from = 0;
-    }
-    if out.is_empty() {
-        return Cow::Borrowed(text);
-    }
-    out.push_str(rest);
-    Cow::Owned(out)
-}
-
 /// Every secret and credential in `text` masked. Always applied to a whole
 /// value, before it is searched or clipped.
 fn mask_all(text: &str, secrets: &[String]) -> String {
-    let text = strip_private_keys(text);
-    rigel_secretscan::mask_credentials(&mask_text(&text, secrets), "***")
+    rigel_secretscan::mask_credentials(&mask_text(text, secrets), "***")
 }
 
 /// Mask a parsed body value by value, keeping its shape. A scalar is judged
@@ -329,7 +294,7 @@ fn match_response(
             .iter()
             .filter(|(k, _)| k.eq_ignore_ascii_case(name))
         {
-            let masked = mask_header(k, &strip_private_keys(v), &q.secrets);
+            let masked = mask_header(k, v, &q.secrets);
             let masked = rigel_secretscan::mask_credentials(&masked, "***");
             let at = match &q.header_contains {
                 Some(sub) => match find(&masked, sub, q.ignore_case) {
