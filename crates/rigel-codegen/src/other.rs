@@ -213,6 +213,73 @@ pub(crate) fn php_guzzle(n: &Norm, o: &CodegenOptions) -> String {
     out
 }
 
+/// Elixir string literal; `#{` would interpolate, so it is escaped.
+fn ex(v: &str) -> String {
+    dq(v, Ctl::U4, false).replace("#{", "\\#{")
+}
+
+/// Elixir with `Req`.
+pub(crate) fn elixir_req(n: &Norm, o: &CodegenOptions) -> String {
+    let i1 = o.ind(1);
+    let i2 = o.ind(2);
+    let mut out = String::from("Mix.install([:req])\n\n");
+    let method = match n.method.as_str() {
+        m @ ("GET" | "POST" | "PUT" | "DELETE" | "PATCH" | "HEAD" | "OPTIONS") => {
+            format!(":{}", m.to_lowercase())
+        }
+        m => ex(m),
+    };
+    let mut opts = vec![format!("method: {method}"), format!("url: {}", ex(&n.url))];
+    if !n.headers.is_empty() {
+        let items: Vec<String> = n
+            .headers
+            .iter()
+            .map(|(k, v)| format!("{i2}{{{}, {}}}", ex(k), ex(v)))
+            .collect();
+        opts.push(format!("headers: [\n{}\n{i1}]", items.join(",\n")));
+    }
+    match &n.body {
+        NBody::None => {}
+        NBody::Text(t) => opts.push(format!("body: {}", ex(t))),
+        NBody::Binary => opts.push(format!("body: File.read!({})", ex(BODY_FILE))),
+        NBody::Multipart(parts) => {
+            let items: Vec<String> = parts
+                .iter()
+                .map(|p| {
+                    let value = match &p.kind {
+                        PartKind::Text(v) => ex(v),
+                        PartKind::File(path) => {
+                            let kind = p
+                                .content_type
+                                .as_deref()
+                                .map(|c| format!(", content_type: {}", ex(c)))
+                                .unwrap_or_default();
+                            format!("{{File.read!({0}), filename: {0}{kind}}}", ex(path))
+                        }
+                    };
+                    format!("{i2}{{{}, {value}}}", ex(&p.key))
+                })
+                .collect();
+            opts.push(format!("form_multipart: [\n{}\n{i1}]", items.join(",\n")));
+        }
+    }
+    if !o.follow_redirects {
+        opts.push("redirect: false".into());
+    }
+    if let Some(ms) = o.timeout_ms {
+        opts.push(format!("receive_timeout: {ms}"));
+    }
+    // One attempt, and the body as received so that it can be printed.
+    opts.push("retry: false".into());
+    opts.push("decode_body: false".into());
+    let lines: Vec<String> = opts.iter().map(|l| format!("{i1}{l}")).collect();
+    out.push_str(&format!(
+        "response = Req.request!(\n{}\n)\n\nIO.puts(response.body)\n",
+        lines.join(",\n")
+    ));
+    out
+}
+
 /// Ruby `Net::HTTP`.
 pub(crate) fn ruby(n: &Norm, o: &CodegenOptions) -> String {
     let (scheme, ..) = split_url(&n.url);

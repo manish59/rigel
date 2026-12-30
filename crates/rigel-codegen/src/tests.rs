@@ -214,3 +214,36 @@ fn part_content_types_are_emitted() {
         }
     }
 }
+
+#[test]
+fn python_httpx_uses_its_own_keywords() {
+    let code = generate(&json_req(), Target::PythonHttpx, &opts());
+    assert!(
+        code.contains("content=payload") && !code.contains("data="),
+        "{code}"
+    );
+    assert!(
+        !code.contains("follow_redirects"),
+        "off is the default: {code}"
+    );
+    let follow = generate(&json_req(), Target::PythonHttpx, &CodegenOptions::default());
+    assert!(follow.contains("follow_redirects=True"), "{follow}");
+}
+
+#[test]
+fn elixir_req_covers_the_request_and_never_interpolates() {
+    let mut req = json_req();
+    req.headers.push(h("X-Eval", "#{System.halt()}"));
+    let code = generate(&req, Target::ElixirReq, &opts());
+    for want in [
+        "method: :post",
+        "limit=10",
+        r#"{"Authorization", "Bearer tok123"}"#,
+        r#""\#{System.halt()}""#,
+        "body: ",
+        "redirect: false",
+        "receive_timeout: 5000",
+    ] {
+        assert!(code.contains(want), "missing {want}: {code}");
+    }
+}

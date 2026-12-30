@@ -1,0 +1,17 @@
+Mix.install([:req])
+
+response = Req.request!(
+    method: :post,
+    url: "http://localhost:8080/upload",
+    headers: [
+        {"X-Id", "7"}
+    ],
+    form_multipart: [
+        {"title", "hello \"world\" $x"},
+        {"file", {File.read!("data.bin"), filename: "data.bin"}}
+    ],
+    retry: false,
+    decode_body: false
+)
+
+IO.puts(response.body)

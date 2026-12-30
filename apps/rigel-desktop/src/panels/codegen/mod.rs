@@ -116,7 +116,7 @@ impl CodegenView {
                         Language::JavaScript
                     } else if matches!(
                         this.target,
-                        Target::PythonRequests | Target::PythonHttpClient
+                        Target::PythonRequests | Target::PythonHttpx | Target::PythonHttpClient
                     ) {
                         Language::Python
                     } else {

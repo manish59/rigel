@@ -110,7 +110,7 @@ Start from a [template](docs/templates.md) for each kind: `rigel new my-tests --
 - **Runner:** iterations, CSV/JSON data files, folders, bail, JUnit/JSON reports, CI-friendly exit codes.
 - **Import:** Postman v2.0/v2.1 and environments, OpenAPI 3.x / Swagger 2.0, HAR, Insomnia, Bruno, cURL.
 - **Export:** Postman v2.1 (a collection imported from Postman exports and re-imports unchanged; Rigel-only parts such as Python scripts, per-request timeouts and environments are left out, with a warning; a Postman collection's variables become environment values on import and are not exported back), HAR.
-- **Code generation:** 22 targets (cURL, Python, JavaScript, Go, Rust, Java, Kotlin, C#, PHP, Ruby, Swift, Dart, PowerShell…).
+- **Code generation:** 24 targets (cURL, Python, JavaScript, Go, Rust, Java, Kotlin, C#, PHP, Ruby, Swift, Dart, PowerShell…).
 - **Protocols:** gRPC (reflection or `.proto`, all streaming modes), WebSocket, Server-Sent Events,
   Socket.IO, GraphQL subscriptions, Kafka (consume/produce, consumer-group lag, Schema Registry
   with Avro/Protobuf/JSON Schema).

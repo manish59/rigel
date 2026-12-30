@@ -223,9 +223,9 @@ fn tool_present(found: bool, tool: &str) -> bool {
     false
 }
 
-fn python_has_requests() -> bool {
+fn have_python_module(module: &str) -> bool {
     Command::new("python3")
-        .args(["-c", "import requests"])
+        .args(["-c", &format!("import {module}")])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
@@ -339,12 +339,34 @@ fn python_http_client_executes_identically() {
 
 #[test]
 fn python_requests_executes_identically() {
-    if !tool_present(python_has_requests(), "python3-requests") {
+    if !tool_present(have_python_module("requests"), "python3-requests") {
         return;
     }
     run_case(
         Target::PythonRequests,
         &script_runner("python3", "snippet.py", &["-I"]),
+    );
+}
+
+#[test]
+fn python_httpx_executes_identically() {
+    if !tool_present(have_python_module("httpx"), "python3-httpx") {
+        return;
+    }
+    run_case(
+        Target::PythonHttpx,
+        &script_runner("python3", "snippet.py", &["-I"]),
+    );
+}
+
+#[test]
+fn elixir_req_executes_identically() {
+    if !tool_present(have("elixir", "--version"), "elixir") {
+        return;
+    }
+    run_case(
+        Target::ElixirReq,
+        &script_runner("elixir", "snippet.exs", &[]),
     );
 }
 

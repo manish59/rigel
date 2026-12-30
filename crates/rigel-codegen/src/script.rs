@@ -25,8 +25,19 @@ fn py_headers(n: &Norm, o: &CodegenOptions, extra: Option<&str>) -> String {
 
 /// Python `requests`.
 pub(crate) fn python_requests(n: &Norm, o: &CodegenOptions) -> String {
+    python_client(n, o, "requests", "data")
+}
+
+/// Python `httpx`. Unlike `requests` it takes a raw body as `content` and does not follow
+/// redirects unless asked.
+pub(crate) fn python_httpx(n: &Norm, o: &CodegenOptions) -> String {
+    python_client(n, o, "httpx", "content")
+}
+
+/// The `requests`-shaped API: `lib.request(method, url, ...)`.
+fn python_client(n: &Norm, o: &CodegenOptions, lib: &str, raw: &str) -> String {
     let i1 = o.ind(1);
-    let mut out = String::from("import requests\n\n");
+    let mut out = format!("import {lib}\n\n");
     out.push_str(&format!("url = {}\n\n", s(&n.url)));
     let mut kwargs: Vec<String> = Vec::new();
     let hdrs = py_headers(n, o, None);
@@ -39,14 +50,14 @@ pub(crate) fn python_requests(n: &Norm, o: &CodegenOptions) -> String {
         NBody::None => {}
         NBody::Text(t) => {
             out.push_str(&format!("payload = {}.encode(\"utf-8\")\n\n", s(t)));
-            kwargs.push("data=payload".into());
+            kwargs.push(format!("{raw}=payload"));
         }
         NBody::Binary => {
             out.push_str(&format!(
                 "with open({}, \"rb\") as f:\n{i1}payload = f.read()\n\n",
                 s(BODY_FILE)
             ));
-            kwargs.push("data=payload".into());
+            kwargs.push(format!("{raw}=payload"));
         }
         NBody::Multipart(parts) => {
             out.push_str("files = [\n");
@@ -67,13 +78,15 @@ pub(crate) fn python_requests(n: &Norm, o: &CodegenOptions) -> String {
             kwargs.push("files=files".into());
         }
     }
-    if !o.follow_redirects {
-        kwargs.push("allow_redirects=False".into());
+    match (lib, o.follow_redirects) {
+        ("httpx", true) => kwargs.push("follow_redirects=True".into()),
+        ("requests", false) => kwargs.push("allow_redirects=False".into()),
+        _ => {}
     }
     if let Some(ms) = o.timeout_ms {
         kwargs.push(format!("timeout={}", secs(ms)));
     }
-    let mut call = format!("response = requests.request({}, url", s(&n.method));
+    let mut call = format!("response = {lib}.request({}, url", s(&n.method));
     for k in kwargs {
         call.push_str(", ");
         call.push_str(&k);

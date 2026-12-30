@@ -1,0 +1,16 @@
+import httpx
+
+url = "http://localhost:8080/upload"
+
+headers = {
+    "X-Id": "7"
+}
+
+files = [
+    ("title", (None, "hello \"world\" $x")),
+    ("file", ("data.bin", open("data.bin", "rb"))),
+]
+
+response = httpx.request("POST", url, headers=headers, files=files, follow_redirects=True)
+
+print(response.text)

@@ -65,6 +65,7 @@ pub enum Target {
     Httpie,
     Wget,
     PythonRequests,
+    PythonHttpx,
     PythonHttpClient,
     JavascriptFetch,
     JavascriptAxios,
@@ -78,6 +79,7 @@ pub enum Target {
     PhpCurl,
     PhpGuzzle,
     RubyNetHttp,
+    ElixirReq,
     SwiftUrlsession,
     DartHttp,
     PowershellRestmethod,
@@ -110,7 +112,7 @@ const fn ti(
     }
 }
 
-static TARGETS: [TargetInfo; 22] = [
+static TARGETS: [TargetInfo; 24] = [
     ti("curl", "cURL (bash)", "bash", Target::CurlBash),
     ti("curl-cmd", "cURL (Windows cmd)", "batch", Target::CurlCmd),
     ti(
@@ -126,6 +128,12 @@ static TARGETS: [TargetInfo; 22] = [
         "Python (requests)",
         "python",
         Target::PythonRequests,
+    ),
+    ti(
+        "python-httpx",
+        "Python (httpx)",
+        "python",
+        Target::PythonHttpx,
     ),
     ti(
         "python-http-client",
@@ -185,6 +193,7 @@ static TARGETS: [TargetInfo; 22] = [
         "ruby",
         Target::RubyNetHttp,
     ),
+    ti("elixir-req", "Elixir (Req)", "elixir", Target::ElixirReq),
     ti(
         "swift-urlsession",
         "Swift (URLSession)",
@@ -345,6 +354,7 @@ pub fn generate(req: &PreparedRequest, target: Target, opts: &CodegenOptions) ->
         Target::Httpie => shell::httpie(&n, o),
         Target::Wget => shell::wget(&n, o),
         Target::PythonRequests => script::python_requests(&n, o),
+        Target::PythonHttpx => script::python_httpx(&n, o),
         Target::PythonHttpClient => script::python_http_client(&n, o),
         Target::JavascriptFetch => script::js_fetch(&n, o),
         Target::JavascriptAxios => script::js_axios(&n, o),
@@ -358,6 +368,7 @@ pub fn generate(req: &PreparedRequest, target: Target, opts: &CodegenOptions) ->
         Target::PhpCurl => other::php_curl(&n, o),
         Target::PhpGuzzle => other::php_guzzle(&n, o),
         Target::RubyNetHttp => other::ruby(&n, o),
+        Target::ElixirReq => other::elixir_req(&n, o),
         Target::SwiftUrlsession => other::swift(&n, o),
         Target::DartHttp => other::dart(&n, o),
         Target::PowershellRestmethod => other::powershell(&n, o),
