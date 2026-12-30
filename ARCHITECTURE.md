@@ -37,6 +37,7 @@ through a runner agent.
 | `rigel-script` | ✅ | `ScriptEngine` trait, JSON contract, QuickJS engine with the `rigel.*` API (alias `pm.*`) |
 | `rigel-engine` | ✅ | Interpolation, HTTP (reqwest/rustls), auth schemes, runner |
 | `rigel-import` | ✅ | Importers behind `trait Importer` |
+| `rigel-k8s` | ✅ | Kubeconfig profiles, resources, logs, exec and port-forward; read-only by default (ADR 0050) |
 | `rigel-cli` | ✅ | `rigel run / import / new`; CLI, JSON, JUnit reporters |
 | `rigel-codegen` | planned | Code generators behind `trait CodeGen` |
 | `rigel-protocols` | planned | GraphQL introspection, WebSocket, gRPC, SSE, MQTT |

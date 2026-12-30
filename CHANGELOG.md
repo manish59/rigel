@@ -6,6 +6,23 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.0-rc.2] - 2026-12-29
+
+### Added
+- **Kubernetes** (ADR 0050): `rigel k8s` and a desktop window. Kubeconfig profiles kept outside
+  the project, contexts and namespaces, pods, deployments, services, events, logs with grep,
+  exec, shell (command line), port-forward, rolling restart, scale and delete pod. Profiles are
+  read-only until exec or changes are turned on. See `docs/cli.md`.
+- Library only (no command or screen yet): bounded search, peek, explain, diff and correlation
+  helpers for Kafka, messaging, queues, databases, logs, object storage and stored runs.
+
+### Fixed
+- Secret redaction removes a whole private key block, not only its `BEGIN` line, so saved run
+  responses, logs and exports no longer keep the body of a key that was never declared as a secret.
+
+### Security
+- Updated `zbus` and `zvariant` (RUSTSEC-2026-0724, -0740, -0741).
+
 ## [1.0.0-rc.1] - 2026-12-18
 
 The first release candidate for 1.0. From here only fixes go in before 1.0.0.
